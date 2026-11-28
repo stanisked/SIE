@@ -220,3 +220,35 @@ owners. Conflicting resolved owners, unresolved receipt identities,
 unexpected edges or owners, and multiple GIDs publishing one edge still
 cause refusal. A spare mapper endpoint confers no edge authority without
 a receipt. Use the same stationary motor-off launcher for the retry.
+
+### Step 75.5b stationary motor-off qualification
+
+**DECISION — 2026-11-28.** Close as
+`SLAM_TOOLBOX_LIVE_STATIONARY_MOTOR_OFF_QUALIFIED` on the stationary cart
+with traction power disconnected. The primary evidence is
+`/home/elwis/.local/state/sie/evidence/step75_5a_oopscsug` and the
+deployment evidence is
+`/home/elwis/.local/state/sie/deployments/step75_5b_live.qPJfSf`.
+The operator reported a `PASS` and 23/23 checksums passing. Manifest
+SHA-256 is
+`658970fd951f5c77c9969657cbe561fe35382a4af447676f62ab8218df02c5c3`.
+The private Pi files were unavailable for independent inspection.
+
+| Item | Operator-reported result |
+| --- | --- |
+| Platform | ROS 2 Jazzy, SLAM Toolbox 2.8.5, ESP32 v15 cumulative encoder telemetry, boot `7A7CCC47B809524B` |
+| Observation | 30 s, 297 LD19 scans, 300 forwarded wheel transforms |
+| Scan-time input TF | 297/297 |
+| Scan-time full map chain | 287/297. The ten misses preceded the first attributed map TF. |
+| TF authority | Exactly one verified publisher GID per edge, `RCLCPP_MESSAGE_INFO` |
+| Mapper output | Six grids and one verified scan-stamped pose |
+| Final grid | 97 × 203 cells at 0.05 m. Unknown 18451, free 1153, occupied 87. |
+| Refusals and shutdown | No refusals, clean lifecycle shutdown, UART released |
+
+**FACT — applicability.** Nine TF-filter queue-full log events were
+recorded. This log-event count is separate from the scan-time lookup
+counts. Physical LD19 acquisition time remains unknown. Dynamic
+localization and physical mapping accuracy remain unverified. Earlier
+`FAIL` evidence retains its original verdict. Navigation admission and
+powered motion remain disabled. The v13 braking defect remains open.
+[Step 75.5c manual motion diagnostic](slam_toolbox_step75_5c_manual.md)

@@ -550,20 +550,25 @@ navigation admission and powered motion disabled.
 
 ### Step 75.5b stationary live motor-off SLAM
 
-**PROPOSAL — prepared for separate authorization.** Confirm physical
-traction power disconnection and stationary wheels, verify the current
-v15 boot and safe STATUS, then use the qualified LD19 and wheel adapter
-in localhost-only domain 178. Check the input chain at original scan
-timestamps over the 30-second diagnostic window. Preserve startup
-misses, steady-state scan-time misses, actual map and pose output,
-message-level TF authorities, and diagnostic shutdown and UART release.
-Record the result for independent review. Physical mapping and mapping
-accuracy remain unverified. The v13 braking defect remains open.
-[Step 75.5b setup and launcher](../diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-live-motor-off-runbook)
+**DECISION — 2026-11-28.** Close as
+`SLAM_TOOLBOX_LIVE_STATIONARY_MOTOR_OFF_QUALIFIED` from the operator-reported
+Pi Jazzy trial with SLAM Toolbox 2.8.5. The stationary run resolved input
+TF for 297/297 scan stamps and the map chain for 287/297. All ten
+missing map-chain lookups preceded the first attributed map transform.
+Six maps and one scan-stamped pose were observed. Nine queue-full log
+events remain distinct from TF misses. All three edges were attributed
+to single publisher GIDs, lifecycle shutdown was clean, and UART was
+released. The first live discovery run retains its original `FAIL`.
+[Step 75.5b evidence and limits](../diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-motor-off-qualification)
 
-**FACT — retained Step 75.5b trial.** The first reported live trial
-retains `FAIL` on TF discovery identity change. Startup and UART release
-were reported successful. The updated diagnostic records owner
-transitions and requires resolved message-level attribution. A live
-retry is pending.
-[Trial and discovery correction](../diagnostics/slam_toolbox_step75_5a.md#step-755b-retained-discovery-refusal)
+### Step 75.5c manual motion mapping
+
+**PROPOSAL — prepared for separate authorization.** Reuse the qualified
+Jazzy mapper and read-only wheel adapter with traction power physically
+disconnected. Use a stationary start, a short operator-pushed forward
+segment, turns and a stationary finish. Record odometry and map
+trajectories, scan-time TF, map evolution, actual mapper poses, clean
+shutdown and UART release. Assess mapped coverage and localization
+during motion at a practical MVP scale. Navigation admission and
+powered motion remain disabled. The v13 braking defect remains open.
+[Step 75.5c operator protocol](../diagnostics/slam_toolbox_step75_5c_manual.md)

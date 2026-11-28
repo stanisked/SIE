@@ -4,9 +4,9 @@ set -eo pipefail
 umask 077
 mode="${1:-}"
 expected_boot="${2:-}"
-if [[ "$mode" != status && "$mode" != live ]] ||
-   [[ "$mode" == live && ! "$expected_boot" =~ ^[0-9A-F]{16}$ ]]; then
-  echo 'Usage: live-on-pi.sh status | live BOOT_ID' >&2
+if [[ "$mode" != status && "$mode" != live && "$mode" != manual ]] ||
+   [[ "$mode" != status && ! "$expected_boot" =~ ^[0-9A-F]{16}$ ]]; then
+  echo 'Usage: live-on-pi.sh status | {live|manual} BOOT_ID' >&2
   exit 2
 fi
 audit_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -122,6 +122,11 @@ trap 'exit 143' TERM
 timeout 12s ros2 topic echo /sie/lidar/scan_raw sensor_msgs/msg/LaserScan \
   --no-daemon --once --field header --qos-reliability best_effort | tee "$stage/ld19-first-header.txt"
 # The diagnostic repeats the safe STATUS check against the separately verified boot ID.
-printf '%s\n' "$confirmation" | python3 "$stage/tools/diagnostics/step75_5a_slam.py" live \
-  --domain "$ROS_DOMAIN_ID" --source "$source_checkout" --expected-boot "$expected_boot" \
-  --tf-audit-executable "$stage/build/sie_tf_receipts" 2>&1 | tee "$stage/live.log"
+diagnostic=(python3 "$stage/tools/diagnostics/step75_5a_slam.py" "$mode"
+  --domain "$ROS_DOMAIN_ID" --source "$source_checkout" --expected-boot "$expected_boot"
+  --tf-audit-executable "$stage/build/sie_tf_receipts")
+if [[ "$mode" == manual ]]; then
+  "${diagnostic[@]}" 2>&1 | tee "$stage/manual.log"
+else
+  printf '%s\n' "$confirmation" | "${diagnostic[@]}" 2>&1 | tee "$stage/live.log"
+fi

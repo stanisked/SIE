@@ -72,10 +72,17 @@ missing-TF negative case with synthetic inputs. Original trial verdicts
 are preserved.
 [Step 75.5a evidence and limits](../diagnostics/slam_toolbox_step75_5a_jazzy_attribution.md#pi-synthetic-qualification-closure)
 
-**NEXT — Step 75.5b.** A stationary live motor-off run is prepared for
-separate authorization. Live scan-time TF and UART release remain
-unverified. Navigation admission and powered motion remain disabled.
-[Step 75.5b live plan](SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#step-755b-stationary-live-motor-off-slam)
+**DECISION / FACT — Step 75.5b.** Close stationary live integration as
+`SLAM_TOOLBOX_LIVE_STATIONARY_MOTOR_OFF_QUALIFIED`. The operator reported
+297/297 input TF checks, 287/297 full map chains with ten startup misses,
+map and pose output, clean shutdown and UART release. Dynamic
+localization and physical mapping accuracy remain unverified.
+[Step 75.5b evidence](../diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-motor-off-qualification)
+
+**NEXT — Step 75.5c.** Prepare bounded manual indoor mapping with traction
+power disconnected. Navigation admission and powered motion remain
+disabled. The v13 braking defect remains open.
+[Step 75.5c operator protocol](../diagnostics/slam_toolbox_step75_5c_manual.md)
 
 **DECISION — 2026-11-27.** Close the offline entity integration stage as
 `ENTITY_CENTRIC_OFFLINE_INTEGRATION_COMPLETE`. Proceed to the separately

@@ -5,8 +5,8 @@ mode="${1:-}"
 boot="${2:-}"
 if [[ "$mode" == status && $# -eq 1 ]]; then
   :
-elif [[ "$mode" != live || $# -ne 2 || ! "$boot" =~ ^[0-9A-F]{16}$ ]]; then
-  echo "Usage: $0 status | live BOOT_ID" >&2
+elif [[ ( "$mode" != live && "$mode" != manual ) || $# -ne 2 || ! "$boot" =~ ^[0-9A-F]{16}$ ]]; then
+  echo "Usage: $0 status | {live|manual} BOOT_ID" >&2
   exit 2
 fi
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -15,13 +15,15 @@ head="$(git -C "$repo" rev-parse HEAD)"
 audit=tools/diagnostics/step75_5a_tf_audit
 git -C "$repo" diff --exit-code "$head" -- "$audit" tools/diagnostics/step75_5a_slam.py \
   tools/diagnostics/step75_5b_graph_probe.py tools/diagnostics/step75_5b_startup.py \
+  tools/diagnostics/step75_5c_manual.py \
   ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml
 stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
 git -C "$repo" archive --format=tar.gz -o "$stage/bundle.tar.gz" "$head" -- \
   "$audit/CMakeLists.txt" "$audit/tf_receipts.cpp" "$audit/live-on-pi.sh" \
   tools/diagnostics/step75_5a_slam.py tools/diagnostics/step75_5b_graph_probe.py \
-  tools/diagnostics/step75_5b_startup.py ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml
+  tools/diagnostics/step75_5b_startup.py tools/diagnostics/step75_5c_manual.py \
+  ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml
 read -r digest _ < <(sha256sum "$stage/bundle.tar.gz")
 host=elwis@100.70.100.29
 remote_name=".sie_step75_5b_${mode}_$(date +%s)_$$.tar.gz"

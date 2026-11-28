@@ -1501,11 +1501,19 @@ publisher per required edge. The missing-TF negative case produced no
 map or poses. The original trial verdicts are preserved.
 [Step 75.5a qualification and limits](docs/diagnostics/slam_toolbox_step75_5a_jazzy_attribution.md#pi-synthetic-qualification-closure)
 
-**NEXT — Step 75.5b.** Use the prepared stationary motor-off diagnostic
-with the existing LD19 and wheel adapter once the live run is authorized.
-Live scan-time TF, UART release, physical mapping and mapping accuracy
-remain unverified. Navigation admission and powered motion remain disabled.
-[Step 75.5b plan](docs/handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#step-755b-stationary-live-motor-off-slam)
+**DECISION — Step 75.5b, 2026-11-28.** Close as
+`SLAM_TOOLBOX_LIVE_STATIONARY_MOTOR_OFF_QUALIFIED`. The operator-reported
+Pi trial verified actual LD19 and wheel odometry input TF at 297/297
+scan stamps, stationary map and pose publication, single message-level
+authority per TF edge, clean lifecycle shutdown, and UART release.
+Preserve the earlier failed trial and the stationary scope.
+[Step 75.5b qualification and limits](docs/diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-motor-off-qualification)
+
+**NEXT — Step 75.5c.** Prepare a manually moved, motor-off indoor run to
+observe localization and mapped coverage during motion. Physical mapping
+accuracy and dynamic localization remain unverified. Navigation admission
+and powered motion remain disabled. The v13 braking defect remains open.
+[Step 75.5c operator protocol](docs/diagnostics/slam_toolbox_step75_5c_manual.md)
 
 **FACT / operator report.** The Step 72 replay on 2026-11-26 reported 53/53
 coherent RGB–Stereo masked-depth diagnostic cycles and zero coherent
@@ -2087,6 +2095,7 @@ This remains a proposed operational MVP. The later separate supervised trial doe
 
 | Date | Change |
 | --- | --- |
+| 2026-11-28 | Closed Step 75.5b live stationary motor-off SLAM and recorded the Step 75.5c manual mapping diagnostic plan. |
 | 2026-11-28 | Closed Step 75.5a synthetic SLAM Toolbox integration and recorded the stationary motor-off Step 75.5b plan. |
 | 2026-11-28 | Closed Step 75.4 for practical motor-off geometry and isolated static TF, preserved both blocked Pi runs and their applicability limits, and recorded the Step 75.5 SLAM Toolbox plan. |
 | 2026-11-28 | Recorded the owner-approved Hardware Independence and Capability-Aware Adaptation principle, indexed it in the Fundamental Architecture Baseline, and linked Step 75.4 Robot Geometry and Footprint. |

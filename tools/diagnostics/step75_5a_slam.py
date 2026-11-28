@@ -148,6 +148,15 @@ class Check(Node):
     def __init__(self, mode, mount, evidence, expected_boot, native_tf_audit=False):
         super().__init__(CHECK.lstrip("/"), parameter_overrides=[])
         self.mode = mode
+        self.live = mode in ("live", "manual")
+        self.manual = None
+        if mode == "manual":
+            if __package__:
+                from .step75_5c_manual import ManualEvidence
+            else:
+                from step75_5c_manual import ManualEvidence
+
+            self.manual = ManualEvidence(evidence)
         self.evidence = evidence
         self.expected_boot = expected_boot
         self.mount = mount
@@ -178,7 +187,7 @@ class Check(Node):
         self.create_subscription(OccupancyGrid, "/map", self.on_map, latched)
         self.create_subscription(TFMessage, "/tf", self.on_tf, 30)
         self.create_subscription(TFMessage, "/tf_static", self.on_static, latched)
-        if self.mode == "live":
+        if self.live:
             self.create_subscription(DiagnosticArray, DIAG, self.on_wheel_diagnostics, 10)
             self.create_subscription(Odometry, "/odom", self.on_odom, 10)
         self.mapper_state = self.create_client(GetState, MAPPER + "/get_state")
@@ -222,11 +231,19 @@ class Check(Node):
                 "receipt_ros_ns": receipt, "receipt_monotonic_ns": time.monotonic_ns(),
                 "beams": len(message.ranges), "input_tf": None, "map_tf": False,
             }
+            if self.manual is not None:
+                self.scans[stamp]["phase"] = self.manual.phase
 
     def on_pose(self, message):
         if self.collect:
             if message.header.frame_id != MAP_EDGE[0]:
                 self.refuse("INVALID_SLAM_POSE_FRAME")
+                return
+            if self.manual is not None:
+                reason = self.manual.mapper_pose(message)
+                if reason:
+                    self.refuse(reason)
+                    return
             self.pose_stamps.add(stamp_ns(message.header.stamp))
 
     def on_map(self, message):
@@ -242,6 +259,11 @@ class Check(Node):
             "resolution_m": message.info.resolution, "width": message.info.width,
             "height": message.info.height, "cells_by_occupancy": dict(cells),
         }
+        if self.manual is not None:
+            reason = self.manual.occupancy_grid(message, record)
+            if reason:
+                self.refuse(reason)
+                return
         if not self.map_summaries:
             json_file(self.evidence / "first_occupancy_grid.json", {
                 **record, "origin_xy_m": [message.info.origin.position.x, message.info.origin.position.y],
@@ -370,7 +392,7 @@ class Check(Node):
     def on_wheel_tf(self, message):
         if self.relay is None or self.failure or not self.wheel_ready:
             return
-        expected = WHEEL if self.mode == "live" else CHECK
+        expected = WHEEL if self.live else CHECK
         if self.names(WHEEL_TF) != [expected]:
             self.refuse("WHEEL_TF_SOURCE_NOT_EXCLUSIVE")
             return
@@ -391,6 +413,11 @@ class Check(Node):
         self.relay.publish(message)
 
     def on_odom(self, message):
+        if self.manual is not None:
+            reason = self.manual.odometry(message, time.monotonic_ns())
+            if reason:
+                self.refuse(reason)
+            return
         pose = message.pose.pose
         twist = message.twist.twist
         if self.stationary_pose is None:
@@ -458,7 +485,15 @@ class Check(Node):
                     record["input_tf"] = "AVAILABLE"
                     record["input_tf_observed_after_ms"] = age * 1000
             if not record["map_tf"]:
-                record["map_tf"] = self.tf_buffer.can_transform(MAP_EDGE[0], MOUNT_EDGE[1], at)
+                self.observe_map_chain(stamp, record, at)
+
+    def observe_map_chain(self, stamp, record, at):
+        record["map_tf"] = self.tf_buffer.can_transform(MAP_EDGE[0], MOUNT_EDGE[1], at)
+        if record["map_tf"] and self.manual is not None:
+            body = self.tf_buffer.lookup_transform(MAP_EDGE[0], ODOM_EDGE[1], at)
+            reason = self.manual.scanned_map_pose(stamp, record["phase"], body.transform)
+            if reason:
+                self.refuse(reason)
 
 
 def spin(check, processes, seconds, condition=None, tick=None):
@@ -526,7 +561,7 @@ def live_uart_status(source, evidence, expected_boot):
 
 
 def run(mode, source, check, processes, mapper_yaml, timeout):
-    live = mode == "live"
+    live = mode in ("live", "manual")
     has_wheel_tf = mode != "missing-tf"
     empty = {topic: [] for topic in check.inventory()}
     spin(check, processes, 1.5)
@@ -590,7 +625,23 @@ def run(mode, source, check, processes, mapper_yaml, timeout):
     def tick():
         check.update_scan_tf(timeout)
 
-    if live:
+    if check.manual is not None:
+        if __package__:
+            from .step75_5c_manual import run_operator_phases
+        else:
+            from step75_5c_manual import run_operator_phases
+
+        def pump(seconds, condition, timeout_reason):
+            deadline = time.monotonic() + seconds
+            while (remaining := deadline - time.monotonic()) > 0:
+                if spin(check, processes, min(1.0, remaining), condition=condition, tick=tick):
+                    check.check_graph(mapping)
+                    return
+                check.check_graph(mapping)
+            raise RuntimeError(timeout_reason)
+
+        run_operator_phases(check, pump)
+    elif live:
         # The preflight physically limits this run to stationary smoke evidence.
         for _ in range(6):
             spin(check, processes, 5, tick=tick)
@@ -619,19 +670,21 @@ def run(mode, source, check, processes, mapper_yaml, timeout):
     spin(check, processes, timeout + 0.08, tick=tick)
     for stamp, record in check.scans.items():
         if not record["map_tf"]:
-            record["map_tf"] = check.tf_buffer.can_transform(MAP_EDGE[0], MOUNT_EDGE[1], Time(nanoseconds=stamp))
+            check.observe_map_chain(stamp, record, Time(nanoseconds=stamp))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("synthetic", "missing-tf", "live"))
+    parser.add_argument("mode", choices=("synthetic", "missing-tf", "live", "manual"))
     parser.add_argument("--domain", type=int, required=True, choices=range(1, 233), metavar="1..232")
     parser.add_argument("--source", type=Path, default=ROOT)
     parser.add_argument("--evidence-root", type=Path, default=Path.home() / ".local/state/sie/evidence")
     parser.add_argument("--expected-boot")
     parser.add_argument("--tf-audit-executable", type=Path, help="Native receipt subscriber, required on Jazzy")
     args = parser.parse_args()
-    live = args.mode == "live"
+    live = args.mode in ("live", "manual")
+    if args.mode == "manual" and not sys.stdin.isatty():
+        parser.error("Manual mode requires an interactive operator terminal")
     if os.environ.get("ROS_DISTRO") == "jazzy" and args.tf_audit_executable is None:
         parser.error("Jazzy requires --tf-audit-executable for message-level TF attribution")
     if live and (os.environ.get("ROS_DISTRO") != "jazzy"
@@ -766,6 +819,8 @@ def main():
 
     if check is not None:
         summary.update(summarize(check, evidence, refusal))
+        if check.manual is not None:
+            summary.update(check.manual.write(check.scans, refusal))
     summary.update(result="PASS" if not refusal else "FAIL" if summary["shutdown"] else "BLOCKED", refusal_reasons=refusal, evidence=str(evidence))
     json_file(evidence / "qualification.json", summary)
     with (evidence / "SHA256SUMS.txt").open("w") as manifest:
