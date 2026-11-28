@@ -576,13 +576,24 @@ unverified. Retain all original failure evidence.
 
 ### Step 75.6 Nav2 integration preparation
 
-**PROPOSAL — audit completed.** Start with a motor-off Planner Server
-and its global costmap. Inspect a separate standalone local costmap
-with the existing LD19 and qualified TF chain. Keep the Nav2 controller,
-behavior and execution routes outside that first graph. Nav2 remains
-a replaceable capability. Apply existing SIE decision governance and
-World State admission boundaries before a future authorized action
-can use a path or controller output. The World State Manager remains
-the sole writer of accepted spatial facts. Navigation admission and
-powered motion remain disabled. The v13 braking defect remains open.
-[Step 75.6 architecture, dependencies and acceptance criteria](../diagnostics/nav2_motor_off_preparation_20261128.md)
+**DECISION — Step 75.6a, 2026-11-28.** Close as
+`NAV2_PLANNER_DEPENDENCIES_QUALIFIED`. The operator reported Jazzy arm64
+Nav2 1.3.14 and SLAM Toolbox `2.8.5-1noble.20261106.034518`, Planner
+Server and Costmap 2D executables, and the ComputePathToPose interface.
+
+**FACT — Step 75.6b.** The isolated diagnostic uses the checksum-verified
+Step 75.5c real grid, diagnostic fixture transforms, Planner Server's
+global costmap and a single NavFn plugin. The workstation run verified
+all 26,187 costmap cells, accepted a 1.265 m swept-footprint-clear path,
+and rejected occupied, unknown and out-of-bounds goals. The Pi Jazzy
+diagnostic is prepared for separately authorized execution. Local
+costmap diagnostics using the LD19 and qualified live TF chain follow
+the offline test.
+
+Nav2 remains a replaceable capability. The World State Manager remains
+the sole writer of accepted spatial facts. Apply existing SIE decision
+governance and execution authorization before any future operational
+use. Navigation admission and powered motion remain disabled. The v13
+braking defect remains open.
+[Step 75.6 architecture, dependencies and acceptance criteria](../diagnostics/nav2_motor_off_preparation_20261128.md) ·
+[Recorded-map planning results and procedure](../diagnostics/nav2_recorded_map_step75_6b.md)

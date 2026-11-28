@@ -41,18 +41,18 @@ for scan-ingestion checks. [Evidence writer](../../tools/diagnostics/step75_5a_s
 | --- | --- | --- |
 | Global costmap | Use `map` and `base_link`; feed the static layer from the sole `/map` publisher and verify transient-local QoS and subsequent complete grid updates. Use the geometry polygon, preserve unknown cells, and inspect any padding/inflation separately. Add the LD19 obstacle layer only after map ingestion is demonstrated. | Start with Nav2 Planner Server's own costmap. No second map server, localization authority or global costmap. [Jazzy static layer](https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_costmap_2d/plugins/static_layer.cpp) |
 | Local costmap diagnostics | Use `odom` and `base_link` with a rolling window and the same footprint. Feed one LaserScan observation source from `/sie/lidar/scan_raw` and verify scan-time TF and actual sensor QoS. First qualify finite-hit marking. Keep unknown cells unknown, keep `inf_is_valid=false`, and defer clearing until finite-ray and invalid-return behavior are demonstrated. | Run the standalone Jazzy `nav2_costmap_2d` lifecycle executable for inspection, with no Controller Server. The controller can later host the local costmap instead of running a second owner in that graph. [Jazzy Costmap 2D](https://docs.nav2.org/jazzy/configuration_and_development/configuration_guide/core_servers/costmap_2d/) · [Standalone executable](https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_costmap_2d/CMakeLists.txt#L136-L158) · [Jazzy obstacle layer](https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_costmap_2d/plugins/obstacle_layer.cpp) |
-| Planning | Invoke `nav2_msgs/action/ComputePathToPose` directly with traceable stamped start and goal in `map`, or current pose when live TF is valid. Record the map and frame provenance, planner ID, status, error code and returned `nav_msgs/Path`. | Start with one NavFn plugin for open, known routes. Preserve unknown cells and explicitly disable unknown traversal. Use exact test goals without fallback tolerance in occupied, unknown and out-of-bounds negative cases. Inspect the swept footprint along the path using Nav2 costmap checks. A grid path alone cannot establish footprint clearance through a turn. [Jazzy action definition](https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_msgs/action/ComputePathToPose.action) · [Jazzy NavFn](https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_navfn_planner/src/navfn_planner.cpp) · [Planner validity check](https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_planner/src/planner_server.cpp) |
+| Planning | Invoke `nav2_msgs/action/ComputePathToPose` directly with traceable stamped start and goal in `map`, or current pose when live TF is valid. Record the map and frame provenance, planner ID, status, error code and returned `nav_msgs/Path`. | Start with one NavFn plugin for open, known routes. Preserve unknown cells and explicitly disable unknown traversal. Use exact test goals without fallback tolerance in occupied, unknown and out-of-bounds negative cases. Check the swept footprint independently against the verified costmap. A grid path alone cannot establish footprint clearance through a turn. [Jazzy action definition](https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_msgs/action/ComputePathToPose.action) · [Jazzy NavFn](https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_navfn_planner/src/navfn_planner.cpp) · [Planner validity check](https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_planner/src/planner_server.cpp) |
 | Control interface, later | `nav2_msgs/action/FollowPath` takes a stamped path and exposes goal/progress status and cancellation. Before a diagnostic controller run, verify the installed output message format, timestamps, terminal behavior and odometry QoS. | Exercise output on an isolated, recorder-only topic under separate authorization after planning and local costmap acceptance. No raw or remapped velocity topic reaches any actuator subscriber. Keep BT Navigator and recovery behavior out of the initial bringup. [Jazzy FollowPath](https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_msgs/action/FollowPath.action) · [Jazzy Controller Server](https://github.com/ros-navigation/navigation2/blob/jazzy/nav2_controller/src/controller_server.cpp) |
 
 Use the qualified time and frame chain with one publisher per TF edge.
 Do not recreate TF or invent acquisition timestamps to make planner or
 costmap requests pass. If a later profile uses a saved pose graph for
-localization, switch the map and transform authority explicitly. The first
-diagnostic may use the already-qualified live mapper.
+localization, switch the map and transform authority explicitly. For
+later live diagnostics, reuse the already-qualified live mapper.
 
-For the first planning diagnostic, submit operator-specified test goals,
-record Nav2 responses as diagnostic evidence, and leave SIE admission
-unchanged. Later, route source observations through existing Data
+For the first planning diagnostic, derive reproducible test goals from the
+verified map, record Nav2 responses as diagnostic evidence, and leave SIE
+admission unchanged. Later, route source observations through existing Data
 Contracts and evidence review. The **World State Manager** remains the
 sole writer of accepted spatial facts. The **Decision Engine** reads
 accepted spatial facts from World State and uses approved Knowledge Engine
@@ -68,12 +68,19 @@ write access to World State and no motion authorization.
 
 ## Dependencies and implementation sequence
 
-**FACT — availability boundary.** The older Step 75.2 Pi inventory did
-not find Nav2. Step 75.5c used ROS 2 Jazzy and the qualified SLAM Toolbox
-2.8.5 stack. This workstation has Lyrical without Nav2 binaries. Unattended
-Pi SSH authentication was refused during this audit. Verify the installed
-Jazzy packages, executable names and versions through the operator session
-before selecting dependencies or changing the Pi.
+**DECISION — Step 75.6a, 2026-11-28.** Close as
+`NAV2_PLANNER_DEPENDENCIES_QUALIFIED`.
+
+**FACT — operator-reported package readback.** The Raspberry Pi has
+ROS 2 Jazzy on arm64, Nav2 1.3.14 and SLAM Toolbox
+`2.8.5-1noble.20261106.034518`. The planner executable is
+`nav2_planner planner_server`, the costmap executable is
+`nav2_costmap_2d nav2_costmap_2d`, and
+`nav2_msgs/action/ComputePathToPose` is available. Controller Server is
+absent. The installation simulation reported 29 new packages, zero
+upgrades and zero removals. This supersedes the older Step 75.2 inventory
+for planner dependency availability. The following commands reproduce
+the readback.
 
 ```bash
 source /opt/ros/jazzy/setup.bash
@@ -93,11 +100,13 @@ ros2 interface show nav2_msgs/action/ComputePathToPose
    resolved dependencies. Use the existing lifecycle tooling. Add
    `nav2_lifecycle_manager` only if needed for orchestration. No
    controller packages or full bringup are required for this stage.
-2. **Offline planner proof.** Use a suitable checked map fixture, with
-   operator-specified start and goal and separately identified fixture
-   transforms. Create an isolated Planner Server profile with global
-   costmap and one plugin. Verify positive and negative cases, and
-   retain map digest, effective configuration, path, errors and graph.
+2. **Offline planner proof.** Step 75.6b implements the isolated Planner
+   Server profile on the verified Step 75.5c grid. It derives start and
+   goal candidates from the map and physical footprint, labels fixture
+   transforms, compares the full costmap and checks the continuous swept
+   footprint. The workstation test passed. Run the Pi Jazzy diagnostic
+   only after separate authorization.
+   [Recorded-map evidence and procedure](nav2_recorded_map_step75_6b.md)
 3. **Motor-off live planner and costmap diagnostics.** Reuse the qualified
    TF graph and physical footprint. Observe actual map updates and local
    obstacle marking with the scan plane and available visibility recorded.
@@ -128,10 +137,10 @@ ros2 interface show nav2_msgs/action/ComputePathToPose
   was opened. No accepted World State writes or navigation admission.
   A future recorder-only control test must verify zero reachable traction
   subscribers and explicit terminal stop behavior.
-- **Remaining blockers.** Installed Pi Nav2 versions and the first costmap
-  and planner tests remain pending. One motor-off mapped route gives
-  practical localization evidence with no independent absolute accuracy
-  claim. Powered stop behavior, the v13 braking defect, independent
+- **Remaining blockers.** Pi Jazzy recorded-map execution and live local
+  costmap qualification remain pending. One motor-off mapped route
+  gives practical localization evidence with no independent absolute
+  accuracy claim. Powered stop behavior, the v13 braking defect, independent
   obstacle protection and stop-envelope verification, the qualified
   actuator contract, and the canonical SIE execution path remain open.
   The LD19 scan plane alone cannot establish complete collision coverage.

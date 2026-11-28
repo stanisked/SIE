@@ -1518,11 +1518,20 @@ checksum output confirmed the manifest and all 30 listed files.
 Absolute physical accuracy remains unverified.
 [Step 75.5c qualification and limits](docs/diagnostics/slam_toolbox_step75_5c_manual.md#step-755c-manual-mapping-qualification)
 
-**NEXT — Step 75.6.** Prepare isolated Nav2 planning and costmap
-diagnostics. Nav2 provides a replaceable capability under the existing
-SIE decision, World State and execution boundaries. Navigation admission
-and powered motion remain disabled. The v13 braking defect remains open.
-[Step 75.6 architecture and dependency audit](docs/diagnostics/nav2_motor_off_preparation_20261128.md)
+**DECISION — Step 75.6a, 2026-11-28.** Close as
+`NAV2_PLANNER_DEPENDENCIES_QUALIFIED` from operator-confirmed Raspberry Pi
+ROS 2 Jazzy arm64 package readback, including Nav2 1.3.14. Nav2 provides
+a replaceable capability under the existing SIE decision, World State
+and execution boundaries.
+[Step 75.6 architecture and dependencies](docs/diagnostics/nav2_motor_off_preparation_20261128.md)
+
+**FACT — Step 75.6b.** The offline planner diagnostic uses the verified
+Step 75.5c occupancy grid. A workstation smoke test verified faithful
+costmap ingestion, one swept-footprint-clear route and three negative
+goal refusals. The Raspberry Pi Jazzy run is pending separate
+authorization. Navigation admission and powered motion remain disabled.
+The v13 braking defect remains open.
+[Recorded-map planning evidence and procedure](docs/diagnostics/nav2_recorded_map_step75_6b.md)
 
 **FACT / operator report.** The Step 72 replay on 2026-11-26 reported 53/53
 coherent RGB–Stereo masked-depth diagnostic cycles and zero coherent
@@ -2105,6 +2114,7 @@ This remains a proposed operational MVP. The later separate supervised trial doe
 | Date | Change |
 | --- | --- |
 | 2026-11-28 | Closed Step 75.5c manual motor-off mapping and recorded the Step 75.6 Nav2 architecture and dependency audit. |
+| 2026-11-28 | Closed Step 75.6a planner dependency qualification and recorded Step 75.6b offline planning on the verified map. The Pi Jazzy diagnostic remains pending. |
 | 2026-11-28 | Closed Step 75.5b live stationary motor-off SLAM and recorded the Step 75.5c manual mapping diagnostic plan. |
 | 2026-11-28 | Closed Step 75.5a synthetic SLAM Toolbox integration and recorded the stationary motor-off Step 75.5b plan. |
 | 2026-11-28 | Closed Step 75.4 for practical motor-off geometry and isolated static TF, preserved both blocked Pi runs and their applicability limits, and recorded the Step 75.5 SLAM Toolbox plan. |

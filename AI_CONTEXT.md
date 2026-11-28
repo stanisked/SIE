@@ -35,13 +35,17 @@ operator-reported stationary map and pose output, scan-time TF coverage,
 and UART release. Step 75.5c is closed as
 `SLAM_TOOLBOX_LIVE_MANUAL_MAPPING_QUALIFIED` for one manually moved
 indoor route. Functional localization and mapped coverage were observed
-during motion. Absolute physical accuracy remains unverified. Step 75.6
-prepares isolated Nav2 planning and costmaps. The World State Manager
-remains the sole writer of accepted spatial facts.
+during motion. Absolute physical accuracy remains unverified. Step 75.6a
+is closed as `NAV2_PLANNER_DEPENDENCIES_QUALIFIED` based on operator Pi
+readback. Step 75.6b implements isolated planning on the recorded real
+map. Local Nav2 verification passed, and Pi Jazzy execution is pending
+separate authorization. The World State Manager remains the sole writer
+of accepted spatial facts.
 [Step 75.5a closure](docs/diagnostics/slam_toolbox_step75_5a_jazzy_attribution.md#pi-synthetic-qualification-closure) ·
 [Step 75.5b evidence](docs/diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-motor-off-qualification) ·
 [Step 75.5c evidence](docs/diagnostics/slam_toolbox_step75_5c_manual.md#step-755c-manual-mapping-qualification) ·
-[Step 75.6 audit and plan](docs/diagnostics/nav2_motor_off_preparation_20261128.md)
+[Step 75.6 audit and plan](docs/diagnostics/nav2_motor_off_preparation_20261128.md) ·
+[Step 75.6b recorded-map diagnostic](docs/diagnostics/nav2_recorded_map_step75_6b.md)
 
 **DECISION — 2026-11-28.** Adapt to the available platform's verified
 capabilities, current state, and authorized interfaces. Use the existing
