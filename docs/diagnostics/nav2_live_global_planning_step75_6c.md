@@ -150,6 +150,7 @@ native TF logger, SLAM Toolbox, LD19 or UART.
 
 **FACT — target status.** The subsequent Pi trial reached the live map,
 then refused an occupied footprint and incomplete native TF coverage.
-The next hardware evidence is a separately authorized stationary raw
-scan capture. The independent TF investigation retains both failures.
+Two verified raw captures support a provisional self-body filter.
+A separate stationary mapping trial on the filtered topic remains pending.
+The independent TF investigation retains both earlier failures.
 [Self-body observation and TF receipt investigation](ld19_self_body_step75_6c.md)

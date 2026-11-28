@@ -71,39 +71,121 @@ qualification and the comparison, with the raw scan journal available
 for independent review. Host ROS stamps retain the established driver
 provenance. Physical LD19 acquisition time remains unknown.
 
-## Proposed processing after raw evidence review
+## Verified captures and offline replay
 
-**PROPOSAL.** Once repeated raw scans establish direction and range
-agreement, review a versioned tolerance profile derived from per-beam
-scatter, beam spacing and uncertainty of the column and mount survey.
-Reject ambiguous matches and preserve nearer obstacle returns. If a
-nearer external return falls within the uncertainty interval, the
-filter must keep it or report the ambiguity. Preserve `/sie/lidar/scan_raw`
-and publish a separately identified environmental scan from an opt-in,
-replaceable preprocessor. Preserve header, frame, beam indices, angles and
-original valid non-self returns. Journal each suppressed beam index,
-reason, matching-policy identity and geometry digest. Refuse calibration
-or frame mismatches. Do not clear existing cells based on footprint
-intersection. Leave unseen and occluded space unknown.
+**FACT — 2026-11-29.** Both captures contained 60 scans. All eight
+evidence files in each manifest matched. Dataset A
+`step75_6c_self_body.flNMWy` has manifest SHA-256
+`655479f8ac98868688d155adf012d2926fdf7ef9345a921a0c86041f904999d0`.
+Dataset B `step75_6c_self_body.DNqVmX` has manifest SHA-256
+`3baeff9820c784195159d4163fd5047afc1e458ba3409a3b4892274c2d979a11`.
 
-The candidate invalid encoding for a confirmed self-return is NaN at
-its original index. Versioned source review shows SLAM Toolbox 2.8.5's
-Karto occupancy ray tracer skips NaN before ray tracing and its scan
-matching lookup marks it invalid. Nav2 1.3.14's normal LaserScan callback
-projects via `laser_geometry`, whose finite range comparisons exclude
-NaN. Nav2's optional `inf_is_valid` callback can convert positive
-infinity to just below maximum range. Do not use positive infinity or a
-maximum-range value to encode body occlusion. An isolated fixture using
-the installed Pi packages must still verify that the encoding creates
-neither an occupied hit nor a clearing ray before consumer integration.
-The current global costmap is static-layer-only. A later filter trial
-would rebuild a map from filtered observations rather than edit the
-retained map. The planner still refuses occupied or unknown footprint
-cells. No filter or remapping is enabled by this change.
-[SLAM Toolbox 2.8.5 occupancy ray tracing](https://github.com/SteveMacenski/slam_toolbox/blob/2.8.5/lib/karto_sdk/include/karto_sdk/Karto.h#L5797-L5814) ·
-[SLAM Toolbox 2.8.5 matching lookup](https://github.com/SteveMacenski/slam_toolbox/blob/2.8.5/lib/karto_sdk/include/karto_sdk/Karto.h#L6458-L6467) ·
-[Nav2 1.3.14 obstacle layer](https://github.com/ros-navigation/navigation2/blob/1.3.14/nav2_costmap_2d/plugins/obstacle_layer.cpp#L310-L359) ·
+| Metric | A | B |
+| --- | ---: | ---: |
+| Total beams | 30,182 | 30,167 |
+| Finite input ranges | 23,533 | 25,020 |
+| Nearest valid nominal-sector return median | 0.222 m | 0.219 m |
+| Median azimuth of nearest return | 177.8486° | 178.2036° |
+| Median intensity of nearest return | 248.5 | 248 |
+| Empirical envelope candidates | 447 | 415 |
+| Provisional suppressions | 170 | 198 |
+| Ambiguous candidates retained | 277 | 217 |
+| Total beams retained, including invalid inputs | 30,012 | 29,969 |
+| Candidate endpoints outside footprint | 39 | 0 |
+| Nominal-sector returns beyond 1 m retained | 0 | 34 |
+
+The 39 out-of-footprint endpoints in A are all behind the rear boundary
+in `base_link`. Their ranges span 0.240–0.250 m and their X coordinates
+span −0.274922 to −0.264981 m. Sixteen rays intersect the nominal column,
+but return 29.1–37.8 mm beyond its predicted near surface. The other
+23 rays miss the nominal circle. This tail was absent in B and all
+39 were retained. The measured source of these returns remains unresolved.
+
+**HYPOTHESIS.** The repeated near-range signature strongly supports a
+self-body source. Attribution of individual beams and the three original
+occupied map cells remains unverified. Intensity is descriptive and
+does not determine membership.
+
+At the historical pose `[0,0,0]`, endpoint counts in 0.05 m neighborhoods
+centered on the three reported cells fell from 499 to 329 in A and
+from 428 to 230 in B for the first center. The other two centers received
+zero projected endpoints in both captures. This is an endpoint comparison.
+A separate workstation raster replay passed all 60 scans per dataset,
+with original angular indexing and the qualified LD19 offset, into
+Karto from SLAM Toolbox 2.10.0. At fixed pose zero and 0.05 m resolution,
+both raw and filtered replays produced 48 free and one occupied
+footprint cell per dataset. The occupied cell persisted at
+`[-0.260739, 0.011210]` m. The other two historical centers were free
+in the replay. This is a fresh raster reconstruction using the
+workstation's Karto implementation and fixed poses, with no SLAM
+scan matching and no retrospective edits to the original map.
+
+## Provisional filter policy
+
+**DECISION — diagnostic scope.** The versioned policy evaluates the
+empirical 175–181.5° and 0.215–0.250 m envelope from the actual beam
+angles. It masks only in-footprint candidates on rays that intersect
+the nominal cylinder, with range at most 0.230 m and signed
+measurement-minus-prediction residual +4 to +16 mm. These limits select
+the repeatable near cluster while leaving the longer and off-axis tail
+available for review. They are diagnostic choices from these captures,
+with mounting and measurement uncertainty still unknown. Suppressions
+are marked provisional. Ambiguous, nearer, distant and invalid
+measurements retain their input values.
+
+The original publisher and `/sie/lidar/scan_raw` are preserved.
+The replaceable classifier feeds `/sie/lidar/scan_environment` only in
+the opt-in mode. It preserves the original header, indexing, scan
+timing and intensities. Each suppression is a NaN at the original
+index. Scan and decision journals retain source headers, indexed sector
+decisions, raw observations, profile digests and reason codes. The
+policy has SHA-256
+`ccc7bd4342c0406266ff0ea391759879d57a3ac2c5cfc8672c6228b17025fd9a`.
+[Versioned filter policy](../../tools/diagnostics/step75_6c/self_body_filter_v1.json)
+
+Versioned source shows that SLAM Toolbox 2.8.5's Karto raster skips NaN
+before ray tracing and its matcher marks NaN invalid. The Nav2 1.3.14
+obstacle layer uses `laser_geometry` projection for both marking and
+clearing observations. This projection excludes NaN. Nav2's optional
+positive-infinity handling can convert infinity to a near-maximum-range
+ray and must stay disabled for occlusion testing. The executable
+fixture confirmed on local Lyrical that Karto leaves the masked ray
+untraced and the loaded laser projection emits only the two original
+valid indices. A separate localhost run of the installed workstation
+Nav2 1.5.2 obstacle layer enabled marking and clearing. The four checked
+cells along the masked ray stayed unknown (255) and both finite control
+hits were lethal (254). The Pi launcher verifies target package versions
+and runs the fixture against its installed Karto and projection library
+before starting LD19. No obstacle layer or planner runs during the
+stationary filter trial. Target verification awaits operator execution.
+[SLAM Toolbox 2.8.5 raster](https://github.com/SteveMacenski/slam_toolbox/blob/2.8.5/lib/karto_sdk/include/karto_sdk/Karto.h#L5797-L5814) ·
+[SLAM Toolbox 2.8.5 matcher](https://github.com/SteveMacenski/slam_toolbox/blob/2.8.5/lib/karto_sdk/include/karto_sdk/Karto.h#L6458-L6467) ·
+[Nav2 1.3.14 projection path](https://github.com/ros-navigation/navigation2/blob/1.3.14/nav2_costmap_2d/plugins/obstacle_layer.cpp#L306-L359) ·
 [Jazzy laser projection](https://github.com/ros-perception/laser_geometry/blob/jazzy/src/laser_geometry.cpp#L165-L173)
+
+## Stationary filtered integration
+
+Physically disconnect traction power, keep the cart stationary, and leave
+the LD19 serial device, ESP32 UART and localhost ROS domain 196 free.
+Use the existing reviewed Pi checkout and Jazzy dependencies, including
+the installed Karto and `laser_geometry` headers and Boost serialization
+development files for the fixture. The launcher reports a missing
+dependency or consumer fixture failure before opening LD19.
+
+```bash
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh self-body-filter
+```
+
+Read-only STATUS obtains and pins the Boot ID automatically, verifies
+it again before wheel odometry, and the verifier checks it throughout
+the trial. The stationary 30-second diagnostic starts a fresh SLAM map
+from only the environmental topic, saves the final map and reports
+actual footprint cell centers and occupancy at the map's source stamp.
+Any occupied, unknown or out-of-map footprint coverage refuses the
+trial. Occupancy is never cleared from software based on the footprint.
+The test uses the native TF producer shutdown, subscriber draining and
+final EOF reconciliation below. Navigation and powered motion remain
+disabled. The v13 braking defect remains open.
 
 ## Independent TF receipt investigation
 

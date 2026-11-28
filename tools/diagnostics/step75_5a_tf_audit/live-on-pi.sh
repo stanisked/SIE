@@ -5,9 +5,9 @@ umask 077
 mode="${1:-}"
 expected_boot="${2:-}"
 case "$mode" in
-  status|scan-capture) test -z "$expected_boot" ;;
+  status|scan-capture|self-body-filter) test -z "$expected_boot" ;;
   live|manual|global-plan) [[ -z "$expected_boot" || "$expected_boot" =~ ^[0-9A-F]{16}$ ]] || exit 2 ;;
-  *) echo 'Usage: live-on-pi.sh status | scan-capture | {live|manual|global-plan} [EXPECTED_BOOT_ID]' >&2; exit 2 ;;
+  *) echo 'Usage: live-on-pi.sh status | scan-capture | self-body-filter | {live|manual|global-plan} [EXPECTED_BOOT_ID]' >&2; exit 2 ;;
 esac
 audit_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 stage="$(cd -- "$audit_dir/../../.." && pwd)"
@@ -32,8 +32,13 @@ if [[ "$mode" == status ]]; then
 fi
 
 domain=178
-if [[ "$mode" == global-plan || "$mode" == scan-capture ]]; then
+if [[ "$mode" == global-plan || "$mode" == scan-capture || "$mode" == self-body-filter ]]; then
   domain=196
+fi
+if [[ "$mode" == self-body-filter ]]; then
+  nav2_version="$(dpkg-query -W -f='${Version}' ros-jazzy-nav2-costmap-2d)"
+  [[ "$nav2_version" == 1.3.14-* ]] || { printf 'Review Nav2 costmap version: %s\n' "$nav2_version"; exit 1; }
+  dpkg-query -W ros-jazzy-nav2-costmap-2d ros-jazzy-laser-geometry | tee "$stage/consumer-packages.txt"
 fi
 if [[ "$mode" == global-plan ]]; then
   for pkg in nav2-msgs nav2-planner nav2-navfn-planner nav2-costmap-2d; do
@@ -93,8 +98,15 @@ ld19_executable="$(
 )"
 test -x "$ld19_executable"
 if [[ "$mode" != scan-capture ]]; then
-  cmake -S "$audit_dir" -B "$stage/build" 2>&1 | tee "$stage/tf-audit-configure.log"
+  build_args=()
+  if [[ "$mode" == self-body-filter ]]; then
+    build_args=(-DSIE_SELF_BODY_CONSUMER_CHECK=ON "-DSIE_SLAM_PREFIX=$(ros2 pkg prefix slam_toolbox)")
+  fi
+  cmake -S "$audit_dir" -B "$stage/build" "${build_args[@]}" 2>&1 | tee "$stage/tf-audit-configure.log"
   cmake --build "$stage/build" --parallel 2 2>&1 | tee "$stage/tf-audit-build.log"
+  if [[ "$mode" == self-body-filter ]]; then
+    timeout 10s "$stage/build/sie_self_body_consumers" 2>&1 | tee "$stage/self-body-consumers.log"
+  fi
 fi
 
 (
@@ -146,7 +158,7 @@ cleanup() {
     printf 'Final ROS graph not empty or unverified\n' >&2
     code=1
   fi
-  if [[ "$mode" == global-plan || "$mode" == scan-capture ]]; then
+  if [[ "$mode" == global-plan || "$mode" == scan-capture || "$mode" == self-body-filter ]]; then
     if ! python3 - "$port" > "$stage/device-owners-after-shutdown.json" <<'PY_DEVICE'
 from pathlib import Path
 import json

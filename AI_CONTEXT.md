@@ -42,9 +42,11 @@ readback. Step 75.6b is closed as
 recorded map. Step 75.6c prepares stationary live global planning from
 audited localization and the live SLAM map. Its first Pi trial stopped
 at LD19 discovery. The next attempt reached a live map and refused an
-occupied footprint and incomplete native TF receipt coverage. The next
-hardware evidence is a bounded stationary LD19 raw capture. The World
-State Manager remains the sole writer of accepted spatial facts.
+occupied footprint and incomplete native TF receipt coverage. Both raw
+captures were verified. The provisional stationary filter retained one
+occupied footprint cell in local raster replay. The filtered Pi trial
+is pending. The World State Manager remains the sole writer of accepted
+spatial facts.
 [Step 75.5a closure](docs/diagnostics/slam_toolbox_step75_5a_jazzy_attribution.md#pi-synthetic-qualification-closure) ·
 [Step 75.5b evidence](docs/diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-motor-off-qualification) ·
 [Step 75.5c evidence](docs/diagnostics/slam_toolbox_step75_5c_manual.md#step-755c-manual-mapping-qualification) ·

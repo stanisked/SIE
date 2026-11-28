@@ -1539,11 +1539,13 @@ audited current localization and an operator-reviewed goal, with live
 costmap comparison and independent swept-footprint validation. The first
 Pi trial refused at LD19 discovery before wheel odometry, SLAM or Nav2
 started. A subsequent trial reached the live map and refused an occupied
-footprint and incomplete native TF receipt coverage. The surveyed camera
-column motivates a separately authorized stationary raw-scan capture.
-Return membership and the original TF discrepancy remain unverified.
-Navigation admission and powered motion remain disabled. The v13 braking
-defect remains open.
+footprint and incomplete native TF receipt coverage. Two verified LD19
+captures support a provisional self-body filter for stationary testing.
+Local Karto raster replay retained one occupied footprint cell with
+each capture. The filtered Pi mapping trial is pending, and exact return
+membership and the original TF discrepancy remain unverified. Navigation
+admission and powered motion remain disabled. The v13 braking defect
+remains open.
 [Live planning diagnostic](docs/diagnostics/nav2_live_global_planning_step75_6c.md) ·
 [LD19 self-body evidence and TF investigation](docs/diagnostics/ld19_self_body_step75_6c.md)
 
@@ -2127,6 +2129,7 @@ This remains a proposed operational MVP. The later separate supervised trial doe
 
 | Date | Change |
 | --- | --- |
+| 2026-11-29 | Replayed both verified LD19 captures, implemented a stationary provisional filter, and retained the residual occupied footprint cell and all prior failures. |
 | 2026-11-28 | Closed Step 75.5c manual motor-off mapping and recorded the Step 75.6 Nav2 architecture and dependency audit. |
 | 2026-11-28 | Closed Step 75.6a planner dependency qualification and recorded the Step 75.6b workstation planner smoke test on the verified map. |
 | 2026-11-28 | Closed Step 75.6b Pi Jazzy recorded-map planning and prepared Step 75.6c stationary live global planning. |

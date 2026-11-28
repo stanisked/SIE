@@ -4,10 +4,10 @@ set -euo pipefail
 mode="${1:-}"
 boot="${2:-}"
 case "$mode" in
-  status|scan-capture) [[ $# -eq 1 ]] || exit 2 ;;
+  status|scan-capture|self-body-filter) [[ $# -eq 1 ]] || exit 2 ;;
   live|manual|global-plan)
     [[ $# -eq 1 || ( $# -eq 2 && "$boot" =~ ^[0-9A-F]{16}$ ) ]] || exit 2 ;;
-  *) echo "Usage: $0 status | scan-capture | {live|manual|global-plan} [EXPECTED_BOOT_ID]" >&2; exit 2 ;;
+  *) echo "Usage: $0 status | scan-capture | self-body-filter | {live|manual|global-plan} [EXPECTED_BOOT_ID]" >&2; exit 2 ;;
 esac
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(git -C "$here" rev-parse --show-toplevel)"
@@ -16,6 +16,10 @@ audit=tools/diagnostics/step75_5a_tf_audit
 planning=()
 if [[ "$mode" == scan-capture ]]; then
   planning=(tools/diagnostics/step75_6c/{self_body_capture.py,self_body_scan.py,self_body_geometry_v1.json})
+elif [[ "$mode" == self-body-filter ]]; then
+  planning=("$audit/self_body_consumers.cpp"
+            tools/diagnostics/step75_6b/{__init__.py,recorded_grid.py}
+            tools/diagnostics/step75_6c/{self_body_filter.py,self_body_filter_v1.json,self_body_geometry_v1.json,self_body_live.py,self_body_scan.py})
 elif [[ "$mode" == global-plan ]]; then
   planning=(tools/diagnostics/step75_6b/{__init__.py,diagnostic.py,planner.yaml,recorded_grid.py,review_plot.py}
             tools/diagnostics/step75_6c)

@@ -75,6 +75,19 @@ def json_number(value):
     return "NaN" if math.isnan(value) else "+Inf" if value > 0 else "-Inf"
 
 
+def scan_record(message, receipt_ros_ns, receipt_monotonic_ns):
+    record = {
+        "header": {"frame_id": message.header.frame_id,
+                   "stamp": {"sec": message.header.stamp.sec, "nanosec": message.header.stamp.nanosec}},
+        "receipt_ros_ns": receipt_ros_ns, "receipt_monotonic_ns": receipt_monotonic_ns,
+        "ranges": [json_number(value) for value in message.ranges],
+        "intensities": [json_number(value) for value in message.intensities],
+    }
+    for field in ("angle_min", "angle_max", "angle_increment", "time_increment", "scan_time", "range_min", "range_max"):
+        record[field] = json_number(getattr(message, field))
+    return record
+
+
 def scan_comparison(record, column):
     if record["header"]["frame_id"] != column.frame:
         raise ValueError("SELF_BODY_SCAN_FRAME_MISMATCH")

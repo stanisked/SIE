@@ -12,7 +12,7 @@ from step75_5a_slam import (
     Check, Processes, SCAN, json_file, ld19_endpoint_status, startup_graph, wait_for_ld19,
 )
 from step75_5b_startup import verify_startup
-from .self_body_scan import FOOTPRINT_PATH, PROFILE, analyze, json_number, load_column
+from .self_body_scan import FOOTPRINT_PATH, PROFILE, analyze, load_column, scan_record
 
 TARGET = 60
 CAPTURE_TIMEOUT_S = 12
@@ -34,16 +34,7 @@ class Capture(Check):
         if max(len(message.ranges), len(message.intensities)) > MAX_BEAMS:
             self.refuse("LD19_SCAN_OVERSIZED")
             return
-        record = {
-            "header": {"frame_id": message.header.frame_id,
-                       "stamp": {"sec": message.header.stamp.sec, "nanosec": message.header.stamp.nanosec}},
-            "receipt_ros_ns": self.get_clock().now().nanoseconds, "receipt_monotonic_ns": time.monotonic_ns(),
-            "ranges": [json_number(value) for value in message.ranges],
-            "intensities": [json_number(value) for value in message.intensities],
-        }
-        for field in ("angle_min", "angle_max", "angle_increment", "time_increment", "scan_time",
-                      "range_min", "range_max"):
-            record[field] = json_number(getattr(message, field))
+        record = scan_record(message, self.get_clock().now().nanoseconds, time.monotonic_ns())
         stamp = (message.header.stamp.sec, message.header.stamp.nanosec)
         prior = self.records[-1]["header"]["stamp"] if self.records else None
         self.records.append(record)

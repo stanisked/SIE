@@ -1,0 +1,23 @@
+{
+  "schema_version": "sie.diagnostic.ld19_self_body_filter.v1",
+  "profile_id": "ld19_self_body_filter_v1",
+  "status": "PROVISIONAL_STATIONARY_DIAGNOSTIC",
+  "geometry_sha256": "8c01150756a9be2e4a10b13e7d8a5af7abd0d2652ce4463b17298b143973ab82",
+  "raw_topic": "/sie/lidar/scan_raw",
+  "filtered_topic": "/sie/lidar/scan_environment",
+  "empirical_candidate_azimuth_deg": [175.0, 181.5],
+  "empirical_candidate_range_m": [0.215, 0.25],
+  "diagnostic_range_ceiling_m": 0.23,
+  "diagnostic_signed_ray_residual_m": [0.004, 0.016],
+  "requires_nominal_ray_intersection": true,
+  "requires_endpoint_in_qualified_footprint": true,
+  "replacement": "NaN",
+  "evidence_manifest_sha256": [
+    "655479f8ac98868688d155adf012d2926fdf7ef9345a921a0c86041f904999d0",
+    "3baeff9820c784195159d4163fd5047afc1e458ba3409a3b4892274c2d979a11"
+  ],
+  "measurement_uncertainty_m": null,
+  "safety_qualified": false,
+  "navigation_admitted": false,
+  "powered_motion_authorized": false
+}

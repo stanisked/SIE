@@ -35,6 +35,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[2]
 SCAN = "/sie/lidar/scan_raw"
+FILTERED_SCAN = "/sie/lidar/scan_environment"
 WHEEL_TF = "/sie/step75_5a/wheel_tf"
 DIAG = "/sie/diagnostics/wheel_odometry"
 UART = "/dev/ttyAMA0"
@@ -53,7 +54,7 @@ TF_AUTHORITIES = {"/tf": {ODOM_EDGE: CHECK, MAP_EDGE: MAPPER}, "/tf_static": {MO
 NS = 1_000_000_000
 # Broad domain/clock guard for a bounded smoke test, independent of acquisition age.
 MAX_HEADER_OFFSET_NS = 2 * NS
-LIVE_MODES = ("live", "manual", "global-plan")
+LIVE_MODES = ("live", "manual", "global-plan", "self-body-filter")
 # Jazzy DDS can discover the endpoint GID before linking it to a ROS node.
 DDS_UNRESOLVED = {"_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_", "_CREATED_BY_BARE_DDS_APP_"}
 
@@ -112,13 +113,14 @@ def run_text(command, *, cwd=None):
     return subprocess.check_output(command, cwd=cwd, text=True, timeout=5).strip()
 
 
-def config(source, evidence):
+def config(source, evidence, *, scan_topic=SCAN):
     package = get_package_share_path("slam_toolbox")
     default_path = package / "config/mapper_params_online_async.yaml"
     baseline = yaml.safe_load(default_path.read_text())
     parameters = baseline["slam_toolbox"]["ros__parameters"]
     path = ROOT / "ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml"
     parameters.update(yaml.safe_load(path.read_text())["slam_toolbox"]["ros__parameters"])
+    parameters["scan_topic"] = scan_topic
     effective_path = evidence / "effective_mapper.yaml"
     effective_path.write_text(yaml.safe_dump(baseline))
     timeout = parameters["transform_timeout"]
@@ -208,6 +210,8 @@ class Check(Node):
         self.mode = mode
         self.live = mode in LIVE_MODES
         self.manual = None
+        self.self_body = None
+        self.scan_topic = FILTERED_SCAN if mode == "self-body-filter" else SCAN
         if mode == "manual":
             if __package__:
                 from .step75_5c_manual import ManualEvidence
@@ -264,14 +268,15 @@ class Check(Node):
         return sorted(full_name(endpoint) for endpoint in self.endpoints(topic))
 
     def inventory(self):
+        topics = (SCAN, "/odom", WHEEL_TF, "/tf", "/tf_static", "/map", "/pose", "/clock", "/cmd_vel")
+        if self.scan_topic != SCAN:
+            topics += (self.scan_topic,)
         return {topic: [{
             "node": full_name(ep), "type": ep.topic_type,
             "gid": bytes(ep.endpoint_gid).hex(),
             "reliability": ep.qos_profile.reliability.name,
             "durability": ep.qos_profile.durability.name,
-        } for ep in self.endpoints(topic)] for topic in (
-            SCAN, "/odom", WHEEL_TF, "/tf", "/tf_static", "/map", "/pose", "/clock", "/cmd_vel",
-        )}
+        } for ep in self.endpoints(topic)] for topic in topics}
 
     def refuse(self, reason):
         if self.failure is None:
@@ -279,7 +284,10 @@ class Check(Node):
 
     def on_scan(self, message):
         starting = not self.collect and self.ld19_startup_gid is not None and self.ld19_first_header is None
-        if not (self.collect or starting):
+        filtering = self.self_body is not None and self.self_body.active
+        if filtering and self.failure:
+            return
+        if not (self.collect or starting or filtering):
             return
         stamp = stamp_ns(message.header.stamp)
         receipt = self.get_clock().now().nanoseconds
@@ -292,7 +300,20 @@ class Check(Node):
                 "header_stamp_ns": stamp, "frame_id": message.header.frame_id, "beams": len(message.ranges),
                 "receipt_ros_ns": receipt, "receipt_monotonic_ns": time.monotonic_ns(),
             }
-        elif stamp in self.scans or (self.scans and stamp <= next(reversed(self.scans))):
+            return
+        elif filtering:
+            try:
+                endpoints = self.get_publishers_info_by_topic(SCAN)
+                phase, gid, _ = ld19_endpoint_status(self, endpoints)
+                if phase != "PUBLISHER_VERIFIED":
+                    raise RuntimeError(f"LD19_FILTER_INPUT_UNVERIFIED:{phase}")
+                self.self_body.publish(message, receipt, gid)
+            except (OSError, RuntimeError, ValueError) as exc:
+                self.refuse(str(exc))
+                return
+        if self.failure or not self.collect:
+            return
+        if stamp in self.scans or (self.scans and stamp <= next(reversed(self.scans))):
             self.refuse("NON_INCREASING_SCAN_HEADER")
         else:
             self.scans[stamp] = {
@@ -338,6 +359,8 @@ class Check(Node):
                 **record, "origin_xy_m": [message.info.origin.position.x, message.info.origin.position.y],
                 "data": list(message.data),
             })
+        if self.self_body is not None:
+            self.self_body.observe_map(message, record)
         self.map_summaries.append(record)
 
     def remember_tf_endpoints(self, topic):
@@ -590,7 +613,13 @@ class Check(Node):
         pubs = self.endpoints(SCAN)
         if self.live and (len(pubs) != 1 or bytes(pubs[0].endpoint_gid) != self.ld19_startup_gid):
             raise RuntimeError("LD19_PUBLISHER_AUTHORITY_CHANGED")
-        subs = [ep for ep in self.get_subscriptions_info_by_topic(SCAN) if full_name(ep) == MAPPER]
+        if self.scan_topic != SCAN:
+            if any(full_name(ep) == MAPPER for ep in self.get_subscriptions_info_by_topic(SCAN)):
+                raise RuntimeError("SELF_BODY_MAPPER_SUBSCRIBES_TO_RAW")
+            pubs = self.endpoints(self.scan_topic)
+        subs = [ep for ep in self.get_subscriptions_info_by_topic(self.scan_topic) if full_name(ep) == MAPPER]
+        if self.self_body is not None and len(subs) != 1:
+            raise RuntimeError("SELF_BODY_MAPPER_FILTERED_SUBSCRIPTION_UNVERIFIED")
         if subs and (len(pubs) != 1 or len(subs) != 1 or any(
             qos_check_compatible(pub.qos_profile, sub.qos_profile)[0] != QoSCompatibility.OK
             for pub in pubs for sub in subs
@@ -802,7 +831,7 @@ def run(mode, source, check, processes, mapper_yaml, timeout):
         spin(check, processes, 1.5)
 
     def mapper_scan_subscribers():
-        return [ep for ep in check.get_subscriptions_info_by_topic(SCAN) if full_name(ep) == MAPPER]
+        return [ep for ep in check.get_subscriptions_info_by_topic(check.scan_topic) if full_name(ep) == MAPPER]
     expected = {**empty, SCAN: [LD19] if live else []}
     json_file(check.evidence / "graph_preflight.json", check.inventory())
     check.check_graph(expected)
@@ -827,6 +856,9 @@ def run(mode, source, check, processes, mapper_yaml, timeout):
     processes.start("static", mount_command(check.mount))
     if not spin(check, processes, 6, lambda: MOUNT_EDGE in check.tf_observed_stamps):
         raise RuntimeError("STATIC_TF_STARTUP_TIMEOUT")
+    if mode == "self-body-filter":
+        from step75_6c.self_body_live import FilterSession
+        check.self_body = FilterSession(check, source)
     processes.start("mapper", [
         "ros2", "launch", "slam_toolbox", "online_async_launch.py",
         f"slam_params_file:={mapper_yaml}", "use_sim_time:=false",
@@ -844,6 +876,8 @@ def run(mode, source, check, processes, mapper_yaml, timeout):
         "/tf": [CHECK, MAPPER] if has_wheel_tf else [MAPPER],
         "/tf_static": [STATIC], "/map": [MAPPER], "/pose": [MAPPER],
     }
+    if mode == "self-body-filter":
+        mapping[check.scan_topic] = [CHECK]
     json_file(check.evidence / "graph_active.json", check.inventory())
     check.check_graph(mapping)
     if not check.mapper_state.wait_for_service(timeout_sec=2):
@@ -904,12 +938,30 @@ def run(mode, source, check, processes, mapper_yaml, timeout):
         spin(check, processes, float(parameters["map_update_interval"]) + 0.5, tick=tick)
     check.check_graph(mapping)
     check.collect = False
+    if check.self_body is not None:
+        session = check.self_body
+        session.active = False
+        if session.last_map is None:
+            raise RuntimeError("SELF_BODY_FILTERED_MAP_UNVERIFIED")
+        json_file(check.evidence / "self_body_final_map.json", session.last_map)
+        at = Time(nanoseconds=session.last_map["header_stamp_ns"])
+        if not spin(check, processes, 3, lambda: check.tf_buffer.can_transform("map", "base_link", at)):
+            raise RuntimeError("SELF_BODY_FINAL_MAP_POSE_UNVERIFIED")
+        footprint = session.footprint_report()
+        json_file(check.evidence / "self_body_final_footprint.json", footprint)
+        footprint_refusal = None
+        if not session.counts["SUPPRESSED_PROVISIONAL_SELF_BODY"]:
+            footprint_refusal = "SELF_BODY_SUPPRESSION_NOT_OBSERVED"
+        elif not footprint["cells"] or any(cell["occupancy"] != 0 for cell in footprint["cells"]):
+            footprint_refusal = "SELF_BODY_FILTERED_FOOTPRINT_REMAINS_BLOCKED"
     # Final TF classifications are based on original stamps. A live scan
     # arriving at the window boundary gets its full observation timeout.
     spin(check, processes, timeout + 0.08, tick=tick)
     for stamp, record in check.scans.items():
         if not record["map_tf"]:
             check.observe_map_chain(stamp, record, Time(nanoseconds=stamp))
+    if check.self_body is not None and footprint_refusal:
+        raise RuntimeError(footprint_refusal)
 
 
 def main():
@@ -932,7 +984,7 @@ def main():
 
     os.umask(0o077)
     args.evidence_root.mkdir(parents=True, exist_ok=True)
-    prefix = "step75_6c_" if args.mode == "global-plan" else "step75_5a_"
+    prefix = "step75_6c_" if args.mode in {"global-plan", "self-body-filter"} else "step75_5a_"
     evidence = Path(tempfile.mkdtemp(prefix=prefix, dir=args.evidence_root.resolve()))
     source = args.source.resolve()
     print(f"Evidence directory: {evidence}", flush=True)
@@ -979,7 +1031,9 @@ def main():
             _, status = live_uart_status(source, evidence / "boot_status.json", pinned_boot)
             pinned_boot = status["boot_session_id"]
             summary["expected_boot"] = pinned_boot
-        mapper_yaml, timeout, mount, summary["slam_toolbox"] = config(source, evidence)
+        scan_topic = FILTERED_SCAN if args.mode == "self-body-filter" else SCAN
+        mapper_yaml, timeout, mount, summary["slam_toolbox"] = config(source, evidence, scan_topic=scan_topic)
+        summary["mapper_scan_topic"] = scan_topic
         summary["mapper_tf_timeout_s"] = timeout
         rclpy.init(args=[])
         check = Check(args.mode, mount, evidence, pinned_boot, bool(args.tf_audit_executable))
@@ -999,6 +1053,13 @@ def main():
     finally:
         if check is not None:
             check.collect = False
+            if check.self_body is not None:
+                check.self_body.active = False
+                summary["self_body_filter"] = {
+                    "geometry_sha256": check.self_body.diagnostic.column.sha256,
+                    "policy_sha256": check.self_body.diagnostic.digest, "safety_qualified": False,
+                    "filtered_scans": check.self_body.received, "counts": dict(check.self_body.counts),
+                }
             check.tf_receipt_phase = "PRODUCER_SHUTDOWN"
         if check is not None and rclpy.ok():
             # Capture any late node associations while the writers still exist.
@@ -1028,7 +1089,7 @@ def main():
                 check.relay = None
             # Stop local input publishers too. Keep the node for graph inspection.
             for publisher in list(check.publishers):
-                if publisher.topic_name in (SCAN, WHEEL_TF):
+                if publisher.topic_name in (SCAN, FILTERED_SCAN, WHEEL_TF):
                     check.destroy_publisher(publisher)
             if check.native_tf_audit and processes.children:
                 check.tf_receipt_phase = "AFTER_PRODUCER_STOP"

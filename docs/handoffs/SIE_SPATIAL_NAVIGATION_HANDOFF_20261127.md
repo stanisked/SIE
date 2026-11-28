@@ -591,12 +591,13 @@ transforms constrain the result to offline recorded-map planning.
 **FACT / NEXT — Step 75.6c.** The first Pi trial stopped with an empty
 LD19 publisher lookup in the observer after the launcher received a scan.
 The next trial reached the live map and refused occupied footprint cells
-and incomplete native TF coverage. The next authorized hardware step is
-stationary raw LD19 capture with traction power disconnected. Use the
-surveyed column geometry to compare ranges before considering a filter.
-Treat the TF coverage issue as separate and retain exact timestamps on
-future reconciliation failures. Use the resulting
-coverage evidence before considering a separate manual-motion trial.
+and incomplete native TF coverage. Both stationary LD19 captures passed
+manifest verification. The provisional filter retains ambiguous returns
+and one footprint cell remains occupied in local raster replay. The
+next trial uses a separate filtered topic, stationary with traction
+power disconnected, and retains the established native TF drain and
+receipt checks. Review the resulting map before considering movement.
+[Filtered stationary integration](../diagnostics/ld19_self_body_step75_6c.md#stationary-filtered-integration)
 Local costmap diagnostics remain a later stage.
 
 Nav2 remains a replaceable capability. The World State Manager remains

@@ -90,6 +90,9 @@ class Footprint:
         self.radius = max(math.hypot(x, y) for x, y in polygon)
 
     def blocked(self, grid, pose, drift=0.0):
+        return next(self.covered_cells(grid, pose, drift, only_nonfree=True), None)
+
+    def covered_cells(self, grid, pose, drift=0.0, *, only_nonfree=False):
         x, y, yaw = pose
         if not all(map(math.isfinite, pose)):
             raise ValueError("NONFINITE_PATH_POSE")
@@ -108,7 +111,7 @@ class Footprint:
         for iy in range(lo[1], hi[1] + 1):
             for ix in range(lo[0], hi[0] + 1):
                 value = grid.cell(ix, iy)
-                if value == 0:
+                if only_nonfree and value == 0:
                     continue
                 gx, gy = grid.center(ix, iy)
                 dx, dy = gx - cx, gy - cy
@@ -116,8 +119,7 @@ class Footprint:
                 if (abs(dx) <= rx + cell_half + epsilon and abs(dy) <= ry + cell_half + epsilon
                         and abs(c * dx + s * dy) <= half_x + projected_cell + epsilon
                         and abs(-s * dx + c * dy) <= half_y + projected_cell + epsilon):
-                    return {"cell": [ix, iy], "occupancy": value}
-        return None
+                    yield {"cell": [ix, iy], "occupancy": value}
 
     def sweep(self, grid, poses):
         if not poses:
