@@ -1,6 +1,6 @@
 # AI_CONTEXT.md
 
-**DECISION — 2026-11-27.** The [Fundamental Architecture Baseline](PROJECT_CONTEXT.md#fundamental-architecture-baseline) is complete for the current MVP. The [MVP Continuation Checkpoint](PROJECT_CONTEXT.md#mvp-continuation-checkpoint) describes the project objective and the earlier Step 73 proposal. The [spatial navigation handoff](docs/handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#step-755c-manual-motion-mapping) records the current navigation checkpoint.
+**DECISION — 2026-11-27.** The [Fundamental Architecture Baseline](PROJECT_CONTEXT.md#fundamental-architecture-baseline) is complete for the current MVP. The [MVP Continuation Checkpoint](PROJECT_CONTEXT.md#mvp-continuation-checkpoint) describes the project objective and the earlier Step 73 proposal. The [spatial navigation handoff](docs/handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#step-756-nav2-integration-preparation) records the current navigation checkpoint.
 
 **DECISION — 2026-11-26:** The owner froze `STEREO_LIDAR_LOCAL_SPATIAL_CORRESPONDENCE_DIAGNOSTIC_COMPLETE`. Step 71 adds source-bound AR0234 semantics to the existing OV9281–LD19 diagnostic. Preserve the calibrated artifacts, existing diagnostic policies and disabled admission flags. [Step 70 local correspondence freeze](docs/diagnostics/stereo_lidar_local_correspondence_v1.md#step-70-freeze-2026-11-26).
 
@@ -32,11 +32,16 @@ and runtime parameter readback remains unverified.
 publisher attribution were demonstrated with synthetic inputs. Step 75.5b
 is closed as `SLAM_TOOLBOX_LIVE_STATIONARY_MOTOR_OFF_QUALIFIED` from
 operator-reported stationary map and pose output, scan-time TF coverage,
-and UART release. Dynamic localization and mapping accuracy remain
-unverified. Step 75.5c prepares a manual motor-off indoor trial.
+and UART release. Step 75.5c is closed as
+`SLAM_TOOLBOX_LIVE_MANUAL_MAPPING_QUALIFIED` for one manually moved
+indoor route. Functional localization and mapped coverage were observed
+during motion. Absolute physical accuracy remains unverified. Step 75.6
+prepares isolated Nav2 planning and costmaps. The World State Manager
+remains the sole writer of accepted spatial facts.
 [Step 75.5a closure](docs/diagnostics/slam_toolbox_step75_5a_jazzy_attribution.md#pi-synthetic-qualification-closure) ·
 [Step 75.5b evidence](docs/diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-motor-off-qualification) ·
-[Step 75.5c protocol](docs/diagnostics/slam_toolbox_step75_5c_manual.md)
+[Step 75.5c evidence](docs/diagnostics/slam_toolbox_step75_5c_manual.md#step-755c-manual-mapping-qualification) ·
+[Step 75.6 audit and plan](docs/diagnostics/nav2_motor_off_preparation_20261128.md)
 
 **DECISION — 2026-11-28.** Adapt to the available platform's verified
 capabilities, current state, and authorized interfaces. Use the existing

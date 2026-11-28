@@ -83,5 +83,59 @@ Report input-TF misses, full-chain startup misses and later misses
 separately. TF-filter drop log events and scans without a verified
 pose are distinct observations. Review encoder continuity, unchanged
 boot identity, TF authority, clean shutdown and UART release before
-accepting a result. Dynamic localization and physical mapping accuracy
-remain unverified until hardware evidence is reviewed.
+accepting a result. Read the recorded hardware result and its
+applicability limits below.
+
+## Step 75.5c manual mapping qualification
+
+**DECISION — 2026-11-28.** Close the one-route indoor trial as
+`SLAM_TOOLBOX_LIVE_MANUAL_MAPPING_QUALIFIED`. Preserve the stationary
+qualification and all earlier failed runs.
+
+**FACT — evidence integrity.** The operator ran the requested strict
+checksum verification on the Pi and returned the per-file output.
+`SHA256SUMS.txt` matched the supplied SHA-256
+`7a1b318d7dfe43b479e67400ae3afdda14ae614b271a327485770af5b36a974a`.
+All 30 files listed in the manifest passed individually. The primary
+directory is `/home/elwis/.local/state/sie/evidence/step75_5a_w1gh2dc1`.
+The deployment directory is
+`/home/elwis/.local/state/sie/deployments/step75_5b_manual.Qo1OnA`.
+The checkout used for this review had no direct access to the private Pi files.
+
+**FACT — operator-reported result.** The trial passed and completed all
+manual phases on ESP32 v15 boot `7A7CCC47B809524B`. The operator reported
+approximately 2.5 m of forward motion followed by an approximately
+90° left turn with a small translation.
+
+| Observation | Result |
+| --- | --- |
+| LD19 scans and scan-time input TF | 1435 scans. Input TF available for 1435/1435. |
+| Full map chain | 1422/1435 overall and 1113/1113 during movement. All 13 misses preceded the first attributed map TF. |
+| Trajectory and wheel samples | 1357 odometry poses, 1422 map-frame poses, 1347 forwarded wheel transforms |
+| Mapper output | 29 map messages, two verified scan-stamped mapper poses including one during movement |
+| Observed map coverage | 1187 → 3790 known cells at 0.05 m. Increase of 2603 cells or approximately 6.51 m². |
+| TF authority | One verified message-level publisher GID per edge |
+| Refusals and cleanup | No refusals, clean shutdown, UART released |
+
+| Trajectory quantity | Odometry frame | Map frame |
+| --- | ---: | ---: |
+| Forward path length | 2.460 m | 2.5894 m |
+| Forward endpoint X | 2.4574 m | 2.5179 m |
+| Forward endpoint Y | 0.0950 m | −0.0321 m |
+| Forward endpoint yaw | 5.12° | 3.12° |
+| Final X | 2.6338 m | 2.7029 m |
+| Final Y | 0.3469 m | 0.2136 m |
+| Final yaw | 89.51° | 87.51° |
+
+Both trajectories stayed unchanged in the final stationary phase. The
+operator's route description agrees qualitatively with both trajectories.
+Path length and endpoint displacement describe different quantities.
+
+**FACT — applicability.** The trial demonstrates functional mapping and
+localization over this manually moved route. Absolute physical accuracy
+remains unverified. Map-frame trajectory samples are scan-time TF lookups.
+Only two matched mapper pose publications were verified. The 44
+queue-full log events do not provide an exact scan-loss count. Physical
+LD19 acquisition time remains unknown. Navigation admission and powered
+motion remain disabled, and the v13 braking defect remains open.
+[Step 75.6 Nav2 preparation](nav2_motor_off_preparation_20261128.md)

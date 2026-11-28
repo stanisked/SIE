@@ -563,12 +563,26 @@ released. The first live discovery run retains its original `FAIL`.
 
 ### Step 75.5c manual motion mapping
 
-**PROPOSAL — prepared for separate authorization.** Reuse the qualified
-Jazzy mapper and read-only wheel adapter with traction power physically
-disconnected. Use a stationary start, a short operator-pushed forward
-segment, turns and a stationary finish. Record odometry and map
-trajectories, scan-time TF, map evolution, actual mapper poses, clean
-shutdown and UART release. Assess mapped coverage and localization
-during motion at a practical MVP scale. Navigation admission and
+**DECISION — 2026-11-28.** Close as
+`SLAM_TOOLBOX_LIVE_MANUAL_MAPPING_QUALIFIED` for one manually moved
+indoor route. The operator reported approximately 2.5 m forward and an
+approximately 90° left turn with small translation. The run passed with
+1435/1435 input TF lookups, 1113/1113 full chains during movement, map
+coverage increasing by approximately 6.51 m², one authority per edge,
+and clean shutdown and UART release. All 30 individual checksums passed
+in the operator's strict verification output. Absolute accuracy remains
+unverified. Retain all original failure evidence.
+[Step 75.5c evidence and limits](../diagnostics/slam_toolbox_step75_5c_manual.md#step-755c-manual-mapping-qualification)
+
+### Step 75.6 Nav2 integration preparation
+
+**PROPOSAL — audit completed.** Start with a motor-off Planner Server
+and its global costmap. Inspect a separate standalone local costmap
+with the existing LD19 and qualified TF chain. Keep the Nav2 controller,
+behavior and execution routes outside that first graph. Nav2 remains
+a replaceable capability. Apply existing SIE decision governance and
+World State admission boundaries before a future authorized action
+can use a path or controller output. The World State Manager remains
+the sole writer of accepted spatial facts. Navigation admission and
 powered motion remain disabled. The v13 braking defect remains open.
-[Step 75.5c operator protocol](../diagnostics/slam_toolbox_step75_5c_manual.md)
+[Step 75.6 architecture, dependencies and acceptance criteria](../diagnostics/nav2_motor_off_preparation_20261128.md)

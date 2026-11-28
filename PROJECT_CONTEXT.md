@@ -1509,11 +1509,20 @@ authority per TF edge, clean lifecycle shutdown, and UART release.
 Preserve the earlier failed trial and the stationary scope.
 [Step 75.5b qualification and limits](docs/diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-motor-off-qualification)
 
-**NEXT — Step 75.5c.** Prepare a manually moved, motor-off indoor run to
-observe localization and mapped coverage during motion. Physical mapping
-accuracy and dynamic localization remain unverified. Navigation admission
+**DECISION — Step 75.5c, 2026-11-28.** Close as
+`SLAM_TOOLBOX_LIVE_MANUAL_MAPPING_QUALIFIED` for one manually moved
+motor-off indoor route. The operator reported scan-time input TF at
+1435/1435 scan stamps, full map-chain availability at 1113/1113 movement
+stamps, increased known coverage and clean UART release. The operator's
+checksum output confirmed the manifest and all 30 listed files.
+Absolute physical accuracy remains unverified.
+[Step 75.5c qualification and limits](docs/diagnostics/slam_toolbox_step75_5c_manual.md#step-755c-manual-mapping-qualification)
+
+**NEXT — Step 75.6.** Prepare isolated Nav2 planning and costmap
+diagnostics. Nav2 provides a replaceable capability under the existing
+SIE decision, World State and execution boundaries. Navigation admission
 and powered motion remain disabled. The v13 braking defect remains open.
-[Step 75.5c operator protocol](docs/diagnostics/slam_toolbox_step75_5c_manual.md)
+[Step 75.6 architecture and dependency audit](docs/diagnostics/nav2_motor_off_preparation_20261128.md)
 
 **FACT / operator report.** The Step 72 replay on 2026-11-26 reported 53/53
 coherent RGB–Stereo masked-depth diagnostic cycles and zero coherent
@@ -2095,6 +2104,7 @@ This remains a proposed operational MVP. The later separate supervised trial doe
 
 | Date | Change |
 | --- | --- |
+| 2026-11-28 | Closed Step 75.5c manual motor-off mapping and recorded the Step 75.6 Nav2 architecture and dependency audit. |
 | 2026-11-28 | Closed Step 75.5b live stationary motor-off SLAM and recorded the Step 75.5c manual mapping diagnostic plan. |
 | 2026-11-28 | Closed Step 75.5a synthetic SLAM Toolbox integration and recorded the stationary motor-off Step 75.5b plan. |
 | 2026-11-28 | Closed Step 75.4 for practical motor-off geometry and isolated static TF, preserved both blocked Pi runs and their applicability limits, and recorded the Step 75.5 SLAM Toolbox plan. |

@@ -79,10 +79,18 @@ map and pose output, clean shutdown and UART release. Dynamic
 localization and physical mapping accuracy remain unverified.
 [Step 75.5b evidence](../diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-motor-off-qualification)
 
-**NEXT — Step 75.5c.** Prepare bounded manual indoor mapping with traction
-power disconnected. Navigation admission and powered motion remain
-disabled. The v13 braking defect remains open.
-[Step 75.5c operator protocol](../diagnostics/slam_toolbox_step75_5c_manual.md)
+**DECISION / FACT — Step 75.5c.** Close as
+`SLAM_TOOLBOX_LIVE_MANUAL_MAPPING_QUALIFIED` for one manually moved
+motor-off indoor route. The Pi trial reported complete scan-time input
+TF, full map-chain connectivity throughout movement, increased mapped
+coverage and clean shutdown. The operator's checksum output verified
+all 30 manifest entries. Absolute physical accuracy remains unverified.
+[Step 75.5c evidence](../diagnostics/slam_toolbox_step75_5c_manual.md#step-755c-manual-mapping-qualification)
+
+**NEXT — Step 75.6.** The Nav2 audit proposes a separate planner-only
+bringup and an isolated local costmap diagnostic. Keep actuators and
+navigation admission disabled. The v13 braking defect remains open.
+[Step 75.6 architecture and dependencies](../diagnostics/nav2_motor_off_preparation_20261128.md)
 
 **DECISION — 2026-11-27.** Close the offline entity integration stage as
 `ENTITY_CENTRIC_OFFLINE_INTEGRATION_COMPLETE`. Proceed to the separately
