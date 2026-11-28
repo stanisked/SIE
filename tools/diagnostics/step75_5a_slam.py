@@ -49,6 +49,8 @@ TF_AUTHORITIES = {"/tf": {ODOM_EDGE: CHECK, MAP_EDGE: MAPPER}, "/tf_static": {MO
 NS = 1_000_000_000
 # Broad domain/clock guard for a bounded smoke test, independent of acquisition age.
 MAX_HEADER_OFFSET_NS = 2 * NS
+# Jazzy DDS can discover the endpoint GID before linking it to a ROS node.
+DDS_UNRESOLVED = {"_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_", "_CREATED_BY_BARE_DDS_APP_"}
 
 
 def stamp_ns(stamp):
@@ -157,6 +159,9 @@ class Check(Node):
         self.map_summaries = []
         self.native_tf_audit = native_tf_audit
         self.tf_endpoints = defaultdict(dict)
+        self.tf_discovery_owners = {}
+        self.tf_conflicted_endpoints = set()
+        self.tf_pending_receipts = defaultdict(set)
         self.tf_observed_stamps = defaultdict(set)
         self.tf_attributed_stamps = defaultdict(set)
         self.edge_owners = defaultdict(set)
@@ -245,12 +250,43 @@ class Check(Node):
         self.map_summaries.append(record)
 
     def remember_tf_endpoints(self, topic):
-        for endpoint in self.endpoints(topic):
+        resolved = self.tf_endpoints[topic]
+        current = {}
+        for endpoint in self.get_publishers_info_by_topic(topic):
             gid = bytes(endpoint.endpoint_gid).hex()
             owner = full_name(endpoint)
-            previous = self.tf_endpoints[topic].setdefault(gid, owner)
-            if previous != owner:
-                self.refuse(f"TF_ENDPOINT_IDENTITY_CHANGED:{topic}:{gid}")
+            complete = (
+                bool(endpoint.node_name) and endpoint.node_name not in DDS_UNRESOLVED
+                and endpoint.node_namespace.startswith("/")
+                and endpoint.node_namespace.strip("/") not in DDS_UNRESOLVED
+            )
+            key = (topic, gid)
+            latest = (owner, complete)
+            previous = self.tf_discovery_owners.get(key)
+            accepted = resolved.get(gid)
+            if latest != previous:
+                record = {
+                    "host_monotonic_ns": time.monotonic_ns(),
+                    "host_realtime_ns": time.time_ns(),
+                    "topic": topic,
+                    "gid": gid,
+                    "previous_owner": previous[0] if previous else None,
+                    "previous_resolved": previous[1] if previous else None,
+                    "current_owner": owner,
+                    "current_resolved": complete,
+                    "previous_resolved_owner": accepted,
+                }
+                with (self.evidence / "tf_endpoint_transitions.jsonl").open("a") as journal:
+                    journal.write(json.dumps(record) + "\n")
+                self.tf_discovery_owners[key] = latest
+            if complete:
+                if accepted is not None and owner != accepted:
+                    self.tf_conflicted_endpoints.add(key)
+                    self.refuse(f"TF_ENDPOINT_IDENTITY_CONFLICT:{topic}:{gid}:{accepted}:{owner}")
+                else:
+                    resolved[gid] = owner
+            current[gid] = resolved.get(gid)
+        return current
 
     def attribute_tf(self, topic, pair, stamp, gid):
         expected = TF_AUTHORITIES.get(topic, {}).get(pair)
@@ -264,9 +300,14 @@ class Check(Node):
         if len(self.edge_gids[pair]) != 1:
             self.refuse(f"MULTIPLE_TF_AUTHORITIES:{pair}")
             return
+        if (topic, gid) in self.tf_conflicted_endpoints:
+            return
         owner = self.tf_endpoints[topic].get(gid)
+        if owner is None:
+            self.tf_pending_receipts[topic, pair, gid].add(stamp)
+            return
         if owner != expected:
-            self.refuse(f"UNEXPECTED_TF_AUTHORITY:{pair}:{owner or gid}")
+            self.refuse(f"UNEXPECTED_TF_AUTHORITY:{pair}:{owner}")
             return
         self.edge_owners[pair].add(owner)
         self.tf_attributed_stamps[pair].add(stamp)
@@ -296,6 +337,15 @@ class Check(Node):
                 if kind != "TF_RECEIPT" or not line.endswith("\n"):
                     raise ValueError("INVALID_NATIVE_TF_RECEIPT")
                 self.attribute_tf(topic, (parent, child), int(stamp), gid)
+        self.finish_tf_attribution()
+
+    def finish_tf_attribution(self):
+        for (topic, pair, gid), stamps in self.tf_pending_receipts.items():
+            if gid not in self.tf_endpoints[topic]:
+                self.refuse(f"TF_PUBLISHER_IDENTITY_UNRESOLVED:{topic}:{pair}:{gid}")
+                continue
+            for stamp in sorted(stamps):
+                self.attribute_tf(topic, pair, stamp, gid)
         for pair, observed in self.tf_observed_stamps.items():
             if observed - self.tf_attributed_stamps[pair]:
                 self.refuse(f"TF_RECEIPT_COVERAGE_INCOMPLETE:{pair}")
@@ -366,13 +416,25 @@ class Check(Node):
 
     def check_graph(self, expected):
         for topic, owners in expected.items():
-            actual = self.names(topic)
+            if topic in TF_AUTHORITIES:
+                deadline = time.monotonic() + 1.0
+                endpoints = self.remember_tf_endpoints(topic)
+                while owners and None in endpoints.values() and time.monotonic() < deadline and not self.failure:
+                    rclpy.spin_once(self, timeout_sec=0.05)
+                    endpoints = self.remember_tf_endpoints(topic)
+                if self.failure:
+                    raise RuntimeError(self.failure)
+                if None in endpoints.values():
+                    raise RuntimeError(f"TF_GRAPH_IDENTITY_UNRESOLVED:{topic}")
+                actual = list(endpoints.values())
+            else:
+                actual = self.names(topic)
             # Some versions expose more than one endpoint for a mapper node.
             # Distinct endpoint IDs carrying the same TF edge are still refused.
             if topic == "/tf" and MAPPER in owners:
                 actual = [name for name in actual if name != MAPPER] + ([MAPPER] if MAPPER in actual else [])
             if sorted(actual) != sorted(owners):
-                raise RuntimeError(f"UNEXPECTED_GRAPH:{topic}:{self.names(topic)}")
+                raise RuntimeError(f"UNEXPECTED_GRAPH:{topic}:{actual}")
         pubs = self.endpoints(SCAN)
         subs = [ep for ep in self.get_subscriptions_info_by_topic(SCAN) if full_name(ep) == MAPPER]
         if subs and (len(pubs) != 1 or len(subs) != 1 or any(
@@ -640,6 +702,13 @@ def main():
     except (Exception, KeyboardInterrupt) as exc:
         refusal.append(f"{type(exc).__name__}:{exc}" if str(exc) else type(exc).__name__)
     finally:
+        if check is not None and rclpy.ok():
+            # Capture any late node associations while the writers still exist.
+            for topic in TF_AUTHORITIES:
+                try:
+                    check.remember_tf_endpoints(topic)
+                except (OSError, RuntimeError) as exc:
+                    refusal.append(f"TF_DISCOVERY_UNVERIFIED:{topic}:{exc}")
         if check is not None and rclpy.ok() and check.mapper_transition.service_is_ready():
             try:
                 request = ChangeState.Request()
@@ -679,6 +748,8 @@ def main():
                     check.reconcile_native_tf()
                 except (OSError, ValueError) as exc:
                     refusal.append(f"NATIVE_TF_RECEIPTS_UNVERIFIED:{exc}")
+            elif not check.native_tf_audit:
+                check.finish_tf_attribution()
             if check.failure and not any(check.failure in reason for reason in refusal):
                 refusal.append(check.failure)
             check.destroy_node()

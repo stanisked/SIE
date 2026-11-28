@@ -191,3 +191,32 @@ including hidden or CLI-named nodes. A stationary map establishes live
 input connectivity and smoke-test output.
 Physical mapping and mapping accuracy over a moved route require separate
 evidence. Navigation admission and powered motion remain disabled.
+
+### Step 75.5b retained discovery refusal
+
+**FACT — operator-reported live trial.** Preserve the original `FAIL` at
+`/home/elwis/.local/state/sie/evidence/step75_5a_ftwnuod5`. The ESP32 and
+LD19 started, the adapter forwarded 53 wheel transforms, SLAM Toolbox
+activated, and UART release passed. The refusal was
+`TF_ENDPOINT_IDENTITY_CHANGED:/tf:010f290b790a38550000000000002503`.
+The active graph listed two mapper endpoints ending in `2503` and
+`2603`. The operator reported no TF receipts from the offending GID.
+The original evidence did not record the earlier owner name.
+
+**FACT — source finding.** The original cache treated each discovered
+owner string as resolved. Jazzy can expose an endpoint GID before it
+associates that endpoint with a ROS node name. A transition from this
+temporary discovery metadata to the resolved mapper name could trigger
+the old refusal without a second writer publishing a TF edge. The
+precise owner transition in the retained trial remains unverified.
+[Jazzy DDS graph implementation](https://github.com/ros2/rmw_dds_common/blob/jazzy/rmw_dds_common/src/graph_cache.cpp#L545-L565)
+
+**DECISION — diagnostic correction.** Discovery records each observed
+name transition in `tf_endpoint_transitions.jsonl`, with host monotonic
+and realtime timestamps, the previous and current owner, and the last
+resolved owner. Incomplete metadata can resolve without setting an edge
+authority. The diagnostic reconciles message-level GIDs against resolved
+owners. Conflicting resolved owners, unresolved receipt identities,
+unexpected edges or owners, and multiple GIDs publishing one edge still
+cause refusal. A spare mapper endpoint confers no edge authority without
+a receipt. Use the same stationary motor-off launcher for the retry.

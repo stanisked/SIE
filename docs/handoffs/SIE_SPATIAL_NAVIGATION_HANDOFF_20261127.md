@@ -560,3 +560,10 @@ message-level TF authorities, and diagnostic shutdown and UART release.
 Record the result for independent review. Physical mapping and mapping
 accuracy remain unverified. The v13 braking defect remains open.
 [Step 75.5b setup and launcher](../diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-live-motor-off-runbook)
+
+**FACT — retained Step 75.5b trial.** The first reported live trial
+retains `FAIL` on TF discovery identity change. Startup and UART release
+were reported successful. The updated diagnostic records owner
+transitions and requires resolved message-level attribution. A live
+retry is pending.
+[Trial and discovery correction](../diagnostics/slam_toolbox_step75_5a.md#step-755b-retained-discovery-refusal)

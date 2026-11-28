@@ -1,6 +1,9 @@
 """Exercise attribution using real DDS metadata, including the Jazzy fallback."""
+from collections import defaultdict
+import json
 import os
 from pathlib import Path
+from types import MethodType, SimpleNamespace
 
 import pytest
 
@@ -72,23 +75,23 @@ def test_missing_native_receipt_refuses_endpoint_only_attribution(tmp_path):
 @pytest.mark.parametrize(("receipt_case", "refusal"), [
     ("legitimate", None),
     ("same_node_duplicate", f"MULTIPLE_TF_AUTHORITIES:{slam.MAP_EDGE}"),
-    ("unknown_gid", "UNEXPECTED_TF_AUTHORITY:"),
+    ("unknown_gid", "TF_PUBLISHER_IDENTITY_UNRESOLVED:"),
+    ("wrong_owner", "UNEXPECTED_TF_AUTHORITY:"),
+    ("wrong_edge", "UNEXPECTED_TF_EDGE:"),
     ("zero_gid", "TF_PUBLISHER_GID_UNAVAILABLE:"),
     ("incomplete_record", "INVALID_NATIVE_TF_RECEIPT"),
     ("missing_stamp", "TF_RECEIPT_COVERAGE_INCOMPLETE:"),
 ])
 def test_receipt_validation_offline(tmp_path, receipt_case, refusal):
-    from collections import defaultdict
-    from types import MethodType, SimpleNamespace
-
     wheel_gid, mapper_gid, extra_mapper_gid = (part * 16 for part in ("ab", "cd", "ef"))
     check = SimpleNamespace(
         evidence=tmp_path, failure=None, edge_owners=defaultdict(set), edge_gids=defaultdict(set),
         tf_endpoints={"/tf": {wheel_gid: slam.CHECK, mapper_gid: slam.MAPPER, extra_mapper_gid: slam.MAPPER}},
         tf_observed_stamps={slam.ODOM_EDGE: {100}, slam.MAP_EDGE: {101}},
-        tf_attributed_stamps=defaultdict(set),
+        tf_attributed_stamps=defaultdict(set), tf_pending_receipts=defaultdict(set), tf_conflicted_endpoints=set(),
     )
-    for method in (slam.Check.refuse, slam.Check.attribute_tf, slam.Check.reconcile_native_tf):
+    for method in (slam.Check.refuse, slam.Check.attribute_tf, slam.Check.reconcile_native_tf,
+                   slam.Check.finish_tf_attribution):
         setattr(check, method.__name__, MethodType(method, check))
     rows = [f'TF_RECEIPT /tf {wheel_gid} 100 "odom" "base_link"\n',
             f'TF_RECEIPT /tf {mapper_gid} 101 "map" "odom"\n']
@@ -96,6 +99,10 @@ def test_receipt_validation_offline(tmp_path, receipt_case, refusal):
         rows.append(f'TF_RECEIPT /tf {extra_mapper_gid} 101 "map" "odom"\n')
     elif receipt_case == "unknown_gid":
         rows[1] = rows[1].replace(mapper_gid, "12" * 16)
+    elif receipt_case == "wrong_owner":
+        check.tf_endpoints["/tf"][mapper_gid] = "/foreign_mapper"
+    elif receipt_case == "wrong_edge":
+        rows[1] = rows[1].replace('"map" "odom"', '"map" "ld19_sensor"')
     elif receipt_case == "zero_gid":
         rows[1] = rows[1].replace(mapper_gid, "00" * 16)
     elif receipt_case == "incomplete_record":
@@ -115,3 +122,123 @@ def test_receipt_validation_offline(tmp_path, receipt_case, refusal):
         assert check.edge_gids[slam.MAP_EDGE] == {mapper_gid}
     else:
         assert check.failure.startswith(refusal)
+
+
+@pytest.fixture
+def discovery_check(tmp_path):
+    check = SimpleNamespace(
+        evidence=tmp_path, failure=None, edge_owners=defaultdict(set), edge_gids=defaultdict(set),
+        tf_endpoints=defaultdict(dict), tf_discovery_owners={}, tf_conflicted_endpoints=set(),
+        tf_observed_stamps=defaultdict(set), tf_attributed_stamps=defaultdict(set),
+        tf_pending_receipts=defaultdict(set), endpoints=[],
+    )
+    check.get_publishers_info_by_topic = lambda _: check.endpoints
+    for method in (slam.Check.refuse, slam.Check.remember_tf_endpoints, slam.Check.attribute_tf,
+                   slam.Check.reconcile_native_tf, slam.Check.finish_tf_attribution):
+        setattr(check, method.__name__, MethodType(method, check))
+    return check
+
+
+def endpoint(gid, node_name, namespace="/"):
+    return SimpleNamespace(endpoint_gid=bytes.fromhex(gid), node_name=node_name, node_namespace=namespace)
+
+
+@pytest.mark.parametrize(("name", "namespace"), [
+    ("_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_"),
+    ("_CREATED_BY_BARE_DDS_APP_", "_CREATED_BY_BARE_DDS_APP_"),
+    ("slam_toolbox", ""),
+])
+def test_incomplete_discovery_resolves_before_receipt_attribution(discovery_check, name, namespace):
+    check = discovery_check
+    gid = "12" * 16
+    unknown = endpoint(gid, name, namespace)
+    known = endpoint(gid, "slam_toolbox")
+    check.endpoints = [unknown]
+    assert check.remember_tf_endpoints("/tf") == {gid: None}
+    check.attribute_tf("/tf", slam.MAP_EDGE, 100, gid)
+    assert not check.edge_owners
+    assert check.failure is None
+
+    check.endpoints = [known]
+    assert check.remember_tf_endpoints("/tf") == {gid: slam.MAPPER}
+    check.endpoints = [unknown]
+    assert check.remember_tf_endpoints("/tf") == {gid: slam.MAPPER}
+    check.finish_tf_attribution()
+    assert check.edge_owners[slam.MAP_EDGE] == {slam.MAPPER}
+    assert check.tf_attributed_stamps[slam.MAP_EDGE] == {100}
+    assert check.failure is None
+
+    journal = check.evidence / "tf_endpoint_transitions.jsonl"
+    events = [json.loads(line) for line in journal.read_text().splitlines()]
+    assert [(row["previous_owner"], row["current_owner"]) for row in events] == [
+        (None, slam.full_name(unknown)),
+        (slam.full_name(unknown), slam.MAPPER),
+        (slam.MAPPER, slam.full_name(unknown)),
+    ]
+    assert [row["current_resolved"] for row in events] == [False, True, False]
+    assert events[2]["previous_resolved_owner"] == slam.MAPPER
+    assert all(a["host_monotonic_ns"] <= b["host_monotonic_ns"] for a, b in zip(events, events[1:]))
+
+
+def test_resolved_identity_conflict_is_refused_even_through_incomplete_state(discovery_check):
+    check = discovery_check
+    gid = "12" * 16
+    for observed in (
+        endpoint(gid, "slam_toolbox"),
+        endpoint(gid, "_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_"),
+        endpoint(gid, "foreign_mapper"),
+    ):
+        check.endpoints = [observed]
+        check.remember_tf_endpoints("/tf")
+    (check.evidence / "tf_receipts.txt").write_text(f'TF_RECEIPT /tf {gid} 100 "map" "odom"\n')
+    check.reconcile_native_tf()
+    assert check.failure == f"TF_ENDPOINT_IDENTITY_CONFLICT:/tf:{gid}:/slam_toolbox:/foreign_mapper"
+    assert not check.edge_owners
+    assert not check.tf_attributed_stamps
+    record = json.loads((check.evidence / "tf_endpoint_transitions.jsonl").read_text().splitlines()[-1])
+    assert record["previous_resolved_owner"] == slam.MAPPER
+    assert record["current_owner"] == "/foreign_mapper"
+    assert record["current_resolved"] is True
+
+
+def test_unused_mapper_endpoint_does_not_gain_authority(discovery_check):
+    check = discovery_check
+    writer, unused = "34" * 16, "56" * 16
+    check.endpoints = [
+        endpoint(writer, "slam_toolbox"),
+        endpoint(unused, "_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_"),
+    ]
+    check.remember_tf_endpoints("/tf")
+    (check.evidence / "tf_receipts.txt").write_text(f'TF_RECEIPT /tf {writer} 100 "map" "odom"\n')
+    check.reconcile_native_tf()
+    assert check.failure is None
+    assert check.edge_gids[slam.MAP_EDGE] == {writer}
+
+
+def test_graph_waits_for_spare_endpoint_metadata_without_adding_authority(discovery_check, monkeypatch):
+    check = discovery_check
+    relay_gid, mapper_gid, unused_gid = (part * 16 for part in ("aa", "bb", "cc"))
+    known = [endpoint(relay_gid, slam.CHECK.strip("/")), endpoint(mapper_gid, "slam_toolbox")]
+    placeholder = endpoint(unused_gid, "_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_")
+    snapshot = [*known, placeholder]
+    check.endpoints = lambda _: []
+    check.get_publishers_info_by_topic = lambda topic: snapshot if topic == "/tf" else []
+    check.get_subscriptions_info_by_topic = lambda _: []
+    def discover_owner(*_args, **_kwargs):
+        snapshot[2] = endpoint(unused_gid, "slam_toolbox")
+
+    monkeypatch.setattr(slam.rclpy, "spin_once", discover_owner)
+    slam.Check.check_graph(check, {"/tf": [slam.CHECK, slam.MAPPER]})
+    assert check.tf_endpoints["/tf"][unused_gid] == slam.MAPPER
+    assert not check.edge_gids
+
+
+def test_receipt_with_unresolved_placeholder_is_refused(discovery_check):
+    check = discovery_check
+    gid = "12" * 16
+    check.endpoints = [endpoint(gid, "_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_")]
+    check.remember_tf_endpoints("/tf")
+    (check.evidence / "tf_receipts.txt").write_text(f'TF_RECEIPT /tf {gid} 100 "map" "odom"\n')
+    check.reconcile_native_tf()
+    assert check.failure == f"TF_PUBLISHER_IDENTITY_UNRESOLVED:/tf:{slam.MAP_EDGE}:{gid}"
+    assert not check.edge_owners
