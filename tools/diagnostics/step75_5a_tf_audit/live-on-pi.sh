@@ -4,9 +4,9 @@ set -eo pipefail
 umask 077
 mode="${1:-}"
 expected_boot="${2:-}"
-if [[ "$mode" != status && "$mode" != live && "$mode" != manual ]] ||
+if [[ "$mode" != status && "$mode" != live && "$mode" != manual && "$mode" != global-plan ]] ||
    [[ "$mode" != status && ! "$expected_boot" =~ ^[0-9A-F]{16}$ ]]; then
-  echo 'Usage: live-on-pi.sh status | {live|manual} BOOT_ID' >&2
+  echo 'Usage: live-on-pi.sh status | {live|manual|global-plan} BOOT_ID' >&2
   exit 2
 fi
 audit_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -32,7 +32,16 @@ if [[ "$mode" == status ]]; then
     "$source_checkout" "$stage/current_boot_status.json"
 fi
 
-export ROS_DOMAIN_ID=178 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+domain=178
+if [[ "$mode" == global-plan ]]; then
+  domain=196
+  for pkg in nav2-msgs nav2-planner nav2-navfn-planner nav2-costmap-2d; do
+    version="$(dpkg-query -W -f='${Version}' "ros-jazzy-$pkg")"
+    [[ "$version" == 1.3.14-* ]] || { printf '%s requires version 1.3.14: %s\n' "$pkg" "$version"; exit 1; }
+    printf '%s %s\n' "$pkg" "$version"
+  done | tee "$stage/nav2-packages.txt"
+fi
+export ROS_DOMAIN_ID="$domain" ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
 unset ROS_LOCALHOST_ONLY ROS_STATIC_PEERS ROS_DISCOVERY_SERVER ROS_NAMESPACE
 for key in CYCLONEDDS_URI FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE; do
   if [[ -n "${!key}" ]]; then
@@ -49,7 +58,7 @@ if [[ "$version" != 2.8.5-* ]]; then
   exit 1
 fi
 if ! timeout 8s python3 "$stage/tools/diagnostics/step75_5b_graph_probe.py" | tee "$stage/graph-preflight.json"; then
-  printf 'ROS domain 178 is occupied or unverified\n' >&2
+  printf 'ROS diagnostic domain is occupied or unverified\n' >&2
   exit 1
 fi
 port=/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
@@ -113,6 +122,21 @@ cleanup() {
     printf 'Final ROS graph not empty or unverified\n' >&2
     code=1
   fi
+  if [[ "$mode" == global-plan ]]; then
+    if ! python3 - "$port" > "$stage/device-owners-after-shutdown.json" <<'PY_DEVICE'
+from pathlib import Path
+import json
+import sys
+from sie_ros2.wheel_odometry_uart import owners
+
+devices = {name: sorted(owners(Path(name).resolve(strict=True))) for name in ("/dev/ttyAMA0", sys.argv[1])}
+print(json.dumps(devices, indent=2))
+sys.exit(any(devices.values()))
+PY_DEVICE
+    then
+      code=1
+    fi
+  fi
   printf 'Step 75.5b staging and LD19 logs: %s\n' "$stage"
   exit "$code"
 }
@@ -125,8 +149,8 @@ timeout 12s ros2 topic echo /sie/lidar/scan_raw sensor_msgs/msg/LaserScan \
 diagnostic=(python3 "$stage/tools/diagnostics/step75_5a_slam.py" "$mode"
   --domain "$ROS_DOMAIN_ID" --source "$source_checkout" --expected-boot "$expected_boot"
   --tf-audit-executable "$stage/build/sie_tf_receipts")
-if [[ "$mode" == manual ]]; then
-  "${diagnostic[@]}" 2>&1 | tee "$stage/manual.log"
+if [[ "$mode" == manual || "$mode" == global-plan ]]; then
+  "${diagnostic[@]}" 2>&1 | tee "$stage/$mode.log"
 else
   printf '%s\n' "$confirmation" | "${diagnostic[@]}" 2>&1 | tee "$stage/live.log"
 fi

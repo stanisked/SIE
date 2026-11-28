@@ -29,10 +29,16 @@ from rclpy.qos import DurabilityPolicy, QoSProfile
 from tf2_ros import StaticTransformBroadcaster
 import yaml
 
-from recorded_grid import (
-    GRID_NAME, MANIFEST_SHA256, SOURCE, Footprint, candidates, negative_goals, planar_yaw, sha256, verified_grid,
-)
-from review_plot import render
+if __package__:
+    from .recorded_grid import (
+        GRID_NAME, MANIFEST_SHA256, SOURCE, Footprint, candidates, negative_goals, planar_yaw, sha256, verified_grid,
+    )
+    from .review_plot import render
+else:
+    from recorded_grid import (
+        GRID_NAME, MANIFEST_SHA256, SOURCE, Footprint, candidates, negative_goals, planar_yaw, sha256, verified_grid,
+    )
+    from review_plot import render
 
 HERE = Path(__file__).resolve().parent
 ROOT = HERE.parents[2]
@@ -209,16 +215,18 @@ def pose_message(stamp, pose):
     return msg
 
 
-def submit(node, action, start, goal, kind):
+def submit(node, action, start, goal, kind, *, start_stamp=None):
     request = ComputePathToPose.Goal()
     stamp = node.get_clock().now().to_msg()
-    request.start = pose_message(stamp, start)
+    request.start = pose_message(start_stamp or stamp, start)
     request.goal = pose_message(stamp, goal)
     request.use_start = True
     request.planner_id = "GridBased"
     handle = await_future(node, action.send_goal_async(request), 5, kind + "_goal_response")
     row = {"kind": kind, "accepted": handle.accepted, "start": start, "goal": goal,
            "request_stamp_ns": stamp.sec * 1_000_000_000 + stamp.nanosec, "planner_id": request.planner_id}
+    if start_stamp is not None:
+        row["start_stamp_ns"] = start_stamp.sec * 1_000_000_000 + start_stamp.nanosec
     if not handle.accepted:
         return row
     try:

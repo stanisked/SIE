@@ -581,14 +581,20 @@ unverified. Retain all original failure evidence.
 Nav2 1.3.14 and SLAM Toolbox `2.8.5-1noble.20261106.034518`, Planner
 Server and Costmap 2D executables, and the ComputePathToPose interface.
 
-**FACT — Step 75.6b.** The isolated diagnostic uses the checksum-verified
-Step 75.5c real grid, diagnostic fixture transforms, Planner Server's
-global costmap and a single NavFn plugin. The workstation run verified
-all 26,187 costmap cells, accepted a 1.265 m swept-footprint-clear path,
-and rejected occupied, unknown and out-of-bounds goals. The Pi Jazzy
-diagnostic is prepared for separately authorized execution. Local
-costmap diagnostics using the LD19 and qualified live TF chain follow
-the offline test.
+**DECISION — Step 75.6b, 2026-11-28.** Close as
+`NAV2_RECORDED_MAP_GLOBAL_PLANNING_QUALIFIED`. The Pi Jazzy/Nav2 1.3.14
+run reproduced the 1.265 m swept-footprint-clear route and rejected
+occupied, unknown and out-of-bounds goals. The operator's strict
+checksum output covers the manifest and all 15 entries. The fixture
+transforms constrain the result to offline recorded-map planning.
+
+**NEXT — Step 75.6c.** Run the prepared live global planning diagnostic
+only after separate authorization. Begin stationary, with traction
+power disconnected. The existing live sensor and TF graph owns the map
+and localization. The operator reviews a feasible goal and the tool
+independently checks the resulting swept footprint. Use the resulting
+coverage evidence before considering a separate manual-motion trial.
+Local costmap diagnostics remain a later stage.
 
 Nav2 remains a replaceable capability. The World State Manager remains
 the sole writer of accepted spatial facts. Apply existing SIE decision
@@ -596,4 +602,5 @@ governance and execution authorization before any future operational
 use. Navigation admission and powered motion remain disabled. The v13
 braking defect remains open.
 [Step 75.6 architecture, dependencies and acceptance criteria](../diagnostics/nav2_motor_off_preparation_20261128.md) ·
-[Recorded-map planning results and procedure](../diagnostics/nav2_recorded_map_step75_6b.md)
+[Recorded-map qualification](../diagnostics/nav2_recorded_map_step75_6b.md#raspberry-pi-qualification) ·
+[Live planning and operator procedure](../diagnostics/nav2_live_global_planning_step75_6c.md)

@@ -49,6 +49,7 @@ TF_AUTHORITIES = {"/tf": {ODOM_EDGE: CHECK, MAP_EDGE: MAPPER}, "/tf_static": {MO
 NS = 1_000_000_000
 # Broad domain/clock guard for a bounded smoke test, independent of acquisition age.
 MAX_HEADER_OFFSET_NS = 2 * NS
+LIVE_MODES = ("live", "manual", "global-plan")
 # Jazzy DDS can discover the endpoint GID before linking it to a ROS node.
 DDS_UNRESOLVED = {"_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_", "_CREATED_BY_BARE_DDS_APP_"}
 
@@ -148,7 +149,7 @@ class Check(Node):
     def __init__(self, mode, mount, evidence, expected_boot, native_tf_audit=False):
         super().__init__(CHECK.lstrip("/"), parameter_overrides=[])
         self.mode = mode
-        self.live = mode in ("live", "manual")
+        self.live = mode in LIVE_MODES
         self.manual = None
         if mode == "manual":
             if __package__:
@@ -350,26 +351,29 @@ class Check(Node):
             if not self.native_tf_audit:
                 self.attribute_tf(topic, pair, stamp, gid)
 
-    def reconcile_native_tf(self):
-        # The receipt writer is stopped before reconciliation. Read to EOF,
-        # and validate every receipt including stamps the observer did not see.
+    def reconcile_native_tf(self, *, final=True):
+        # The final read runs after the writer exits and validates all receipts.
+        # While the writer is active, defer any partial trailing line to that read.
         with (self.evidence / "tf_receipts.txt").open() as journal:
             for line in journal:
+                if not final and not line.endswith("\n"):
+                    break
                 kind, topic, gid, stamp, parent, child = shlex.split(line)
                 if kind != "TF_RECEIPT" or not line.endswith("\n"):
                     raise ValueError("INVALID_NATIVE_TF_RECEIPT")
                 self.attribute_tf(topic, (parent, child), int(stamp), gid)
-        self.finish_tf_attribution()
+        self.finish_tf_attribution(final=final)
 
-    def finish_tf_attribution(self):
+    def finish_tf_attribution(self, *, final=True):
         for (topic, pair, gid), stamps in self.tf_pending_receipts.items():
             if gid not in self.tf_endpoints[topic]:
-                self.refuse(f"TF_PUBLISHER_IDENTITY_UNRESOLVED:{topic}:{pair}:{gid}")
+                if final:
+                    self.refuse(f"TF_PUBLISHER_IDENTITY_UNRESOLVED:{topic}:{pair}:{gid}")
                 continue
             for stamp in sorted(stamps):
                 self.attribute_tf(topic, pair, stamp, gid)
         for pair, observed in self.tf_observed_stamps.items():
-            if observed - self.tf_attributed_stamps[pair]:
+            if final and observed - self.tf_attributed_stamps[pair]:
                 self.refuse(f"TF_RECEIPT_COVERAGE_INCOMPLETE:{pair}")
 
     def on_tf(self, message, info):
@@ -561,7 +565,7 @@ def live_uart_status(source, evidence, expected_boot):
 
 
 def run(mode, source, check, processes, mapper_yaml, timeout):
-    live = mode in ("live", "manual")
+    live = mode in LIVE_MODES
     has_wheel_tf = mode != "missing-tf"
     empty = {topic: [] for topic in check.inventory()}
     spin(check, processes, 1.5)
@@ -641,6 +645,9 @@ def run(mode, source, check, processes, mapper_yaml, timeout):
             raise RuntimeError(timeout_reason)
 
         run_operator_phases(check, pump)
+    elif mode == "global-plan":
+        from step75_6c.live_planner import run_live
+        run_live(check, processes, source, mapping, tick, mapper_yaml)
     elif live:
         # The preflight physically limits this run to stationary smoke evidence.
         for _ in range(6):
@@ -675,16 +682,16 @@ def run(mode, source, check, processes, mapper_yaml, timeout):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("mode", choices=("synthetic", "missing-tf", "live", "manual"))
+    parser.add_argument("mode", choices=("synthetic", "missing-tf", *LIVE_MODES))
     parser.add_argument("--domain", type=int, required=True, choices=range(1, 233), metavar="1..232")
     parser.add_argument("--source", type=Path, default=ROOT)
     parser.add_argument("--evidence-root", type=Path, default=Path.home() / ".local/state/sie/evidence")
     parser.add_argument("--expected-boot")
     parser.add_argument("--tf-audit-executable", type=Path, help="Native receipt subscriber, required on Jazzy")
     args = parser.parse_args()
-    live = args.mode in ("live", "manual")
-    if args.mode == "manual" and not sys.stdin.isatty():
-        parser.error("Manual mode requires an interactive operator terminal")
+    live = args.mode in LIVE_MODES
+    if args.mode in {"manual", "global-plan"} and not sys.stdin.isatty():
+        parser.error("This mode requires an interactive operator terminal")
     if os.environ.get("ROS_DISTRO") == "jazzy" and args.tf_audit_executable is None:
         parser.error("Jazzy requires --tf-audit-executable for message-level TF attribution")
     if live and (os.environ.get("ROS_DISTRO") != "jazzy"
@@ -695,7 +702,8 @@ def main():
 
     os.umask(0o077)
     args.evidence_root.mkdir(parents=True, exist_ok=True)
-    evidence = Path(tempfile.mkdtemp(prefix="step75_5a_", dir=args.evidence_root.resolve()))
+    prefix = "step75_6c_" if args.mode == "global-plan" else "step75_5a_"
+    evidence = Path(tempfile.mkdtemp(prefix=prefix, dir=args.evidence_root.resolve()))
     source = args.source.resolve()
     print(f"Evidence directory: {evidence}", flush=True)
     processes = Processes(evidence)
@@ -821,6 +829,9 @@ def main():
         summary.update(summarize(check, evidence, refusal))
         if check.manual is not None:
             summary.update(check.manual.write(check.scans, refusal))
+    live_planning = evidence / "live_planning.json"
+    if args.mode == "global-plan" and live_planning.is_file():
+        summary["live_planning"] = json.loads(live_planning.read_text())
     summary.update(result="PASS" if not refusal else "FAIL" if summary["shutdown"] else "BLOCKED", refusal_reasons=refusal, evidence=str(evidence))
     json_file(evidence / "qualification.json", summary)
     with (evidence / "SHA256SUMS.txt").open("w") as manifest:

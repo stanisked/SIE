@@ -104,13 +104,15 @@ ros2 interface show nav2_msgs/action/ComputePathToPose
    Server profile on the verified Step 75.5c grid. It derives start and
    goal candidates from the map and physical footprint, labels fixture
    transforms, compares the full costmap and checks the continuous swept
-   footprint. The workstation test passed. Run the Pi Jazzy diagnostic
-   only after separate authorization.
-   [Recorded-map evidence and procedure](nav2_recorded_map_step75_6b.md)
-3. **Motor-off live planner and costmap diagnostics.** Reuse the qualified
-   TF graph and physical footprint. Observe actual map updates and local
-   obstacle marking with the scan plane and available visibility recorded.
-   Test missing or stale source behavior before any clearing use.
+   footprint. Step 75.6b is closed on Pi Jazzy/Nav2 1.3.14.
+   [Recorded-map qualification](nav2_recorded_map_step75_6b.md#raspberry-pi-qualification)
+3. **Motor-off live global planning.** Step 75.6c reuses the qualified TF
+   graph and physical footprint, with current localization, a live map and
+   an operator-reviewed goal. Its first Pi run requires separate
+   authorization. Follow with separate local costmap diagnostics for
+   LD19 obstacle marking, available scan-plane coverage, and missing
+   or stale sources. Verify clearing separately before use.
+   [Live planning procedure](nav2_live_global_planning_step75_6c.md)
 4. **Control and governance review.** After the planner and local costmap
    checks pass, select one controller only if needed for the task. Start
    with offline or recorder-only output and verify cancel, expiry, zero
@@ -137,8 +139,8 @@ ros2 interface show nav2_msgs/action/ComputePathToPose
   was opened. No accepted World State writes or navigation admission.
   A future recorder-only control test must verify zero reachable traction
   subscribers and explicit terminal stop behavior.
-- **Remaining blockers.** Pi Jazzy recorded-map execution and live local
-  costmap qualification remain pending. One motor-off mapped route
+- **Remaining blockers.** Pi live global planning and live local costmap
+  qualification remain pending. One motor-off mapped route
   gives practical localization evidence with no independent absolute
   accuracy claim. Powered stop behavior, the v13 braking defect, independent
   obstacle protection and stop-envelope verification, the qualified

@@ -72,7 +72,7 @@ actuator bridge. Nav2 is a replaceable capability. The World State Manager
 retains sole authority to write accepted spatial facts. Navigation admission
 and powered motion remain disabled. The v13 braking defect remains open.
 
-## Workstation results and Pi acceptance
+## Workstation results
 
 **FACT — workstation smoke test.** ROS 2 Lyrical with Nav2 1.5.2, using
 the recorded real map and a temporary version-gate adjustment outside
@@ -95,12 +95,46 @@ verified. An earlier workstation attempt retains its failure because the
 graph check initially rejected Nav2's passive TF2 listener. The current
 check verifies the listener's subscription and publisher role.
 
-**FACT — target status.** Raspberry Pi Jazzy/Nav2 1.3.14 execution is
-pending separate authorization. Target acceptance requires the complete
-costmap comparison, at least one swept-footprint-clear returned path,
-all three negative refusals, and a clean post-shutdown graph. The
-workstation result does not qualify the Pi, physical navigation,
-obstacle avoidance, or localization accuracy.
+## Raspberry Pi qualification
+
+**DECISION — 2026-11-28.** Close Step 75.6b as
+`NAV2_RECORDED_MAP_GLOBAL_PLANNING_QUALIFIED`. Scope is offline
+recorded-map planning with fixture transforms, zero additional footprint
+padding, and inflation disabled. Kinematic feasibility, physical
+navigation, obstacle avoidance and live localization remain unverified
+by this test. Navigation admission and powered motion remain disabled.
+The v13 braking defect remains open.
+
+**FACT — operator-reported Raspberry Pi Jazzy/Nav2 1.3.14.** The run
+returned PASS with no refusals and verified global costmap ingestion. Of
+six actions, three succeeded and three aborted. Independent swept
+validation rejected the first two returned paths and accepted the third.
+The occupied, unknown and out-of-bounds goals aborted with errors 206,
+208 and 204 respectively. The reviewed SVG was consistent with the
+reported route.
+
+| Accepted route in `map` | Pi result |
+| --- | --- |
+| Requested start, X/Y/yaw | `[2.7457884066908598, -0.4113112432616248, 0.0]` |
+| Requested goal, X/Y/yaw | `[2.7457884066908598, 0.8386887753648267, 0.0]` |
+| Path length | 1.2653831749398927 m |
+| NavFn planning time | 245701 ns |
+| Start / goal position discrepancy | 0.035355339586162986 m / 0 m |
+| Swept-footprint collision | null |
+
+The primary evidence is
+`/home/elwis/.local/state/sie/evidence/step75_6b_offline_kqupb53i/`.
+Its manifest SHA-256 is
+`a4a179cfd9e79ee64af2f196d484f5506e214972601daf73c706340fa8326656`.
+The operator supplied strict verification output for the manifest and all
+15 listed files. Each reported OK, including the copied recorded map,
+raw costmap, graph and lifecycle records, planner results and SVG. The
+recorded source map SHA-256 is the one listed above. The private Pi
+artifacts were not inspected independently.
+
+Repeat the following procedure only to investigate a demonstrated
+functional need. Step 75.6c uses separate live inputs.
+[Live global planning](nav2_live_global_planning_step75_6c.md)
 
 ## Operator procedure
 

@@ -91,14 +91,19 @@ all 30 manifest entries. Absolute physical accuracy remains unverified.
 `NAV2_PLANNER_DEPENDENCIES_QUALIFIED` from the operator's Jazzy arm64
 package readback.
 
-**FACT — Step 75.6b.** The standalone recorded-map planner passed
-workstation verification with the full physical footprint and unknown
-space preserved. The target Pi Jazzy run remains pending separate
-authorization. The live local costmap is a later diagnostic. Actuators
-and navigation admission remain disabled. The v13 braking defect
-remains open.
+**DECISION — Step 75.6b, 2026-11-28.** Close as
+`NAV2_RECORDED_MAP_GLOBAL_PLANNING_QUALIFIED` on Pi Jazzy/Nav2 1.3.14.
+The operator's verification covered the manifest and all 15 listed files.
+
+**NEXT — Step 75.6c.** The stationary live global planner is prepared for
+a separately authorized Pi run. It uses the live map, unchanged TF
+authorities and a reviewed diagnostic goal. Assess stationary coverage
+before considering any manual movement. The local costmap is a later
+diagnostic. Powered motion and navigation admission remain disabled.
+The v13 braking defect remains open.
 [Step 75.6 architecture and dependencies](../diagnostics/nav2_motor_off_preparation_20261128.md) ·
-[Recorded-map evidence and procedure](../diagnostics/nav2_recorded_map_step75_6b.md)
+[Recorded-map qualification](../diagnostics/nav2_recorded_map_step75_6b.md#raspberry-pi-qualification) ·
+[Live planning and operator procedure](../diagnostics/nav2_live_global_planning_step75_6c.md)
 
 **DECISION — 2026-11-27.** Close the offline entity integration stage as
 `ENTITY_CENTRIC_OFFLINE_INTEGRATION_COMPLETE`. Proceed to the separately
