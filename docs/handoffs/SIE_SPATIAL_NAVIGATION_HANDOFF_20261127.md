@@ -588,8 +588,10 @@ occupied, unknown and out-of-bounds goals. The operator's strict
 checksum output covers the manifest and all 15 entries. The fixture
 transforms constrain the result to offline recorded-map planning.
 
-**NEXT — Step 75.6c.** Run the prepared live global planning diagnostic
-only after separate authorization. Begin stationary, with traction
+**FACT / NEXT — Step 75.6c.** The first Pi trial stopped with an empty
+LD19 publisher lookup in the observer after the launcher received a scan.
+The bounded observer readiness gate replaces that startup sequence.
+Retry only after separate authorization, stationary and with traction
 power disconnected. The existing live sensor and TF graph owns the map
 and localization. The operator reviews a feasible goal and the tool
 independently checks the resulting swept footprint. Use the resulting

@@ -40,8 +40,9 @@ is closed as `NAV2_PLANNER_DEPENDENCIES_QUALIFIED` based on operator Pi
 readback. Step 75.6b is closed as
 `NAV2_RECORDED_MAP_GLOBAL_PLANNING_QUALIFIED` on Pi Jazzy with the real
 recorded map. Step 75.6c prepares stationary live global planning from
-audited localization and the live SLAM map. Its first Pi run awaits
-separate authorization. The World State Manager remains the sole writer
+audited localization and the live SLAM map. Its first Pi trial stopped
+at LD19 discovery. The bounded observer startup correction awaits a
+separately authorized retry. The World State Manager remains the sole writer
 of accepted spatial facts.
 [Step 75.5a closure](docs/diagnostics/slam_toolbox_step75_5a_jazzy_attribution.md#pi-synthetic-qualification-closure) ·
 [Step 75.5b evidence](docs/diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-motor-off-qualification) ·

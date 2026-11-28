@@ -23,9 +23,11 @@ from lifecycle_msgs.msg import State, Transition
 from lifecycle_msgs.srv import ChangeState, GetState
 from nav_msgs.msg import OccupancyGrid, Odometry
 import rclpy
+from rclpy.action.graph import get_action_names_and_types
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, QoSCompatibility, qos_check_compatible, qos_profile_sensor_data
 from rclpy.time import Time
+from rclpy.utilities import get_rmw_implementation_identifier
 from sensor_msgs.msg import LaserScan
 from tf2_msgs.msg import TFMessage
 from tf2_ros import Buffer, TransformListener
@@ -45,6 +47,8 @@ STATIC = "/sie_step754_ld19_candidate_tf"
 MAPPER = "/slam_toolbox"
 WHEEL = "/sie_wheel_odometry"
 LD19 = "/siee_ld19"
+SCAN_TYPE = "sensor_msgs/msg/LaserScan"
+LD19_READINESS_TIMEOUT_S = 12.0
 TF_AUTHORITIES = {"/tf": {ODOM_EDGE: CHECK, MAP_EDGE: MAPPER}, "/tf_static": {MOUNT_EDGE: STATIC}}
 NS = 1_000_000_000
 # Broad domain/clock guard for a bounded smoke test, independent of acquisition age.
@@ -64,6 +68,40 @@ def edge(transform):
 
 def full_name(endpoint):
     return endpoint.node_namespace.rstrip("/") + "/" + endpoint.node_name
+
+
+def resolved_owner(endpoint):
+    return (bool(endpoint.node_name) and endpoint.node_name not in DDS_UNRESOLVED
+            and endpoint.node_namespace.startswith("/")
+            and endpoint.node_namespace.strip("/") not in DDS_UNRESOLVED)
+
+
+def endpoint_record(endpoint):
+    qos = endpoint.qos_profile
+    return {
+        "node": full_name(endpoint), "type": endpoint.topic_type,
+        "gid": bytes(endpoint.endpoint_gid).hex(),
+        "reliability": qos.reliability.name, "durability": qos.durability.name,
+        "history": qos.history.name, "depth": qos.depth, "liveliness": qos.liveliness.name,
+        "deadline_ns": qos.deadline.nanoseconds, "lifespan_ns": qos.lifespan.nanoseconds,
+        "liveliness_lease_duration_ns": qos.liveliness_lease_duration.nanoseconds,
+    }
+
+
+def startup_graph(check):
+    topics = dict(check.get_topic_names_and_types())
+    topics.setdefault(SCAN, [])
+    action_names = getattr(check, "get_action_names_and_types", None)
+    return {
+        "nodes": sorted(check.get_node_names_and_namespaces()),
+        "services": sorted(check.get_service_names_and_types()),
+        "actions": sorted(action_names() if action_names else get_action_names_and_types(check)),
+        "topics": {topic: {
+            "types": types,
+            "publishers": [endpoint_record(ep) for ep in check.get_publishers_info_by_topic(topic)],
+            "subscriptions": [endpoint_record(ep) for ep in check.get_subscriptions_info_by_topic(topic)],
+        } for topic, types in sorted(topics.items())},
+    }
 
 
 def json_file(path, value):
@@ -163,6 +201,8 @@ class Check(Node):
         self.mount = mount
         self.failure = None
         self.collect = False
+        self.ld19_startup_gid = None
+        self.ld19_first_header = None
         self.wheel_ready = False
         self.scans = {}
         self.pose_stamps = set()
@@ -216,7 +256,8 @@ class Check(Node):
             self.failure = reason
 
     def on_scan(self, message):
-        if not self.collect:
+        starting = not self.collect and self.ld19_startup_gid is not None and self.ld19_first_header is None
+        if not (self.collect or starting):
             return
         stamp = stamp_ns(message.header.stamp)
         receipt = self.get_clock().now().nanoseconds
@@ -224,6 +265,11 @@ class Check(Node):
             self.refuse("INVALID_SCAN_HEADER")
         elif abs(receipt - stamp) > MAX_HEADER_OFFSET_NS:
             self.refuse("SCAN_CLOCK_DOMAIN_MISMATCH")
+        elif starting:
+            self.ld19_first_header = {
+                "header_stamp_ns": stamp, "frame_id": message.header.frame_id, "beams": len(message.ranges),
+                "receipt_ros_ns": receipt, "receipt_monotonic_ns": time.monotonic_ns(),
+            }
         elif stamp in self.scans or (self.scans and stamp <= next(reversed(self.scans))):
             self.refuse("NON_INCREASING_SCAN_HEADER")
         else:
@@ -278,11 +324,7 @@ class Check(Node):
         for endpoint in self.get_publishers_info_by_topic(topic):
             gid = bytes(endpoint.endpoint_gid).hex()
             owner = full_name(endpoint)
-            complete = (
-                bool(endpoint.node_name) and endpoint.node_name not in DDS_UNRESOLVED
-                and endpoint.node_namespace.startswith("/")
-                and endpoint.node_namespace.strip("/") not in DDS_UNRESOLVED
-            )
+            complete = resolved_owner(endpoint)
             key = (topic, gid)
             latest = (owner, complete)
             previous = self.tf_discovery_owners.get(key)
@@ -467,6 +509,8 @@ class Check(Node):
             if sorted(actual) != sorted(owners):
                 raise RuntimeError(f"UNEXPECTED_GRAPH:{topic}:{actual}")
         pubs = self.endpoints(SCAN)
+        if self.live and (len(pubs) != 1 or bytes(pubs[0].endpoint_gid) != self.ld19_startup_gid):
+            raise RuntimeError("LD19_PUBLISHER_AUTHORITY_CHANGED")
         subs = [ep for ep in self.get_subscriptions_info_by_topic(SCAN) if full_name(ep) == MAPPER]
         if subs and (len(pubs) != 1 or len(subs) != 1 or any(
             qos_check_compatible(pub.qos_profile, sub.qos_profile)[0] != QoSCompatibility.OK
@@ -564,16 +608,108 @@ def live_uart_status(source, evidence, expected_boot):
     return path
 
 
+def ld19_endpoint_status(check, endpoints):
+    if not endpoints:
+        return "WAIT_PUBLISHER", None, None
+    if len(endpoints) > 1:
+        return "LD19_DUPLICATE_PUBLISHERS", None, None
+    endpoint, = endpoints
+    if not resolved_owner(endpoint):
+        return "WAIT_PUBLISHER_IDENTITY", None, None
+    if full_name(endpoint) != LD19:
+        return "LD19_UNEXPECTED_PUBLISHER", None, None
+    if endpoint.topic_type and endpoint.topic_type != SCAN_TYPE:
+        return "LD19_UNEXPECTED_MESSAGE_TYPE", None, None
+    if not endpoint.topic_type or not any(endpoint.endpoint_gid):
+        return "WAIT_PUBLISHER_IDENTITY", None, None
+
+    # Compare the DDS-resolved profiles; the input profile may use system defaults.
+    own_subs = [sub for sub in check.get_subscriptions_info_by_topic(SCAN)
+                if full_name(sub) == check.get_fully_qualified_name() and sub.topic_type == SCAN_TYPE]
+    if len(own_subs) != 1:
+        return "WAIT_SUBSCRIBER_QOS", None, None
+    compatibility, reason = qos_check_compatible(endpoint.qos_profile, own_subs[0].qos_profile)
+    if compatibility == QoSCompatibility.ERROR:
+        return "LD19_INCOMPATIBLE_QOS", None, reason
+    if compatibility != QoSCompatibility.OK:
+        return "WAIT_QOS_VERIFICATION", None, reason
+    return "PUBLISHER_VERIFIED", bytes(endpoint.endpoint_gid), reason
+
+
+def wait_for_ld19(check, processes, seconds=LD19_READINESS_TIMEOUT_S):
+    """Wait on the same subscription that the live diagnostic will use."""
+    start = time.monotonic_ns()
+    deadline = start + int(seconds * NS)
+    state = None
+    accepted_gid = None
+    report = {
+        "topic": SCAN, "expected_node": LD19, "expected_type": SCAN_TYPE, "timeout_s": seconds,
+        "observer_domain_id": check.context.get_domain_id(),
+        "observer_rmw": get_rmw_implementation_identifier(),
+        "observer_environment": {name: os.environ.get(name) for name in (
+            "ROS_DOMAIN_ID", "RMW_IMPLEMENTATION", "ROS_AUTOMATIC_DISCOVERY_RANGE",
+            "ROS_LOCALHOST_ONLY", "ROS_STATIC_PEERS", "ROS_DISCOVERY_SERVER", "ROS_NAMESPACE",
+            "CYCLONEDDS_URI", "FASTRTPS_DEFAULT_PROFILES_FILE", "FASTDDS_DEFAULT_PROFILES_FILE",
+        )},
+        "transitions": [],
+    }
+    try:
+        while True:
+            processes.check()
+            endpoints = check.get_publishers_info_by_topic(SCAN)
+            phase, gid, qos_reason = ld19_endpoint_status(check, endpoints)
+            if gid is None:
+                check.ld19_startup_gid = None
+                check.ld19_first_header = None
+            elif accepted_gid is not None and gid != accepted_gid:
+                phase = "LD19_PUBLISHER_AUTHORITY_CHANGED"
+            else:
+                check.ld19_startup_gid = accepted_gid = gid
+                phase = "READY" if check.ld19_first_header is not None else "WAIT_SCAN_HEADER"
+            now = time.monotonic_ns()
+            snapshot = {
+                "state": phase, "qos_reason": qos_reason,
+                "endpoints": [endpoint_record(ep) for ep in endpoints],
+            }
+            if snapshot != state:
+                report["transitions"].append({
+                    "elapsed_s": (now - start) / NS, "host_monotonic_ns": now,
+                    "host_realtime_ns": time.time_ns(), **snapshot,
+                })
+                state = snapshot
+            if phase.startswith("LD19_") or check.failure:
+                raise RuntimeError(check.failure or phase)
+            if now >= deadline:
+                raise RuntimeError(f"LD19_READINESS_TIMEOUT:{phase}")
+            if phase == "READY":
+                report["first_header"] = check.ld19_first_header
+                report["publisher_gid"] = accepted_gid.hex()
+                return
+            rclpy.spin_once(check, timeout_sec=min(0.05, (deadline - now) / NS))
+    except (Exception, KeyboardInterrupt) as exc:
+        report["refusal"] = str(exc) or type(exc).__name__
+        raise
+    finally:
+        report.update(result="REFUSED" if "refusal" in report else "READY",
+                      elapsed_s=(time.monotonic_ns() - start) / NS,
+                      graph_inventory=startup_graph(check))
+        json_file(check.evidence / "ld19_readiness.json", report)
+
+
 def run(mode, source, check, processes, mapper_yaml, timeout):
     live = mode in LIVE_MODES
     has_wheel_tf = mode != "missing-tf"
     empty = {topic: [] for topic in check.inventory()}
-    spin(check, processes, 1.5)
+    if live:
+        wait_for_ld19(check, processes)
+    else:
+        spin(check, processes, 1.5)
+
     def mapper_scan_subscribers():
         return [ep for ep in check.get_subscriptions_info_by_topic(SCAN) if full_name(ep) == MAPPER]
     expected = {**empty, SCAN: [LD19] if live else []}
-    check.check_graph(expected)
     json_file(check.evidence / "graph_preflight.json", check.inventory())
+    check.check_graph(expected)
     if has_wheel_tf:
         check.start_relay()
     if live:

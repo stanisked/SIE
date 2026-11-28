@@ -167,9 +167,12 @@ bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh live "$VERI
 
 The launcher starts the known sensor-only LD19 executable on its CP2102
 device with baud 230400, topic `/sie/lidar/scan_raw`, frame `ld19_sensor`,
-CCW scan direction, crop disabled and host ROS time. It waits for a raw
-scan, then the diagnostic repeats safe STATUS on `/dev/ttyAMA0` and
-requires the same boot ID. The unchanged read-only wheel adapter provides
+CCW scan direction, crop disabled and host ROS time. The diagnostic
+observer waits up to 12 seconds for the single expected LaserScan
+publisher, compatible QoS and a valid header on its own subscription.
+It records discovery and timing in `ld19_readiness.json`, then repeats
+safe STATUS on `/dev/ttyAMA0` and requires the same boot ID.
+[Shared startup correction and evidence](nav2_live_global_planning_step75_6c.md#retained-pi-startup-failure-and-retry) The unchanged read-only wheel adapter provides
 the private odometry TF edge. SLAM Toolbox receives the original scan
 headers and the qualified static transform.
 

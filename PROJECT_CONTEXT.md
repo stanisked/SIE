@@ -1536,8 +1536,10 @@ its 15 evidence files.
 **FACT — Step 75.6c.** The stationary live diagnostic connects the
 qualified LD19, wheel odometry and SLAM graph to Planner Server. It uses
 audited current localization and an operator-reviewed goal, with live
-costmap comparison and independent swept-footprint validation. Pi
-execution remains pending separate authorization. Navigation admission
+costmap comparison and independent swept-footprint validation. The first
+Pi trial refused at LD19 discovery before wheel odometry, SLAM or Nav2
+started. The retry uses bounded readiness polling in the main observer.
+Pi verification of the correction remains pending. Navigation admission
 and powered motion remain disabled. The v13 braking defect remains open.
 [Live planning diagnostic](docs/diagnostics/nav2_live_global_planning_step75_6c.md)
 
@@ -2124,6 +2126,7 @@ This remains a proposed operational MVP. The later separate supervised trial doe
 | 2026-11-28 | Closed Step 75.5c manual motor-off mapping and recorded the Step 75.6 Nav2 architecture and dependency audit. |
 | 2026-11-28 | Closed Step 75.6a planner dependency qualification and recorded the Step 75.6b workstation planner smoke test on the verified map. |
 | 2026-11-28 | Closed Step 75.6b Pi Jazzy recorded-map planning and prepared Step 75.6c stationary live global planning. |
+| 2026-11-28 | Recorded the retained Step 75.6c LD19 discovery refusal and added bounded observer-side readiness polling for the retry. |
 | 2026-11-28 | Closed Step 75.5b live stationary motor-off SLAM and recorded the Step 75.5c manual mapping diagnostic plan. |
 | 2026-11-28 | Closed Step 75.5a synthetic SLAM Toolbox integration and recorded the stationary motor-off Step 75.5b plan. |
 | 2026-11-28 | Closed Step 75.4 for practical motor-off geometry and isolated static TF, preserved both blocked Pi runs and their applicability limits, and recorded the Step 75.5 SLAM Toolbox plan. |

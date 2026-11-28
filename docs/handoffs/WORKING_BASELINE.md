@@ -95,9 +95,10 @@ package readback.
 `NAV2_RECORDED_MAP_GLOBAL_PLANNING_QUALIFIED` on Pi Jazzy/Nav2 1.3.14.
 The operator's verification covered the manifest and all 15 listed files.
 
-**NEXT — Step 75.6c.** The stationary live global planner is prepared for
-a separately authorized Pi run. It uses the live map, unchanged TF
-authorities and a reviewed diagnostic goal. Assess stationary coverage
+**FACT / NEXT — Step 75.6c.** The first Pi trial stopped at LD19
+discovery and is retained. Verify the bounded observer startup
+correction in a separately authorized retry. The planner uses the
+live map, unchanged TF authorities and a reviewed goal. Assess stationary coverage
 before considering any manual movement. The local costmap is a later
 diagnostic. Powered motion and navigation admission remain disabled.
 The v13 braking defect remains open.

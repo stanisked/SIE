@@ -50,6 +50,15 @@ for key in CYCLONEDDS_URI FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILE
   fi
 done
 export ROS_LOG_DIR="$stage/ros_log"
+record_discovery_settings() {
+  local key
+  for key in ROS_DOMAIN_ID RMW_IMPLEMENTATION ROS_AUTOMATIC_DISCOVERY_RANGE ROS_LOCALHOST_ONLY \
+      ROS_STATIC_PEERS ROS_DISCOVERY_SERVER ROS_NAMESPACE CYCLONEDDS_URI \
+      FASTRTPS_DEFAULT_PROFILES_FILE FASTDDS_DEFAULT_PROFILES_FILE; do
+    printf '%s=%s\n' "$key" "${!key-<unset>}"
+  done
+}
+record_discovery_settings > "$stage/launcher-discovery.env"
 dpkg-query -W ros-jazzy-rclpy ros-jazzy-rclcpp ros-jazzy-slam-toolbox | tee "$stage/packages.txt"
 test "$(ros2 pkg prefix slam_toolbox)" = /opt/ros/jazzy
 version="$(dpkg-query -W -f='${Version}' ros-jazzy-slam-toolbox)"
@@ -85,6 +94,7 @@ cmake --build "$stage/build" --parallel 2 2>&1 | tee "$stage/tf-audit-build.log"
 
 (
   source "$HOME/siee_lidar_ws/install/local_setup.bash"
+  record_discovery_settings > "$stage/ld19-discovery.env"
   exec "$ld19_executable" --ros-args -r __node:=siee_ld19 -p product_name:=LDLiDAR_LD19 \
     -p "port_name:=$port" -p port_baudrate:=230400 \
     -p topic_name:=/sie/lidar/scan_raw -p frame_id:=ld19_sensor \
@@ -94,6 +104,15 @@ ld19_pid=$!
 cleanup() {
   local code=$?
   trap - EXIT INT TERM
+  if [[ -f "$stage/ld19-discovery.env" ]]; then
+    diff -u --label launcher --label ld19 "$stage/launcher-discovery.env" "$stage/ld19-discovery.env" \
+      > "$stage/ld19-discovery-env.diff" || true
+  fi
+  if [[ -r "/proc/$ld19_pid/maps" ]]; then
+    # Record loaded libraries as observed; the environment alone does not identify a default RMW.
+    awk '$6 ~ /\/librmw_[^/]+\.so/ {print $6}' "/proc/$ld19_pid/maps" | sort -u \
+      > "$stage/ld19-loaded-rmw.txt" || true
+  fi
   if kill -0 "$ld19_pid" 2>/dev/null; then
     kill -INT "$ld19_pid" 2>/dev/null || true
     for _ in {1..20}; do
@@ -143,9 +162,7 @@ PY_DEVICE
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-timeout 12s ros2 topic echo /sie/lidar/scan_raw sensor_msgs/msg/LaserScan \
-  --no-daemon --once --field header --qos-reliability best_effort | tee "$stage/ld19-first-header.txt"
-# The diagnostic repeats the safe STATUS check against the separately verified boot ID.
+# The diagnostic observer verifies LD19 before repeating the safe STATUS check.
 diagnostic=(python3 "$stage/tools/diagnostics/step75_5a_slam.py" "$mode"
   --domain "$ROS_DOMAIN_ID" --source "$source_checkout" --expected-boot "$expected_boot"
   --tf-audit-executable "$stage/build/sie_tf_receipts")

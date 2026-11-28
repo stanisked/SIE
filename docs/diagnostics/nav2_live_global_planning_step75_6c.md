@@ -47,6 +47,48 @@ or velocity command publisher. It grants no execution authorization and
 writes no accepted World State facts. Navigation admission and powered
 motion remain disabled. The v13 braking defect remains open.
 
+## Retained Pi startup failure and retry
+
+**FACT — operator-reported Pi trial, 2026-11-28.** Preserve the original
+`FAIL` at `/home/elwis/.local/state/sie/evidence/step75_6c_6s5t1ohr` and
+deployment `/home/elwis/.local/state/sie/deployments/step75_5b_global-plan.XDwzG8`.
+LD19 SDK v3.0.3 initialized, reported scan publication and communicated
+normally at 230400 baud. The launcher's separate subscriber received a
+valid LaserScan header in `ld19_sensor`. The main observer then refused
+with `RuntimeError:UNEXPECTED_GRAPH:/sie/lidar/scan_raw:[]` before wheel
+odometry, SLAM Toolbox or Nav2 Planner Server started. LD19 ran until
+SIGINT, domain 196 was empty before startup and after shutdown, and both
+serial devices were released.
+
+**HYPOTHESIS.** The launcher subscriber and main observer may have reached
+DDS discovery readiness at different times. The fixed observer delay
+followed by one graph lookup could produce this refusal. The exact cause
+of the Pi observation remains unverified.
+
+**FACT — startup correction.** The main diagnostic observer now polls
+while spinning for up to 12 seconds. It requires one resolved
+`/siee_ld19` publisher on `/sie/lidar/scan_raw`, the LaserScan message
+type, compatible DDS-resolved publisher and subscriber QoS, and a valid
+scan header received by that same observer. Foreign or duplicate
+publishers, a wrong type, incompatible QoS or an authority change cause
+refusal. Temporary unresolved discovery metadata can resolve within the
+deadline. The subsequent graph check retains the expected publisher GID
+and the existing mapper and TF authority checks.
+[Jazzy rclpy graph endpoint API](https://github.com/ros2/rclpy/blob/jazzy/rclpy/rclpy/node.py#L2016-L2040)
+
+`ld19_readiness.json` retains the elapsed monotonic readiness time,
+endpoint transitions, final ROS graph inventory, and a first-header
+record or explicit refusal. The deployment records the launcher's and
+LD19 process's ROS settings before execution and retains a diff between
+them. The graph probe and observer record their actual ROS domain and RMW identifiers. Where readable,
+the LD19 process's loaded RMW libraries give additional deployment
+evidence. The retry can compare these records if discovery still fails.
+
+**FACT — local verification.** Local ROS fixtures covered delayed
+discovery, absent publishers, missing scan headers, foreign and duplicate
+publishers, wrong message type and incompatible QoS. Pi startup remains
+unverified for the correction.
+
 ## Operator launch
 
 Wait for separate authorization. Keep traction power physically
@@ -113,7 +155,7 @@ missing-localization cases both refused before Planner Server started.
 The fixture supplied localization support records and did not run the
 native TF logger, SLAM Toolbox, LD19 or UART.
 
-**FACT — target status.** The physical stationary LD19 map coverage,
-live global planning and live shutdown for this mode await the first
-separately authorized Pi run. A stationary route demonstrated on a
-fixture does not establish physical coverage at the test site.
+**FACT — target status.** The first Pi trial stopped at LD19 discovery.
+A separately authorized retry must verify the corrected startup and
+assess physical stationary map coverage, live planning and the complete
+graph shutdown.
