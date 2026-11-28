@@ -2,7 +2,6 @@
 import argparse
 from collections import Counter, defaultdict
 from contextlib import suppress
-from dataclasses import asdict
 import hashlib
 import json
 import math
@@ -455,38 +454,12 @@ def mount_command(mount):
 
 
 def live_uart_status(source, evidence, expected_boot):
-    from sie_ros2.wheel_odometry_uart import ReadOnlyUart, open_uart, owners
+    if __package__:
+        from .step75_5b_startup import verify_startup
+    else:
+        from step75_5b_startup import verify_startup
 
-    existing = owners(Path(UART).resolve(strict=True))
-    if existing:
-        raise RuntimeError(f"UART_ALREADY_OWNED:{sorted(existing)}")
-    for name in ("run_shadow_uart", "supervised_bounded_executor", "live_steered_forward",
-                 "shadow_supervisor", "shadow_edge_turn"):
-        running = subprocess.run(["pgrep", "-f", name], capture_output=True, text=True, timeout=2)
-        if running.returncode != 1:
-            raise RuntimeError(f"MOTION_RUNNER_CHECK_REFUSED:{name}")
-    path = source / "ros2/sie_ros2/config/wheel_odometry_v1.yaml"
-    timeout = yaml.safe_load(path.read_text())["sie_wheel_odometry"]["ros__parameters"]["uart_timeout_s"]
-    attempt, status = None, None
-    try:
-        with open_uart(UART, Path.home() / ".local/state/sie") as fd:
-            serial = ReadOnlyUart(fd, timeout, time.time_ns)
-            attempt = serial.make_attempt(status=True)
-            status = serial.exchange(attempt)
-        expected = {
-            "boot_session_id": expected_boot, "state": "READY",
-            "active_command_id": None, "fault": None, "bounded_fault_reason": None,
-            "bounded_fault_latched": False, "steered_safety_latched": False,
-            "remote_stop_pending": False, "right_pwm": 0, "left_pwm": 0,
-        }
-        mismatches = [key for key, value in expected.items()
-                      if key not in status or type(status[key]) is not type(value) or status[key] != value]
-        if mismatches:
-            raise RuntimeError(f"STATUS_MISMATCH:{','.join(mismatches)}")
-    finally:
-        json_file(evidence / "preflight_status.json", {
-            "attempt": asdict(attempt) if attempt is not None else None, "status": status,
-        })
+    path, _ = verify_startup(source, evidence / "preflight_status.json", expected_boot)
     return path
 
 

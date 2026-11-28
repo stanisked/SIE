@@ -14,12 +14,14 @@ repo="$(git -C "$here" rev-parse --show-toplevel)"
 head="$(git -C "$repo" rev-parse HEAD)"
 audit=tools/diagnostics/step75_5a_tf_audit
 git -C "$repo" diff --exit-code "$head" -- "$audit" tools/diagnostics/step75_5a_slam.py \
+  tools/diagnostics/step75_5b_graph_probe.py tools/diagnostics/step75_5b_startup.py \
   ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml
 stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
 git -C "$repo" archive --format=tar.gz -o "$stage/bundle.tar.gz" "$head" -- \
   "$audit/CMakeLists.txt" "$audit/tf_receipts.cpp" "$audit/live-on-pi.sh" \
-  tools/diagnostics/step75_5a_slam.py ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml
+  tools/diagnostics/step75_5a_slam.py tools/diagnostics/step75_5b_graph_probe.py \
+  tools/diagnostics/step75_5b_startup.py ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml
 read -r digest _ < <(sha256sum "$stage/bundle.tar.gz")
 host=elwis@100.70.100.29
 remote_name=".sie_step75_5b_${mode}_$(date +%s)_$$.tar.gz"

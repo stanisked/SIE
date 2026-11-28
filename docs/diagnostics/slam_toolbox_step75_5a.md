@@ -149,8 +149,13 @@ Review the current v15 boot session ID and its STATUS evidence before
 continuing. A change from the last independently verified boot requires
 operator review. Verify READY, PWM 0/0, no active command, no fault, no safety
 latches and no pending stop. The production transport checks exclusive UART
-ownership and uses the configured 0.25 s timeout. No controller reset is
-needed.
+ownership and uses the configured 0.25 s timeout. The boot-review and
+live preflight each allow at most three STATUS requests. A retry requires
+a fully written request that timed out waiting for a reply without
+receiving any bytes. Retries use a fresh request ID after 100 ms and keep
+the same exclusive session. Late, partial, invalid or unsafe replies
+refuse the preflight. The wheel adapter's telemetry behavior stays
+unchanged. No controller reset is needed.
 
 Enter the verified current ID from that STATUS output. Confirm the
 physical conditions again when prompted for the live run.
@@ -178,7 +183,11 @@ remains unknown.
 
 The diagnostic verifies its ROS shutdown and `/dev/ttyAMA0` release in
 `qualification.json`. The wrapper stops its own LD19 process and preserves
-its log and final graph inventory in the printed staging directory. A
-stationary map establishes live input connectivity and smoke-test output.
+its log and final graph inventory in the printed staging directory.
+The wrapper's graph checks record JSON before LD19 startup and after
+cleanup. The read-only observer excludes one verified instance of its
+own randomized identity and inventories every published endpoint,
+including hidden or CLI-named nodes. A stationary map establishes live
+input connectivity and smoke-test output.
 Physical mapping and mapping accuracy over a moved route require separate
 evidence. Navigation admission and powered motion remain disabled.
