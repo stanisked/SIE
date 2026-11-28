@@ -165,9 +165,11 @@ class Processes:
             if child.poll() is not None:
                 raise RuntimeError(f"{name.upper()}_EXITED:{child.returncode}")
 
-    def stop(self):
+    def stop(self, *, keep=()):
         results = {}
         for name, child in reversed(self.children):
+            if name in keep:
+                continue
             signals = []
             for sig, limit in ((signal.SIGINT, 8), (signal.SIGTERM, 3), (signal.SIGKILL, 2)):
                 if child.poll() is not None:
@@ -180,7 +182,24 @@ class Processes:
                 except subprocess.TimeoutExpired:
                     continue
             results[name] = {"signals": signals, "exit_code": child.poll()}
+        self.children = [(name, child) for name, child in self.children if name in keep]
         return results
+
+    def finish_native_audit(self, request):
+        if not self.children:
+            return {}, False
+        name, child = self.children[0]
+        if name != "tf_audit":
+            raise RuntimeError("UNEXPECTED_PROCESS_AT_TF_DRAIN")
+        if child.poll() is not None:
+            return self.stop(), False
+        request.touch(exist_ok=False)
+        try:
+            exit_code = child.wait(timeout=3)
+        except subprocess.TimeoutExpired:
+            return self.stop(), False
+        self.children.clear()
+        return {name: {"signals": [], "exit_code": exit_code, "drain_requested": True}}, exit_code == 0
 
 
 class Check(Node):
@@ -213,6 +232,9 @@ class Check(Node):
         self.tf_conflicted_endpoints = set()
         self.tf_pending_receipts = defaultdict(set)
         self.tf_observed_stamps = defaultdict(set)
+        self.tf_observer_receipts = defaultdict(dict)
+        self.tf_observer_callback_count = 0
+        self.tf_receipt_phase = "RUNNING"
         self.tf_attributed_stamps = defaultdict(set)
         self.edge_owners = defaultdict(set)
         self.edge_gids = defaultdict(set)
@@ -378,6 +400,7 @@ class Check(Node):
         self.tf_attributed_stamps[pair].add(stamp)
 
     def observe_tf(self, message, info, topic):
+        self.tf_observer_callback_count += 1
         self.remember_tf_endpoints(topic)
         # Lyrical supplies PublisherGID.data. Jazzy exposes no GID in
         # rclpy, so receipt attribution comes from the native subscriber.
@@ -390,21 +413,77 @@ class Check(Node):
                 continue
             stamp = stamp_ns(transform.header.stamp)
             self.tf_observed_stamps[pair].add(stamp)
+            self.tf_observer_receipts[pair].setdefault(stamp, {
+                "phase": self.tf_receipt_phase, "receipt_monotonic_ns": time.monotonic_ns(),
+            })
             if not self.native_tf_audit:
                 self.attribute_tf(topic, pair, stamp, gid)
 
-    def reconcile_native_tf(self, *, final=True):
-        # The final read runs after the writer exits and validates all receipts.
-        # While the writer is active, defer any partial trailing line to that read.
+    def reconcile_native_tf(self, *, final=True, require_drain=False):
+        # Final reconciliation starts only after the journal writer exits.
+        native_stamps = defaultdict(set)
+        footer = None
+        receipt_count = 0
+        error = None
         with (self.evidence / "tf_receipts.txt").open() as journal:
-            for line in journal:
-                if not final and not line.endswith("\n"):
+            for line_number, line in enumerate(journal, 1):
+                if not line.endswith("\n"):
+                    if final:
+                        error = f"TF_JOURNAL_PARTIAL_LINE:{line_number}"
                     break
-                kind, topic, gid, stamp, parent, child = shlex.split(line)
-                if kind != "TF_RECEIPT" or not line.endswith("\n"):
-                    raise ValueError("INVALID_NATIVE_TF_RECEIPT")
-                self.attribute_tf(topic, (parent, child), int(stamp), gid)
-        self.finish_tf_attribution(final=final)
+                try:
+                    fields = shlex.split(line)
+                except ValueError:
+                    error = f"TF_JOURNAL_INVALID_RECORD:{line_number}"
+                    break
+                if footer is not None:
+                    error = f"TF_JOURNAL_DATA_AFTER_FOOTER:{line_number}"
+                    break
+                if len(fields) == 3 and fields[0] in {"TF_DRAIN_COMPLETE", "TF_DRAIN_INCOMPLETE"}:
+                    try:
+                        footer = {"status": fields[0], "receipt_count": int(fields[1]),
+                                  "drained_receipts": int(fields[2])}
+                    except ValueError:
+                        error = f"TF_JOURNAL_INVALID_FOOTER:{line_number}"
+                        break
+                elif len(fields) == 6 and fields[0] == "TF_RECEIPT":
+                    _, topic, gid, stamp, parent, child = fields
+                    try:
+                        stamp = int(stamp)
+                        pair = (parent, child)
+                        self.attribute_tf(topic, pair, stamp, gid)
+                    except ValueError:
+                        error = f"TF_JOURNAL_INVALID_RECEIPT:{line_number}"
+                        break
+                    native_stamps[pair].add(stamp)
+                    receipt_count += 1
+                else:
+                    error = f"TF_JOURNAL_INVALID_RECORD:{line_number}"
+                    break
+        if require_drain and (footer is None or footer["status"] != "TF_DRAIN_COMPLETE"
+                              or footer["receipt_count"] != receipt_count
+                              or not 0 <= footer["drained_receipts"] <= receipt_count):
+            error = error or "TF_JOURNAL_DRAIN_UNVERIFIED"
+        if not error or require_drain:
+            self.finish_tf_attribution(final=final)
+        if final and require_drain:
+            report = {"footer": footer, "parsed_receipt_count": receipt_count, "journal_error": error,
+                      "edges": []}
+            for pair in sorted(set(self.tf_observed_stamps) | set(native_stamps)):
+                seen = self.tf_observed_stamps[pair]
+                native = native_stamps[pair]
+                missing = sorted(seen - native)
+                report["edges"].append({
+                    "edge": pair, "observer_unique_stamp_count": len(seen), "native_unique_stamp_count": len(native),
+                    "missing_from_native": [
+                        {"stamp_ns": stamp, **self.tf_observer_receipts[pair].get(stamp, {})} for stamp in missing],
+                    "native_only_stamps_ns": sorted(native - seen),
+                    "observer_stamps_without_attribution_ns": sorted(seen - self.tf_attributed_stamps[pair]),
+                    "first_native_stamp_ns": min(native, default=None), "last_native_stamp_ns": max(native, default=None),
+                })
+            json_file(self.evidence / "tf_receipt_coverage.json", report)
+        if error:
+            raise ValueError(error)
 
     def finish_tf_attribution(self, *, final=True):
         for (topic, pair, gid), stamps in self.tf_pending_receipts.items():
@@ -558,6 +637,24 @@ def spin(check, processes, seconds, condition=None, tick=None):
     return condition is None or condition()
 
 
+def drain_tf_observer(check):
+    deadline = time.monotonic() + 2.0
+    quiet_since = time.monotonic()
+    previous = check.tf_observer_callback_count
+    while rclpy.ok():
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        rclpy.spin_once(check, timeout_sec=min(0.025, remaining))
+        now = time.monotonic()
+        if check.tf_observer_callback_count != previous:
+            previous = check.tf_observer_callback_count
+            quiet_since = now
+        elif now - quiet_since >= 0.25:
+            return True
+    return False
+
+
 def fixture_scan(stamp, x, mount):
     """A 501-beam scan of a fixed 6 × 4 m rectangle, from a translating fixture."""
     scan = LaserScan()
@@ -598,14 +695,13 @@ def mount_command(mount):
                       "--ros-args", "-r", f"__node:={STATIC.lstrip('/')}"]
 
 
-def live_uart_status(source, evidence, expected_boot):
+def live_uart_status(source, evidence_path, expected_boot=None):
     if __package__:
         from .step75_5b_startup import verify_startup
     else:
         from step75_5b_startup import verify_startup
 
-    path, _ = verify_startup(source, evidence / "preflight_status.json", expected_boot)
-    return path
+    return verify_startup(source, evidence_path, expected_boot)
 
 
 def ld19_endpoint_status(check, endpoints):
@@ -713,7 +809,7 @@ def run(mode, source, check, processes, mapper_yaml, timeout):
     if has_wheel_tf:
         check.start_relay()
     if live:
-        wheel_yaml = live_uart_status(source, check.evidence, check.expected_boot)
+        wheel_yaml, _ = live_uart_status(source, check.evidence / "preflight_status.json", check.expected_boot)
         processes.start("wheel", [
             sys.executable, "-c", "from sie_ros2.wheel_odometry_node import main; main()",
             "--ros-args", "--params-file", str(wheel_yaml), "-p", "publish_tf:=true",
@@ -830,11 +926,9 @@ def main():
         parser.error("This mode requires an interactive operator terminal")
     if os.environ.get("ROS_DISTRO") == "jazzy" and args.tf_audit_executable is None:
         parser.error("Jazzy requires --tf-audit-executable for message-level TF attribution")
-    if live and (os.environ.get("ROS_DISTRO") != "jazzy"
-                 or not re.fullmatch(r"[0-9A-F]{16}", args.expected_boot or "")):
-        parser.error("Live mode requires Jazzy and --expected-boot with the currently verified ESP32 boot ID")
-    if live and input("After authorization, confirm traction power physically disconnected and wheels stationary. Type MOTOR-OFF: ") != "MOTOR-OFF":
-        parser.error("Operator did not confirm motor-off stationary operation")
+    if live and (os.environ.get("ROS_DISTRO") != "jazzy" or
+                 (args.expected_boot is not None and not re.fullmatch(r"[0-9A-F]{16}", args.expected_boot))):
+        parser.error("Live mode requires Jazzy and a valid expected boot ID if one is supplied")
 
     os.umask(0o077)
     args.evidence_root.mkdir(parents=True, exist_ok=True)
@@ -844,6 +938,7 @@ def main():
     print(f"Evidence directory: {evidence}", flush=True)
     processes = Processes(evidence)
     check = None
+    pinned_boot = args.expected_boot
     refusal = []
     uart_check_enabled = False
     summary = {
@@ -881,10 +976,13 @@ def main():
                 str(source / "ros2/sie_ros2"), str(source), os.environ.get("PYTHONPATH", ""),
             ])
             uart_check_enabled = True
+            _, status = live_uart_status(source, evidence / "boot_status.json", pinned_boot)
+            pinned_boot = status["boot_session_id"]
+            summary["expected_boot"] = pinned_boot
         mapper_yaml, timeout, mount, summary["slam_toolbox"] = config(source, evidence)
         summary["mapper_tf_timeout_s"] = timeout
         rclpy.init(args=[])
-        check = Check(args.mode, mount, evidence, args.expected_boot, bool(args.tf_audit_executable))
+        check = Check(args.mode, mount, evidence, pinned_boot, bool(args.tf_audit_executable))
         if args.tf_audit_executable:
             binary = args.tf_audit_executable.resolve(strict=True)
             with binary.open("rb") as stream:
@@ -899,6 +997,9 @@ def main():
     except (Exception, KeyboardInterrupt) as exc:
         refusal.append(f"{type(exc).__name__}:{exc}" if str(exc) else type(exc).__name__)
     finally:
+        if check is not None:
+            check.collect = False
+            check.tf_receipt_phase = "PRODUCER_SHUTDOWN"
         if check is not None and rclpy.ok():
             # Capture any late node associations while the writers still exist.
             for topic in TF_AUTHORITIES:
@@ -917,7 +1018,7 @@ def main():
                     refusal.append("MAPPER_LIFECYCLE_SHUTDOWN_UNVERIFIED")
             except (Exception, KeyboardInterrupt) as exc:
                 refusal.append(f"MAPPER_LIFECYCLE_SHUTDOWN_UNVERIFIED:{exc}")
-        summary["shutdown"] = processes.stop()
+        summary["shutdown"] = processes.stop(keep={"tf_audit"})
         if any(result["signals"] != ["SIGINT"] or result["exit_code"] not in (0, -signal.SIGINT)
                for result in summary["shutdown"].values()):
             refusal.append("CHILD_SHUTDOWN_NOT_CLEAN")
@@ -929,6 +1030,20 @@ def main():
             for publisher in list(check.publishers):
                 if publisher.topic_name in (SCAN, WHEEL_TF):
                     check.destroy_publisher(publisher)
+            if check.native_tf_audit and processes.children:
+                check.tf_receipt_phase = "AFTER_PRODUCER_STOP"
+                try:
+                    summary["tf_observer_drained"] = drain_tf_observer(check)
+                    if not summary["tf_observer_drained"]:
+                        refusal.append("TF_OBSERVER_DRAIN_UNVERIFIED")
+                    shutdown, complete = processes.finish_native_audit(evidence / "tf_receipts.txt.drain")
+                    summary["shutdown"].update(shutdown)
+                    if not complete:
+                        refusal.append("NATIVE_TF_DRAIN_UNVERIFIED")
+                except (Exception, KeyboardInterrupt) as exc:
+                    refusal.append(f"NATIVE_TF_DRAIN_UNVERIFIED:{exc}")
+                    summary["shutdown"].update(processes.stop())
+                check.tf_receipt_phase = "AFTER_NATIVE_DRAIN"
             if rclpy.ok():
                 for _ in range(40):
                     rclpy.spin_once(check, timeout_sec=0.05)
@@ -942,7 +1057,7 @@ def main():
                 refusal.append("GRAPH_SHUTDOWN_UNVERIFIED")
             if check.native_tf_audit and "tf_audit" in summary["shutdown"]:
                 try:
-                    check.reconcile_native_tf()
+                    check.reconcile_native_tf(require_drain=True)
                 except (OSError, ValueError) as exc:
                     refusal.append(f"NATIVE_TF_RECEIPTS_UNVERIFIED:{exc}")
             elif not check.native_tf_audit:

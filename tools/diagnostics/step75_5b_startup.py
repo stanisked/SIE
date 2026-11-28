@@ -89,7 +89,7 @@ def main():
     args = parser.parse_args()
     _, status = verify_startup(args.source, args.evidence)
     print("Verified current ESP32 boot ID:", status["boot_session_id"])
-    print("Review the boot ID before passing it to the live launcher.")
+    print("Live diagnostics obtain and verify their own boot baseline through read-only STATUS.")
 
 
 if __name__ == "__main__":

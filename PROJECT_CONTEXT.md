@@ -1538,10 +1538,14 @@ qualified LD19, wheel odometry and SLAM graph to Planner Server. It uses
 audited current localization and an operator-reviewed goal, with live
 costmap comparison and independent swept-footprint validation. The first
 Pi trial refused at LD19 discovery before wheel odometry, SLAM or Nav2
-started. The retry uses bounded readiness polling in the main observer.
-Pi verification of the correction remains pending. Navigation admission
-and powered motion remain disabled. The v13 braking defect remains open.
-[Live planning diagnostic](docs/diagnostics/nav2_live_global_planning_step75_6c.md)
+started. A subsequent trial reached the live map and refused an occupied
+footprint and incomplete native TF receipt coverage. The surveyed camera
+column motivates a separately authorized stationary raw-scan capture.
+Return membership and the original TF discrepancy remain unverified.
+Navigation admission and powered motion remain disabled. The v13 braking
+defect remains open.
+[Live planning diagnostic](docs/diagnostics/nav2_live_global_planning_step75_6c.md) ·
+[LD19 self-body evidence and TF investigation](docs/diagnostics/ld19_self_body_step75_6c.md)
 
 **FACT / operator report.** The Step 72 replay on 2026-11-26 reported 53/53
 coherent RGB–Stereo masked-depth diagnostic cycles and zero coherent
@@ -2127,6 +2131,7 @@ This remains a proposed operational MVP. The later separate supervised trial doe
 | 2026-11-28 | Closed Step 75.6a planner dependency qualification and recorded the Step 75.6b workstation planner smoke test on the verified map. |
 | 2026-11-28 | Closed Step 75.6b Pi Jazzy recorded-map planning and prepared Step 75.6c stationary live global planning. |
 | 2026-11-28 | Recorded the retained Step 75.6c LD19 discovery refusal and added bounded observer-side readiness polling for the retry. |
+| 2026-11-28 | Recorded the retained live footprint and TF receipt refusal, and prepared bounded stationary LD19 capture and strict native TF drain evidence. |
 | 2026-11-28 | Closed Step 75.5b live stationary motor-off SLAM and recorded the Step 75.5c manual mapping diagnostic plan. |
 | 2026-11-28 | Closed Step 75.5a synthetic SLAM Toolbox integration and recorded the stationary motor-off Step 75.5b plan. |
 | 2026-11-28 | Closed Step 75.4 for practical motor-off geometry and isolated static TF, preserved both blocked Pi runs and their applicability limits, and recorded the Step 75.5 SLAM Toolbox plan. |

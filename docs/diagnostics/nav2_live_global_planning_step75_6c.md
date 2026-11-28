@@ -101,19 +101,12 @@ existing LD19 ROS overlay. It performs read-only UART STATUS validation
 and starts the qualified LD19 and wheel adapter on exclusive devices. It
 refuses an unexpected ESP32 boot identity.
 
-From the reviewed repository checkout on the laptop, obtain the
-current boot ID through the qualified read-only STATUS launcher.
+The diagnostic obtains and pins the boot ID automatically through
+read-only STATUS, rechecks it before starting odometry and checks it
+throughout wheel telemetry. From the reviewed laptop checkout:
 
 ```bash
-bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh status
-```
-
-Then enter that observed ID in the following command. Respond
-`MOTOR-OFF` when prompted by the launcher and diagnostic.
-
-```bash
-read -r -p 'Verified ESP32 boot ID: ' SIE_BOOT_ID
-bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh global-plan "$SIE_BOOT_ID"
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh global-plan
 ```
 
 Keep the cart stationary while the tool collects map and localization
@@ -155,7 +148,8 @@ missing-localization cases both refused before Planner Server started.
 The fixture supplied localization support records and did not run the
 native TF logger, SLAM Toolbox, LD19 or UART.
 
-**FACT — target status.** The first Pi trial stopped at LD19 discovery.
-A separately authorized retry must verify the corrected startup and
-assess physical stationary map coverage, live planning and the complete
-graph shutdown.
+**FACT — target status.** The subsequent Pi trial reached the live map,
+then refused an occupied footprint and incomplete native TF coverage.
+The next hardware evidence is a separately authorized stationary raw
+scan capture. The independent TF investigation retains both failures.
+[Self-body observation and TF receipt investigation](ld19_self_body_step75_6c.md)

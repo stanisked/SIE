@@ -96,10 +96,11 @@ package readback.
 The operator's verification covered the manifest and all 15 listed files.
 
 **FACT / NEXT — Step 75.6c.** The first Pi trial stopped at LD19
-discovery and is retained. Verify the bounded observer startup
-correction in a separately authorized retry. The planner uses the
-live map, unchanged TF authorities and a reviewed goal. Assess stationary coverage
-before considering any manual movement. The local costmap is a later
+discovery and is retained. The subsequent live map trial refused an
+occupied footprint and incomplete native TF coverage. Collect stationary
+raw LD19 evidence against the surveyed mounting column and keep the TF
+receipt discrepancy separate. Review stationary coverage before
+considering any manual movement. The local costmap is a later
 diagnostic. Powered motion and navigation admission remain disabled.
 The v13 braking defect remains open.
 [Step 75.6 architecture and dependencies](../diagnostics/nav2_motor_off_preparation_20261128.md) ·

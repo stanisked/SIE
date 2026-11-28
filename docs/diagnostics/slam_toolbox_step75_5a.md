@@ -138,32 +138,21 @@ getty on `/dev/ttyAMA0`. Leave the historical LD19 static TF launcher
 off. The launcher uses unused, localhost-only ROS domain 178.
 [Qualified LD19 arguments and device path](robot_geometry_footprint_v1.md#pi-qualification-evidence)
 
-From the committed SIE checkout on the laptop, run the read-only STATUS
-preflight. Confirm the physical conditions at the prompt.
+From the committed SIE checkout on the laptop, start the diagnostic with
+the cart stationary.
 
 ```bash
-bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh status
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh live
 ```
 
-Review the current v15 boot session ID and its STATUS evidence before
-continuing. A change from the last independently verified boot requires
-operator review. Verify READY, PWM 0/0, no active command, no fault, no safety
-latches and no pending stop. The production transport checks exclusive UART
-ownership and uses the configured 0.25 s timeout. The boot-review and
-live preflight each allow at most three STATUS requests. A retry requires
-a fully written request that timed out waiting for a reply without
-receiving any bytes. Retries use a fresh request ID after 100 ms and keep
-the same exclusive session. Late, partial, invalid or unsafe replies
-refuse the preflight. The wheel adapter's telemetry behavior stays
-unchanged. No controller reset is needed.
-
-Enter the verified current ID from that STATUS output. Confirm the
-physical conditions again when prompted for the live run.
-
-```bash
-read -r -p 'Verified ESP32 boot ID: ' VERIFIED_BOOT_ID
-bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh live "$VERIFIED_BOOT_ID"
-```
+The diagnostic obtains and pins the current v15 boot session ID through
+read-only STATUS. It checks READY, PWM 0/0, no active command, no fault,
+no safety latch and no pending stop. The transport checks exclusive UART
+ownership and uses the configured 0.25 s timeout. Each startup check
+allows at most three STATUS requests with fresh request IDs, with 100 ms
+between eligible retries. A retry requires a fully written request
+that timed out waiting for a reply without receiving bytes. Late,
+partial, invalid or unsafe replies refuse the preflight.
 
 The launcher starts the known sensor-only LD19 executable on its CP2102
 device with baud 230400, topic `/sie/lidar/scan_raw`, frame `ld19_sensor`,

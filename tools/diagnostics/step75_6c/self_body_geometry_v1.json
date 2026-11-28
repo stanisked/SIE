@@ -1,0 +1,30 @@
+{
+  "schema_version": "sie.diagnostic.ld19_self_body_geometry.v1",
+  "profile_id": "ld19_self_body_geometry_v1",
+  "platform": "current_mobile_cart",
+  "status": "OPERATOR_GEOMETRY_OBSERVATION_ONLY",
+  "scan_frame_id": "ld19_sensor",
+  "body_frame_id": "base_link",
+  "length_unit": "m",
+  "angle_unit": "rad",
+  "qualified_mount_and_footprint_sha256": "6b9aab816ebddc9e44176813e0a5c3dd42c8131d590768a5fe39945891a64a5a",
+  "objects": {
+    "camera_mounting_column": {
+      "shape_in_scan_plane": "circle",
+      "axis_in_body_frame": "+Z",
+      "center_in_scan_xy_m": [-0.220, 0.0],
+      "center_in_body_xy_m": [-0.245, 0.0],
+      "diameter_m": 0.019,
+      "radius_m": 0.0095
+    }
+  },
+  "provenance": {
+    "source": "Project operator, Step 75.6c physical survey",
+    "reported_date": "2026-11-28",
+    "scan_plane_intersection": "OPERATOR_CONFIRMED",
+    "measurement_uncertainty": null
+  },
+  "filter_enabled": false,
+  "navigation_admitted": false,
+  "powered_motion_authorized": false
+}

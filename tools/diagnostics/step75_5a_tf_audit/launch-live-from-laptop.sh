@@ -3,18 +3,20 @@
 set -euo pipefail
 mode="${1:-}"
 boot="${2:-}"
-if [[ "$mode" == status && $# -eq 1 ]]; then
-  :
-elif [[ ( "$mode" != live && "$mode" != manual && "$mode" != global-plan ) || $# -ne 2 || ! "$boot" =~ ^[0-9A-F]{16}$ ]]; then
-  echo "Usage: $0 status | {live|manual|global-plan} BOOT_ID" >&2
-  exit 2
-fi
+case "$mode" in
+  status|scan-capture) [[ $# -eq 1 ]] || exit 2 ;;
+  live|manual|global-plan)
+    [[ $# -eq 1 || ( $# -eq 2 && "$boot" =~ ^[0-9A-F]{16}$ ) ]] || exit 2 ;;
+  *) echo "Usage: $0 status | scan-capture | {live|manual|global-plan} [EXPECTED_BOOT_ID]" >&2; exit 2 ;;
+esac
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(git -C "$here" rev-parse --show-toplevel)"
 head="$(git -C "$repo" rev-parse HEAD)"
 audit=tools/diagnostics/step75_5a_tf_audit
 planning=()
-if [[ "$mode" == global-plan ]]; then
+if [[ "$mode" == scan-capture ]]; then
+  planning=(tools/diagnostics/step75_6c/{self_body_capture.py,self_body_scan.py,self_body_geometry_v1.json})
+elif [[ "$mode" == global-plan ]]; then
   planning=(tools/diagnostics/step75_6b/{__init__.py,diagnostic.py,planner.yaml,recorded_grid.py,review_plot.py}
             tools/diagnostics/step75_6c)
 fi

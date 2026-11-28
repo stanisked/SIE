@@ -4,11 +4,11 @@ set -eo pipefail
 umask 077
 mode="${1:-}"
 expected_boot="${2:-}"
-if [[ "$mode" != status && "$mode" != live && "$mode" != manual && "$mode" != global-plan ]] ||
-   [[ "$mode" != status && ! "$expected_boot" =~ ^[0-9A-F]{16}$ ]]; then
-  echo 'Usage: live-on-pi.sh status | {live|manual|global-plan} BOOT_ID' >&2
-  exit 2
-fi
+case "$mode" in
+  status|scan-capture) test -z "$expected_boot" ;;
+  live|manual|global-plan) [[ -z "$expected_boot" || "$expected_boot" =~ ^[0-9A-F]{16}$ ]] || exit 2 ;;
+  *) echo 'Usage: live-on-pi.sh status | scan-capture | {live|manual|global-plan} [EXPECTED_BOOT_ID]' >&2; exit 2 ;;
+esac
 audit_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 stage="$(cd -- "$audit_dir/../../.." && pwd)"
 source_checkout=/home/elwis/dev_ws/sie_step75_5a_baseline
@@ -19,8 +19,7 @@ source /opt/ros/jazzy/setup.bash
 test "$ROS_DISTRO" = jazzy
 export PYTHONDONTWRITEBYTECODE=1
 export PYTHONPATH="$source_checkout/ros2/sie_ros2:$source_checkout${PYTHONPATH:+:$PYTHONPATH}"
-read -r -p 'For this authorized step, confirm traction power physically disconnected, wheels stationary and motion runners stopped. Type MOTOR-OFF: ' confirmation
-test "$confirmation" = MOTOR-OFF
+printf 'Prerequisites: traction power physically disconnected, cart stationary at startup, motion runners stopped.\n'
 
 if systemctl is-active --quiet serial-getty@ttyAMA0.service; then
   printf 'ESP32 UART serial getty is active\n' >&2
@@ -33,8 +32,10 @@ if [[ "$mode" == status ]]; then
 fi
 
 domain=178
-if [[ "$mode" == global-plan ]]; then
+if [[ "$mode" == global-plan || "$mode" == scan-capture ]]; then
   domain=196
+fi
+if [[ "$mode" == global-plan ]]; then
   for pkg in nav2-msgs nav2-planner nav2-navfn-planner nav2-costmap-2d; do
     version="$(dpkg-query -W -f='${Version}' "ros-jazzy-$pkg")"
     [[ "$version" == 1.3.14-* ]] || { printf '%s requires version 1.3.14: %s\n' "$pkg" "$version"; exit 1; }
@@ -59,12 +60,14 @@ record_discovery_settings() {
   done
 }
 record_discovery_settings > "$stage/launcher-discovery.env"
-dpkg-query -W ros-jazzy-rclpy ros-jazzy-rclcpp ros-jazzy-slam-toolbox | tee "$stage/packages.txt"
-test "$(ros2 pkg prefix slam_toolbox)" = /opt/ros/jazzy
-version="$(dpkg-query -W -f='${Version}' ros-jazzy-slam-toolbox)"
-if [[ "$version" != 2.8.5-* ]]; then
-  printf 'Jazzy SLAM Toolbox package requires review: %s\n' "$version" >&2
-  exit 1
+if [[ "$mode" != scan-capture ]]; then
+  dpkg-query -W ros-jazzy-rclpy ros-jazzy-rclcpp ros-jazzy-slam-toolbox | tee "$stage/packages.txt"
+  test "$(ros2 pkg prefix slam_toolbox)" = /opt/ros/jazzy
+  version="$(dpkg-query -W -f='${Version}' ros-jazzy-slam-toolbox)"
+  if [[ "$version" != 2.8.5-* ]]; then
+    printf 'Jazzy SLAM Toolbox package requires review: %s\n' "$version" >&2
+    exit 1
+  fi
 fi
 if ! timeout 8s python3 "$stage/tools/diagnostics/step75_5b_graph_probe.py" | tee "$stage/graph-preflight.json"; then
   printf 'ROS diagnostic domain is occupied or unverified\n' >&2
@@ -89,8 +92,10 @@ ld19_executable="$(
   printf '%s/lib/ldlidar_stl_ros2/ldlidar_stl_ros2_node\n' "$(ros2 pkg prefix ldlidar_stl_ros2)"
 )"
 test -x "$ld19_executable"
-cmake -S "$audit_dir" -B "$stage/build" 2>&1 | tee "$stage/tf-audit-configure.log"
-cmake --build "$stage/build" --parallel 2 2>&1 | tee "$stage/tf-audit-build.log"
+if [[ "$mode" != scan-capture ]]; then
+  cmake -S "$audit_dir" -B "$stage/build" 2>&1 | tee "$stage/tf-audit-configure.log"
+  cmake --build "$stage/build" --parallel 2 2>&1 | tee "$stage/tf-audit-build.log"
+fi
 
 (
   source "$HOME/siee_lidar_ws/install/local_setup.bash"
@@ -141,7 +146,7 @@ cleanup() {
     printf 'Final ROS graph not empty or unverified\n' >&2
     code=1
   fi
-  if [[ "$mode" == global-plan ]]; then
+  if [[ "$mode" == global-plan || "$mode" == scan-capture ]]; then
     if ! python3 - "$port" > "$stage/device-owners-after-shutdown.json" <<'PY_DEVICE'
 from pathlib import Path
 import json
@@ -162,12 +167,19 @@ PY_DEVICE
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
-# The diagnostic observer verifies LD19 before repeating the safe STATUS check.
-diagnostic=(python3 "$stage/tools/diagnostics/step75_5a_slam.py" "$mode"
-  --domain "$ROS_DOMAIN_ID" --source "$source_checkout" --expected-boot "$expected_boot"
-  --tf-audit-executable "$stage/build/sie_tf_receipts")
-if [[ "$mode" == manual || "$mode" == global-plan ]]; then
-  "${diagnostic[@]}" 2>&1 | tee "$stage/$mode.log"
+if [[ "$mode" == scan-capture ]]; then
+  evidence_root="$HOME/.local/state/sie/evidence"
+  mkdir -p "$evidence_root"
+  evidence="$(mktemp -d "$evidence_root/step75_6c_self_body.XXXXXX")"
+  printf 'Raw scan evidence directory: %s\n' "$evidence"
+  PYTHONPATH="$stage/tools/diagnostics:$PYTHONPATH" \
+    python3 -m step75_6c.self_body_capture "$source_checkout" "$evidence" 2>&1 | tee "$stage/scan-capture.log"
 else
-  printf '%s\n' "$confirmation" | "${diagnostic[@]}" 2>&1 | tee "$stage/live.log"
+  diagnostic=(python3 "$stage/tools/diagnostics/step75_5a_slam.py" "$mode"
+    --domain "$ROS_DOMAIN_ID" --source "$source_checkout"
+    --tf-audit-executable "$stage/build/sie_tf_receipts")
+  if [[ -n "$expected_boot" ]]; then
+    diagnostic+=(--expected-boot "$expected_boot")
+  fi
+  "${diagnostic[@]}" 2>&1 | tee "$stage/$mode.log"
 fi

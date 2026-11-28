@@ -23,19 +23,16 @@ forward roll of one or two metres and an approximately right-angle turn
 are suitable examples if the available space permits. Choose the route
 by inspection and keep the cart under the operator's control.
 
-From the committed SIE checkout on the laptop, obtain fresh, read-only
-STATUS with the cart stationary. Use the actual verified boot ID for this
-run. An unexpected boot requires review before accepting it.
+From the committed SIE checkout on the laptop, with the cart stationary:
 
 ```bash
-bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh status
-read -r -p 'Verified ESP32 boot ID: ' VERIFIED_BOOT_ID
-bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh manual "$VERIFIED_BOOT_ID"
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh manual
 ```
 
-The interactive launcher verifies ROS domain 178, starts the existing
-sensor-only LD19 node, checks STATUS again and starts the read-only
-odometry adapter and mapper. Confirm `MOTOR-OFF` at the prompts.
+The launcher verifies ROS domain 178 and starts the existing sensor-only
+LD19 node. The diagnostic pins the boot ID through read-only STATUS,
+checks it again before starting the read-only adapter and mapper, and
+verifies it during the run.
 
 1. **Stationary start.** Keep the wheels still while the diagnostic
    captures the initial map, a mapper pose, and at least two seconds of

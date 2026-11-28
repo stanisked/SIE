@@ -590,11 +590,12 @@ transforms constrain the result to offline recorded-map planning.
 
 **FACT / NEXT — Step 75.6c.** The first Pi trial stopped with an empty
 LD19 publisher lookup in the observer after the launcher received a scan.
-The bounded observer readiness gate replaces that startup sequence.
-Retry only after separate authorization, stationary and with traction
-power disconnected. The existing live sensor and TF graph owns the map
-and localization. The operator reviews a feasible goal and the tool
-independently checks the resulting swept footprint. Use the resulting
+The next trial reached the live map and refused occupied footprint cells
+and incomplete native TF coverage. The next authorized hardware step is
+stationary raw LD19 capture with traction power disconnected. Use the
+surveyed column geometry to compare ranges before considering a filter.
+Treat the TF coverage issue as separate and retain exact timestamps on
+future reconciliation failures. Use the resulting
 coverage evidence before considering a separate manual-motion trial.
 Local costmap diagnostics remain a later stage.
 
