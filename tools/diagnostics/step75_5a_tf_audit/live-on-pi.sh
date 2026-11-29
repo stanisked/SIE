@@ -5,9 +5,9 @@ umask 077
 mode="${1:-}"
 expected_boot="${2:-}"
 case "$mode" in
-  status|scan-capture|self-body-filter) test -z "$expected_boot" ;;
+  status|scan-capture|self-body-filter|self-body-attribution) test -z "$expected_boot" ;;
   live|manual|global-plan) [[ -z "$expected_boot" || "$expected_boot" =~ ^[0-9A-F]{16}$ ]] || exit 2 ;;
-  *) echo 'Usage: live-on-pi.sh status | scan-capture | self-body-filter | {live|manual|global-plan} [EXPECTED_BOOT_ID]' >&2; exit 2 ;;
+  *) echo 'Usage: live-on-pi.sh status | scan-capture | self-body-filter | self-body-attribution | {live|manual|global-plan} [EXPECTED_BOOT_ID]' >&2; exit 2 ;;
 esac
 audit_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 stage="$(cd -- "$audit_dir/../../.." && pwd)"
@@ -32,7 +32,7 @@ if [[ "$mode" == status ]]; then
 fi
 
 domain=178
-if [[ "$mode" == global-plan || "$mode" == scan-capture || "$mode" == self-body-filter ]]; then
+if [[ "$mode" == global-plan || "$mode" == scan-capture || "$mode" == self-body-filter || "$mode" == self-body-attribution ]]; then
   domain=196
 fi
 if [[ "$mode" == self-body-filter ]]; then
@@ -101,6 +101,10 @@ if [[ "$mode" != scan-capture ]]; then
   build_args=()
   if [[ "$mode" == self-body-filter ]]; then
     build_args=(-DSIE_SELF_BODY_CONSUMER_CHECK=ON "-DSIE_SLAM_PREFIX=$(ros2 pkg prefix slam_toolbox)")
+  elif [[ "$mode" == self-body-attribution ]]; then
+    build_args=(-DSIE_SELF_BODY_ATTRIBUTION=ON "-DSIE_SLAM_PREFIX=$(ros2 pkg prefix slam_toolbox)")
+    PYTHONPATH="$stage/tools/diagnostics:$PYTHONPATH" timeout 180s python3 -m step75_6c.self_body_attribution \
+      "$stage/attribution_setup.json" "$source_checkout" 2>&1 | tee "$stage/attribution-setup.log"
   fi
   cmake -S "$audit_dir" -B "$stage/build" "${build_args[@]}" 2>&1 | tee "$stage/tf-audit-configure.log"
   cmake --build "$stage/build" --parallel 2 2>&1 | tee "$stage/tf-audit-build.log"
@@ -158,7 +162,7 @@ cleanup() {
     printf 'Final ROS graph not empty or unverified\n' >&2
     code=1
   fi
-  if [[ "$mode" == global-plan || "$mode" == scan-capture || "$mode" == self-body-filter ]]; then
+  if [[ "$mode" == global-plan || "$mode" == scan-capture || "$mode" == self-body-filter || "$mode" == self-body-attribution ]]; then
     if ! python3 - "$port" > "$stage/device-owners-after-shutdown.json" <<'PY_DEVICE'
 from pathlib import Path
 import json
@@ -192,6 +196,9 @@ else
     --tf-audit-executable "$stage/build/sie_tf_receipts")
   if [[ -n "$expected_boot" ]]; then
     diagnostic+=(--expected-boot "$expected_boot")
+  fi
+  if [[ "$mode" == self-body-attribution ]]; then
+    diagnostic+=(--attribution-setup "$stage/attribution_setup.json" --attribution-reader "$stage/build/sie_mapper_attribution")
   fi
   "${diagnostic[@]}" 2>&1 | tee "$stage/$mode.log"
 fi

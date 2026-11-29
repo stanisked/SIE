@@ -43,16 +43,19 @@ recorded map. Step 75.6c prepares stationary live global planning from
 audited localization and the live SLAM map. Its first Pi trial stopped
 at LD19 discovery. The next attempt reached a live map and refused an
 occupied footprint and incomplete native TF receipt coverage. Both raw
-captures were verified. The provisional stationary filter retained one
-occupied footprint cell in local raster replay. The filtered Pi trial
-is pending. The World State Manager remains the sole writer of accepted
-spatial facts.
+captures were verified. The later stationary filtered v1 Pi trial
+failed the footprint check. Offline v2 retains ambiguous returns.
+Step 75.6c.3 prepares a stationary independent target control with
+native mapper membership and corrected poses. Physical execution awaits
+authorization. The World State Manager remains the sole writer of
+accepted spatial facts.
 [Step 75.5a closure](docs/diagnostics/slam_toolbox_step75_5a_jazzy_attribution.md#pi-synthetic-qualification-closure) ·
 [Step 75.5b evidence](docs/diagnostics/slam_toolbox_step75_5a.md#step-755b-stationary-motor-off-qualification) ·
 [Step 75.5c evidence](docs/diagnostics/slam_toolbox_step75_5c_manual.md#step-755c-manual-mapping-qualification) ·
 [Step 75.6 audit and plan](docs/diagnostics/nav2_motor_off_preparation_20261128.md) ·
 [Step 75.6b recorded-map qualification](docs/diagnostics/nav2_recorded_map_step75_6b.md#raspberry-pi-qualification) ·
-[Step 75.6c live planning](docs/diagnostics/nav2_live_global_planning_step75_6c.md)
+[Step 75.6c live planning](docs/diagnostics/nav2_live_global_planning_step75_6c.md) ·
+[Step 75.6c.3 operator protocol](docs/diagnostics/ld19_independent_attribution_step75_6c_3.md)
 
 **DECISION — 2026-11-28.** Adapt to the available platform's verified
 capabilities, current state, and authorized interfaces. Use the existing

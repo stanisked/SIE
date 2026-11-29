@@ -656,3 +656,14 @@ and corrected pose evidence. There is no v2 live launcher. Keep
 The v13 braking defect remains open.
 [Diagnostic and next observation](../diagnostics/ld19_self_body_step75_6c.md#v2-offline-classification-and-replay)
 · [Replay report](../diagnostics/ld19_self_body_v2_replay.json)
+
+### Step 75.6c.3 — independent attribution experiment prepared
+
+**DECISION.** Use one stationary raw-scan A/B/A2 control with a target
+outside the column's volume and a surveyed right-rear sightline through
+the physical C unknown-cell region. Preserve uncertainty at the sampling
+edge. The diagnostic exports actual SLAM Toolbox accepted scan IDs and
+corrected poses and reconciles their native ray counts on the new map.
+Physical execution awaits authorization. V2 suppression, navigation
+admission and powered motion remain disabled.
+[Operator protocol and acceptance](../diagnostics/ld19_independent_attribution_step75_6c_3.md)

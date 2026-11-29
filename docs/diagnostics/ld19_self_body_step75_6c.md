@@ -324,3 +324,8 @@ python3 -m tools.diagnostics.step75_6c.self_body_replay_v2 \
   --a "$EVIDENCE_A" --b "$EVIDENCE_B" --c "$EVIDENCE_C" \
   --karto "$KARTO_REPLAY" --output "$NEW_PRIVATE_OUTPUT"
 ```
+
+**NEXT — Step 75.6c.3.** The staged stationary A/B/A2 control uses
+an independently surveyed external target and actual mapper-accepted
+scan membership. Physical execution is pending separate authorization.
+[Setup, launch and preregistered criteria](ld19_independent_attribution_step75_6c_3.md)

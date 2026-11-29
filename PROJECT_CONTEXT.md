@@ -1549,6 +1549,13 @@ powered motion remain disabled. The v13 braking defect remains open.
 [Live planning diagnostic](docs/diagnostics/nav2_live_global_planning_step75_6c.md) ·
 [LD19 self-body evidence and TF investigation](docs/diagnostics/ld19_self_body_step75_6c.md)
 
+**DECISION — Step 75.6c.3 preparation.** Use a stationary A/B/A2 raw
+scan control to challenge independent return attribution. The
+diagnostic captures mapper-accepted scan IDs and corrected poses for
+ray coverage analysis. Physical execution remains pending separate
+authorization.
+[Independent attribution protocol](docs/diagnostics/ld19_independent_attribution_step75_6c_3.md)
+
 **FACT / operator report.** The Step 72 replay on 2026-11-26 reported 53/53
 coherent RGB–Stereo masked-depth diagnostic cycles and zero coherent
 three-sensor Surface-Level candidates. The full counts and reported hashes

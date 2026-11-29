@@ -54,7 +54,7 @@ TF_AUTHORITIES = {"/tf": {ODOM_EDGE: CHECK, MAP_EDGE: MAPPER}, "/tf_static": {MO
 NS = 1_000_000_000
 # Broad domain/clock guard for a bounded smoke test, independent of acquisition age.
 MAX_HEADER_OFFSET_NS = 2 * NS
-LIVE_MODES = ("live", "manual", "global-plan", "self-body-filter")
+LIVE_MODES = ("live", "manual", "global-plan", "self-body-filter", "self-body-attribution")
 # Jazzy DDS can discover the endpoint GID before linking it to a ROS node.
 DDS_UNRESOLVED = {"_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_", "_CREATED_BY_BARE_DDS_APP_"}
 
@@ -211,6 +211,7 @@ class Check(Node):
         self.live = mode in LIVE_MODES
         self.manual = None
         self.self_body = None
+        self.attribution = None
         self.scan_topic = FILTERED_SCAN if mode == "self-body-filter" else SCAN
         if mode == "manual":
             if __package__:
@@ -285,9 +286,9 @@ class Check(Node):
     def on_scan(self, message):
         starting = not self.collect and self.ld19_startup_gid is not None and self.ld19_first_header is None
         filtering = self.self_body is not None and self.self_body.active
-        if filtering and self.failure:
+        if (filtering or self.attribution is not None) and self.failure:
             return
-        if not (self.collect or starting or filtering):
+        if not (self.collect or starting or filtering or self.attribution is not None):
             return
         stamp = stamp_ns(message.header.stamp)
         receipt = self.get_clock().now().nanoseconds
@@ -301,13 +302,16 @@ class Check(Node):
                 "receipt_ros_ns": receipt, "receipt_monotonic_ns": time.monotonic_ns(),
             }
             return
-        elif filtering:
+        elif filtering or self.attribution is not None:
             try:
                 endpoints = self.get_publishers_info_by_topic(SCAN)
                 phase, gid, _ = ld19_endpoint_status(self, endpoints)
                 if phase != "PUBLISHER_VERIFIED":
                     raise RuntimeError(f"LD19_FILTER_INPUT_UNVERIFIED:{phase}")
-                self.self_body.publish(message, receipt, gid)
+                if self.attribution is not None:
+                    self.attribution.scan(message, receipt, gid)
+                else:
+                    self.self_body.publish(message, receipt, gid)
             except (OSError, RuntimeError, ValueError) as exc:
                 self.refuse(str(exc))
                 return
@@ -361,6 +365,8 @@ class Check(Node):
             })
         if self.self_body is not None:
             self.self_body.observe_map(message, record)
+        if self.attribution is not None:
+            self.attribution.observe_map(message, record)
         self.map_summaries.append(record)
 
     def remember_tf_endpoints(self, topic):
@@ -821,7 +827,7 @@ def wait_for_ld19(check, processes, seconds=LD19_READINESS_TIMEOUT_S):
         json_file(check.evidence / "ld19_readiness.json", report)
 
 
-def run(mode, source, check, processes, mapper_yaml, timeout):
+def run(mode, source, check, processes, mapper_yaml, timeout, *, attribution_setup=None, attribution_reader=None):
     live = mode in LIVE_MODES
     has_wheel_tf = mode != "missing-tf"
     empty = {topic: [] for topic in check.inventory()}
@@ -859,6 +865,10 @@ def run(mode, source, check, processes, mapper_yaml, timeout):
     if mode == "self-body-filter":
         from step75_6c.self_body_live import FilterSession
         check.self_body = FilterSession(check, source)
+    if mode == "self-body-attribution":
+        from step75_6c.attribution_session import AttributionSession
+        check.attribution = AttributionSession(check, source, attribution_setup, attribution_reader)
+        check.collect = True
     processes.start("mapper", [
         "ros2", "launch", "slam_toolbox", "online_async_launch.py",
         f"slam_params_file:={mapper_yaml}", "use_sim_time:=false",
@@ -895,7 +905,22 @@ def run(mode, source, check, processes, mapper_yaml, timeout):
     def tick():
         check.update_scan_tf(timeout)
 
-    if check.manual is not None:
+    if check.attribution is not None:
+        def pump(seconds, condition, timeout_reason):
+            deadline = time.monotonic() + seconds
+            while (remaining := deadline - time.monotonic()) > 0:
+                done = spin(check, processes, min(1.0, remaining), condition=condition, tick=tick)
+                check.check_graph(mapping)
+                if condition is not None and done:
+                    return
+            if condition is not None:
+                raise RuntimeError(timeout_reason)
+
+        check.attribution.acquire(pump)
+        snapshot = check.attribution.snapshot(pump)
+        # Native deserialization and tracing run once producers are stopped.
+        check.attribution.snapshot_inputs = snapshot
+    elif check.manual is not None:
         if __package__:
             from .step75_5c_manual import run_operator_phases
         else:
@@ -972,19 +997,28 @@ def main():
     parser.add_argument("--evidence-root", type=Path, default=Path.home() / ".local/state/sie/evidence")
     parser.add_argument("--expected-boot")
     parser.add_argument("--tf-audit-executable", type=Path, help="Native receipt subscriber, required on Jazzy")
+    parser.add_argument("--attribution-setup", type=Path)
+    parser.add_argument("--attribution-reader", type=Path)
     args = parser.parse_args()
     live = args.mode in LIVE_MODES
-    if args.mode in {"manual", "global-plan"} and not sys.stdin.isatty():
+    if args.mode in {"manual", "global-plan", "self-body-attribution"} and not sys.stdin.isatty():
         parser.error("This mode requires an interactive operator terminal")
     if os.environ.get("ROS_DISTRO") == "jazzy" and args.tf_audit_executable is None:
         parser.error("Jazzy requires --tf-audit-executable for message-level TF attribution")
     if live and (os.environ.get("ROS_DISTRO") != "jazzy" or
                  (args.expected_boot is not None and not re.fullmatch(r"[0-9A-F]{16}", args.expected_boot))):
         parser.error("Live mode requires Jazzy and a valid expected boot ID if one is supplied")
+    if args.mode == "self-body-attribution":
+        if (args.expected_boot is not None or args.attribution_setup is None or args.attribution_reader is None
+                or not args.attribution_setup.is_file() or not os.access(args.attribution_reader, os.X_OK)):
+            parser.error("Attribution requires reviewed setup and native reader with automatic boot pinning")
+    elif args.attribution_setup is not None or args.attribution_reader is not None:
+        parser.error("Attribution arguments require self-body-attribution mode")
 
     os.umask(0o077)
     args.evidence_root.mkdir(parents=True, exist_ok=True)
-    prefix = "step75_6c_" if args.mode in {"global-plan", "self-body-filter"} else "step75_5a_"
+    prefix = ("step75_6c_attribution_" if args.mode == "self-body-attribution" else
+              "step75_6c_" if args.mode in {"global-plan", "self-body-filter"} else "step75_5a_")
     evidence = Path(tempfile.mkdtemp(prefix=prefix, dir=args.evidence_root.resolve()))
     source = args.source.resolve()
     print(f"Evidence directory: {evidence}", flush=True)
@@ -1047,7 +1081,8 @@ def main():
                 for topic in TF_AUTHORITIES
             )):
                 raise RuntimeError("NATIVE_TF_RECEIPT_SUBSCRIBER_UNAVAILABLE")
-        run(args.mode, source, check, processes, mapper_yaml, timeout)
+        run(args.mode, source, check, processes, mapper_yaml, timeout,
+            attribution_setup=args.attribution_setup, attribution_reader=args.attribution_reader)
     except (Exception, KeyboardInterrupt) as exc:
         refusal.append(f"{type(exc).__name__}:{exc}" if str(exc) else type(exc).__name__)
     finally:
@@ -1144,7 +1179,25 @@ def main():
     live_planning = evidence / "live_planning.json"
     if args.mode == "global-plan" and live_planning.is_file():
         summary["live_planning"] = json.loads(live_planning.read_text())
-    summary.update(result="PASS" if not refusal else "FAIL" if summary["shutdown"] else "BLOCKED", refusal_reasons=refusal, evidence=str(evidence))
+    outcome = "PASS"
+    if args.mode == "self-body-attribution" and check is not None and check.attribution is not None:
+        session = check.attribution
+        if session.snapshot_inputs is not None:
+            try:
+                report = session.analyze(*session.snapshot_inputs)
+                json_file(evidence / "attribution_report.json", report)
+                summary["attribution"] = report
+                if report["external_attribution"].startswith("BLOCKED"):
+                    outcome = "BLOCKED"
+                elif (report["external_attribution"] != "EXTERNAL_TARGET_DISCRIMINATED_AT_CLEAR_CENTERLINES"
+                      or report["mapper_integration"] != "STATIONARY_UNDERCOVERAGE_REPRODUCED"):
+                    outcome = "INCONCLUSIVE"
+            except (KeyError, OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+                refusal.append(f"ATTRIBUTION_ANALYSIS:{type(exc).__name__}:{exc}")
+        elif not refusal:
+            refusal.append("ATTRIBUTION_SNAPSHOT_MISSING")
+    summary.update(result=outcome if not refusal else "FAIL" if summary["shutdown"] else "BLOCKED",
+                   refusal_reasons=refusal, evidence=str(evidence))
     json_file(evidence / "qualification.json", summary)
     with (evidence / "SHA256SUMS.txt").open("w") as manifest:
         for path in sorted(evidence.rglob("*")):
@@ -1153,7 +1206,7 @@ def main():
                     digest = hashlib.file_digest(stream, "sha256").hexdigest()
                 manifest.write(f"{digest}  {path.relative_to(evidence)}\n")
     print(json.dumps(summary, sort_keys=True))
-    return int(bool(refusal))
+    return int(summary["result"] != "PASS")
 
 
 def summarize(check, evidence, refusal):
