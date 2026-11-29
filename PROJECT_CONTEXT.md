@@ -1539,13 +1539,13 @@ audited current localization and an operator-reviewed goal, with live
 costmap comparison and independent swept-footprint validation. The first
 Pi trial refused at LD19 discovery before wheel odometry, SLAM or Nav2
 started. A subsequent trial reached the live map and refused an occupied
-footprint and incomplete native TF receipt coverage. Two verified LD19
-captures support a provisional self-body filter for stationary testing.
-Local Karto raster replay retained one occupied footprint cell with
-each capture. The filtered Pi mapping trial is pending, and exact return
-membership and the original TF discrepancy remain unverified. Navigation
-admission and powered motion remain disabled. The v13 braking defect
-remains open.
+footprint and incomplete native TF receipt coverage. The later stationary
+v1 trial verified TF receipt drain and reconciliation for that run and
+failed the footprint check. Verified offline replay of all 429 A/B/C
+scans retained the occupied cell in C. V2 classifies and retains ambiguous
+returns. Independent self-body attribution, the original TF discrepancy
+and live global planning remain unresolved. Navigation admission and
+powered motion remain disabled. The v13 braking defect remains open.
 [Live planning diagnostic](docs/diagnostics/nav2_live_global_planning_step75_6c.md) ·
 [LD19 self-body evidence and TF investigation](docs/diagnostics/ld19_self_body_step75_6c.md)
 

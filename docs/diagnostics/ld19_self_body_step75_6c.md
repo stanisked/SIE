@@ -214,3 +214,113 @@ planning trial.
 
 Navigation admission and powered motion remain disabled. The v13
 braking defect remains open.
+
+## V2 offline classification and replay
+
+**FACT.** The original stationary C trial ran with v1 and ended with
+`SELF_BODY_FILTERED_FOOTPRINT_REMAINS_BLOCKED`. The recovered laptop copy
+verified against 33/33 manifest entries. A and B each verified against
+8/8 entries. The replay matched all 309 archived C v1 decision records,
+including their source headers and candidate beams. The aggregate report
+contains the input, geometry, policy and Karto digests, preservation counts
+and full reason distributions. Raw scans and per-beam decision journals
+remain evidence files outside Git.
+[Machine-readable replay results](ld19_self_body_v2_replay.json)
+
+**DECISION.** V2 is an offline classification policy. It keeps the v1
+implementation and recorded outcomes available for regression. It combines
+the unchanged nominal ray–cylinder geometry and footprint checks with a
+descriptive 0.218–0.225 m range band derived from the nearest A return per
+scan (0.220–0.223 m in 1 mm data bins, with two descriptive bins added on
+each side). Half the scan's angular increment identifies potential
+sampling-edge overlap. Mount, range and beam angle uncertainties remain
+unquantified. Neither the band nor angular sampling provides independent
+attribution. V2 retains every raw beam and records the original header, beam
+index and range, both policy decisions, explicit reasons and digests. The
+raw scan makes angles, intensities and all untouched beam values available
+for review. V2 has no live publisher or suppression route.
+[Versioned v2 policy](../../tools/diagnostics/step75_6c/self_body_filter_v2.json)
+
+| Dataset | Scans | Beams | RAW retained / suppressed | V1 retained / suppressed | V2 retained / suppressed |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| A | 60 | 30,182 | 30,182 / 0 | 30,012 / 170 | 30,182 / 0 |
+| B | 60 | 30,167 | 30,167 / 0 | 29,969 / 198 | 30,167 / 0 |
+| C | 309 | 155,401 | 155,401 / 0 | 154,316 / 1,085 | 155,401 / 0 |
+
+**FACT.** A supplied the descriptive range band. The replay verified
+preservation of all 39 A out-of-footprint candidates, all 34 B returns
+beyond 1 m in the nominal sector, all 135 equivalent C returns and all
+33 C nearer or uncertain v1 decisions. V2 classified 151 / 194 / 1,069
+A / B / C returns as both nominally intersecting and empirically
+consistent, 19 / 25 / 130 as sampling-edge overlap and 50 / 78 / 402 as
+empirical-only. It preserved all three groups. Negative regression
+fixtures preserve closer obstacles, distant and out-of-footprint hits,
+invalid measurements and ambiguous range overlaps. Two synthetic
+hypotheses (column and external target) deliberately have the same beam
+payload, and the classifier retains both. The A/B/C captures contain no
+independently labelled external target within the overlap band. B and C
+check preservation outside development; C had already been inspected
+during diagnosis.
+
+### Karto cell replay and unknown-cell investigation
+
+**FACT.** The offline raster used the C grid, the observed stationary
+zero body pose, the qualified LD19 transform and the exact Karto 2.8.5
+`WorldToGrid` and `RayTrace` paths. The pass count includes the extra
+endpoint increment for each hit. The counts below show direct hits /
+ray visits (passes minus hits). ROS grid indexing remains unchanged.
+[Upstream Karto world-to-grid](https://github.com/SteveMacenski/slam_toolbox/blob/ec8f7635dea317b531c419f798f87d90a336f32e/lib/karto_sdk/include/karto_sdk/Karto.h#L4421-L4436)
+· [Upstream Karto tracing and occupancy](https://github.com/SteveMacenski/slam_toolbox/blob/ec8f7635dea317b531c419f798f87d90a336f32e/lib/karto_sdk/include/karto_sdk/Karto.h#L6202-L6262)
+
+| Dataset | [35,75] RAW | [35,75] V1 | [35,75] V2 | [34,74] all three variants |
+| --- | --- | --- | --- | --- |
+| A | 111 / 1,416, free | 40 / 1,246, free | 111 / 1,416, free | 0 / 987, free |
+| B | 274 / 608, occupied | 110 / 410, occupied | 274 / 608, occupied | 0 / 84, free |
+| C | 1,272 / 3,123, occupied | 433 / 2,038, occupied | 1,272 / 3,123, occupied | 0 / 488, free |
+| C with matched mapper pose only | 4 / 10, occupied | 1 / 6, occupied | 4 / 10, occupied | 0 / 2, unknown |
+
+**FACT.** In the original C maps, `[35,75]` was occupied and `[34,74]`
+was unknown, with identical first and final grid geometry and cell
+values across the recorded first and final maps. Only one scan timestamp
+(`1795900545557269174` ns) has a matched mapper pose in the archive. In
+fixed-pose replay of that scan, only two rays traversed the unknown cell
+and neither hit it. The recorded `min_pass_through=2` requires strictly
+more than two passes. In all-scans replay the unknown cell reaches 488
+visits despite no direct hits. The C v1 raster removed 839 direct hits in
+`[35,75]`, leaving 400 without a nominal intersection and 33 nearer or
+uncertain hits. V2 preserves all of these returns.
+
+**HYPOTHESIS.** Insufficient integrated ray coverage explains the
+unknown cell consistently with the witnessed scan. The mapper can skip
+repeated stationary scans under its recorded 0.5 m travel setting. The
+archive lacks the complete integrated scan membership and corrected
+per-scan poses, so the live cell history cannot be reconstructed exactly.
+The all-scans raster establishes coverage potential at the fixed pose.
+No artificial clearing, forced free occupancy or unknown traversal was
+used. [Upstream mapper scan intake](https://github.com/SteveMacenski/slam_toolbox/blob/ec8f7635dea317b531c419f798f87d90a336f32e/src/slam_toolbox_async.cpp#L44-L69)
+· [Upstream mapper travel gate](https://github.com/SteveMacenski/slam_toolbox/blob/ec8f7635dea317b531c419f798f87d90a336f32e/src/slam_toolbox_common.cpp#L756-L815)
+
+**DECISION.** Offline preservation and replay pass. Independent self-body
+attribution and live planning remain **INCONCLUSIVE** for v2. The
+original live v1 result remains **FAIL**. The minimum follow-up, after
+separate operator authorization, is a motor-off control recording with
+an independently measured external target overlapping the observed
+signature. Preserve the mapper's accepted scan IDs and corrected poses
+and include one independently verified clear sightline through the
+unknown cell. Navigation admission and powered motion remain disabled.
+
+To reproduce the replay from the repository root, use the verified
+upstream Karto source at commit
+`ec8f7635dea317b531c419f798f87d90a336f32e`, with a C++ compiler and
+Boost serialization. Use read-only evidence directories and a new
+private output directory path.
+
+```bash
+g++ -std=c++17 -I"$KARTO_SOURCE/lib/karto_sdk/include" \
+  tools/diagnostics/step75_6c/karto_cell_replay.cpp \
+  "$KARTO_SOURCE/lib/karto_sdk/src/Karto.cpp" -lboost_serialization \
+  -o "$KARTO_REPLAY"
+python3 -m tools.diagnostics.step75_6c.self_body_replay_v2 \
+  --a "$EVIDENCE_A" --b "$EVIDENCE_B" --c "$EVIDENCE_C" \
+  --karto "$KARTO_REPLAY" --output "$NEW_PRIVATE_OUTPUT"
+```

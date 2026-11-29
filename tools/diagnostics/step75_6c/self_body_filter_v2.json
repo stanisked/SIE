@@ -1,0 +1,22 @@
+{
+  "schema_version": "sie.diagnostic.ld19_self_body_filter.v2",
+  "profile_id": "ld19_self_body_filter_v2",
+  "status": "OFFLINE_CLASSIFICATION_ONLY",
+  "geometry_sha256": "8c01150756a9be2e4a10b13e7d8a5af7abd0d2652ce4463b17298b143973ab82",
+  "v1_policy_sha256": "ccc7bd4342c0406266ff0ea391759879d57a3ac2c5cfc8672c6228b17025fd9a",
+  "development": {
+    "dataset": "A",
+    "nominal_nearest_quantization_m": 0.001,
+    "descriptive_margin_bins": 2,
+    "empirical_support_range_m": [0.218, 0.225]
+  },
+  "measurement_uncertainty": {
+    "column_and_mount_m": null,
+    "range_accuracy_m": null,
+    "beam_angle_accuracy_rad": null,
+    "use_half_beam_spacing_for_angular_sampling_context": true
+  },
+  "suppression_enabled": false,
+  "navigation_admitted": false,
+  "powered_motion_authorized": false
+}

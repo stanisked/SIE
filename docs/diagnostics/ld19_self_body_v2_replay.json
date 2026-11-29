@@ -1,0 +1,386 @@
+{
+  "datasets": {
+    "A": {
+      "beams": 30182,
+      "development_nearest_range_bin_limits_m": [
+        0.22,
+        0.223
+      ],
+      "geometry_sha256": "8c01150756a9be2e4a10b13e7d8a5af7abd0d2652ce4463b17298b143973ab82",
+      "manifest_sha256": "655479f8ac98868688d155adf012d2926fdf7ef9345a921a0c86041f904999d0",
+      "preservation_checks": {
+        "nearer_returns": 0,
+        "nearer_returns_retained_v2": 0,
+        "nominal_beyond_1m": 0,
+        "nominal_beyond_1m_retained_v2": 0,
+        "out_of_footprint_candidates": 39,
+        "out_of_footprint_candidates_retained_v2": 39,
+        "v1_nearer_or_uncertain": 0,
+        "v1_nearer_or_uncertain_retained_v2": 0
+      },
+      "raster": {
+        "raw": {
+          "34,74": {
+            "hits": 0,
+            "occupancy": "free",
+            "passes": 987,
+            "ray_visits": 987
+          },
+          "35,75": {
+            "hits": 111,
+            "occupancy": "free",
+            "passes": 1527,
+            "ray_visits": 1416
+          }
+        },
+        "v1": {
+          "34,74": {
+            "hits": 0,
+            "occupancy": "free",
+            "passes": 987,
+            "ray_visits": 987
+          },
+          "35,75": {
+            "hits": 40,
+            "occupancy": "free",
+            "passes": 1286,
+            "ray_visits": 1246
+          }
+        },
+        "v2": {
+          "34,74": {
+            "hits": 0,
+            "occupancy": "free",
+            "passes": 987,
+            "ray_visits": 987
+          },
+          "35,75": {
+            "hits": 111,
+            "occupancy": "free",
+            "passes": 1527,
+            "ray_visits": 1416
+          }
+        }
+      },
+      "raw": {
+        "reasons": {
+          "RETAIN_RAW_NONFINITE": 6649,
+          "RETAIN_RAW_OUT_OF_RANGE": 0,
+          "RETAIN_RAW_VALID": 23533
+        },
+        "retained": 30182,
+        "suppressed": 0
+      },
+      "raw_sha256": "4989376a667be09057cf1f3a5a41575449a6d524e93c31df14c5f01e69c6bf94",
+      "scans": 60,
+      "v1": {
+        "reasons": {
+          "AMBIGUOUS_FARTHER_OR_SURFACE_UNCERTAINTY": 92,
+          "AMBIGUOUS_NO_NOMINAL_INTERSECTION": 146,
+          "AMBIGUOUS_OUTSIDE_FOOTPRINT": 39,
+          "RETAIN_DISTANT_RETURN": 80,
+          "RETAIN_NONFINITE": 6649,
+          "RETAIN_OUTSIDE_CANDIDATE_DIRECTION": 23006,
+          "SUPPRESSED_PROVISIONAL_SELF_BODY": 170
+        },
+        "retained": 30012,
+        "suppressed": 170
+      },
+      "v1_archived_decisions_matched": null,
+      "v1_policy_sha256": "ccc7bd4342c0406266ff0ea391759879d57a3ac2c5cfc8672c6228b17025fd9a",
+      "v1_suppressions_restored_by_v2": 170,
+      "v2": {
+        "reasons": {
+          "RETAIN_AMBIGUOUS_EMPIRICAL_ONLY": 50,
+          "RETAIN_AMBIGUOUS_NOMINAL_AND_EMPIRICAL": 151,
+          "RETAIN_AMBIGUOUS_SAMPLING_EDGE": 19,
+          "RETAIN_DISTANT_RETURN": 80,
+          "RETAIN_NONFINITE": 6649,
+          "RETAIN_OUTSIDE_CANDIDATE_DIRECTION": 23006,
+          "RETAIN_OUTSIDE_FOOTPRINT": 39,
+          "RETAIN_UNCERTAIN_OUTSIDE_EMPIRICAL_SUPPORT": 188
+        },
+        "retained": 30182,
+        "suppressed": 0
+      },
+      "v2_policy_sha256": "0f2b9bbd9d2144fa5d1e84addd448c6173b3d9b5d3e3b662a8d8a6072a2f41e5",
+      "verified_files": 8
+    },
+    "B": {
+      "beams": 30167,
+      "geometry_sha256": "8c01150756a9be2e4a10b13e7d8a5af7abd0d2652ce4463b17298b143973ab82",
+      "manifest_sha256": "3baeff9820c784195159d4163fd5047afc1e458ba3409a3b4892274c2d979a11",
+      "preservation_checks": {
+        "nearer_returns": 0,
+        "nearer_returns_retained_v2": 0,
+        "nominal_beyond_1m": 34,
+        "nominal_beyond_1m_retained_v2": 34,
+        "out_of_footprint_candidates": 0,
+        "out_of_footprint_candidates_retained_v2": 0,
+        "v1_nearer_or_uncertain": 23,
+        "v1_nearer_or_uncertain_retained_v2": 23
+      },
+      "raster": {
+        "raw": {
+          "34,74": {
+            "hits": 0,
+            "occupancy": "free",
+            "passes": 84,
+            "ray_visits": 84
+          },
+          "35,75": {
+            "hits": 274,
+            "occupancy": "occupied",
+            "passes": 882,
+            "ray_visits": 608
+          }
+        },
+        "v1": {
+          "34,74": {
+            "hits": 0,
+            "occupancy": "free",
+            "passes": 84,
+            "ray_visits": 84
+          },
+          "35,75": {
+            "hits": 110,
+            "occupancy": "occupied",
+            "passes": 520,
+            "ray_visits": 410
+          }
+        },
+        "v2": {
+          "34,74": {
+            "hits": 0,
+            "occupancy": "free",
+            "passes": 84,
+            "ray_visits": 84
+          },
+          "35,75": {
+            "hits": 274,
+            "occupancy": "occupied",
+            "passes": 882,
+            "ray_visits": 608
+          }
+        }
+      },
+      "raw": {
+        "reasons": {
+          "RETAIN_RAW_NONFINITE": 5147,
+          "RETAIN_RAW_OUT_OF_RANGE": 0,
+          "RETAIN_RAW_VALID": 25020
+        },
+        "retained": 30167,
+        "suppressed": 0
+      },
+      "raw_sha256": "8c02db972e173c2d9c9fc234f0518fae33a6b3c8f791c0b2e68a13c0c685cbff",
+      "scans": 60,
+      "v1": {
+        "reasons": {
+          "AMBIGUOUS_FARTHER_OR_SURFACE_UNCERTAINTY": 33,
+          "AMBIGUOUS_NEARER_OR_SURFACE_UNCERTAINTY": 23,
+          "AMBIGUOUS_NO_NOMINAL_INTERSECTION": 161,
+          "RETAIN_DISTANT_RETURN": 1,
+          "RETAIN_NONFINITE": 5147,
+          "RETAIN_OUTSIDE_CANDIDATE_DIRECTION": 24604,
+          "SUPPRESSED_PROVISIONAL_SELF_BODY": 198
+        },
+        "retained": 29969,
+        "suppressed": 198
+      },
+      "v1_archived_decisions_matched": null,
+      "v1_policy_sha256": "ccc7bd4342c0406266ff0ea391759879d57a3ac2c5cfc8672c6228b17025fd9a",
+      "v1_suppressions_restored_by_v2": 198,
+      "v2": {
+        "reasons": {
+          "RETAIN_AMBIGUOUS_EMPIRICAL_ONLY": 78,
+          "RETAIN_AMBIGUOUS_NOMINAL_AND_EMPIRICAL": 194,
+          "RETAIN_AMBIGUOUS_SAMPLING_EDGE": 25,
+          "RETAIN_DISTANT_RETURN": 1,
+          "RETAIN_NONFINITE": 5147,
+          "RETAIN_OUTSIDE_CANDIDATE_DIRECTION": 24604,
+          "RETAIN_UNCERTAIN_OUTSIDE_EMPIRICAL_SUPPORT": 118
+        },
+        "retained": 30167,
+        "suppressed": 0
+      },
+      "v2_policy_sha256": "0f2b9bbd9d2144fa5d1e84addd448c6173b3d9b5d3e3b662a8d8a6072a2f41e5",
+      "verified_files": 8
+    },
+    "C": {
+      "beams": 155401,
+      "geometry_sha256": "8c01150756a9be2e4a10b13e7d8a5af7abd0d2652ce4463b17298b143973ab82",
+      "manifest_sha256": "a6c6d05693eb68302b447690048f2cbe3fc2e6a8cc5bde62fa92020639903493",
+      "preservation_checks": {
+        "nearer_returns": 0,
+        "nearer_returns_retained_v2": 0,
+        "nominal_beyond_1m": 135,
+        "nominal_beyond_1m_retained_v2": 135,
+        "out_of_footprint_candidates": 0,
+        "out_of_footprint_candidates_retained_v2": 0,
+        "v1_nearer_or_uncertain": 33,
+        "v1_nearer_or_uncertain_retained_v2": 33
+      },
+      "raster": {
+        "raw": {
+          "34,74": {
+            "hits": 0,
+            "occupancy": "free",
+            "passes": 488,
+            "ray_visits": 488
+          },
+          "35,75": {
+            "hits": 1272,
+            "occupancy": "occupied",
+            "passes": 4395,
+            "ray_visits": 3123
+          }
+        },
+        "v1": {
+          "34,74": {
+            "hits": 0,
+            "occupancy": "free",
+            "passes": 488,
+            "ray_visits": 488
+          },
+          "35,75": {
+            "hits": 433,
+            "occupancy": "occupied",
+            "passes": 2471,
+            "ray_visits": 2038
+          }
+        },
+        "v2": {
+          "34,74": {
+            "hits": 0,
+            "occupancy": "free",
+            "passes": 488,
+            "ray_visits": 488
+          },
+          "35,75": {
+            "hits": 1272,
+            "occupancy": "occupied",
+            "passes": 4395,
+            "ray_visits": 3123
+          }
+        }
+      },
+      "raw": {
+        "reasons": {
+          "RETAIN_RAW_NONFINITE": 26396,
+          "RETAIN_RAW_OUT_OF_RANGE": 0,
+          "RETAIN_RAW_VALID": 129005
+        },
+        "retained": 155401,
+        "suppressed": 0
+      },
+      "raw_sha256": "af3a88c2360733e3c38e1d82d6f8e3574ddc77f5d975a4c30c51246484793550",
+      "scans": 309,
+      "v1": {
+        "reasons": {
+          "AMBIGUOUS_FARTHER_OR_SURFACE_UNCERTAINTY": 181,
+          "AMBIGUOUS_NEARER_OR_SURFACE_UNCERTAINTY": 33,
+          "AMBIGUOUS_NO_NOMINAL_INTERSECTION": 846,
+          "RETAIN_DISTANT_RETURN": 1,
+          "RETAIN_NONFINITE": 26396,
+          "RETAIN_OUTSIDE_CANDIDATE_DIRECTION": 126859,
+          "SUPPRESSED_PROVISIONAL_SELF_BODY": 1085
+        },
+        "retained": 154316,
+        "suppressed": 1085
+      },
+      "v1_archived_decisions_matched": 309,
+      "v1_policy_sha256": "ccc7bd4342c0406266ff0ea391759879d57a3ac2c5cfc8672c6228b17025fd9a",
+      "v1_suppressions_restored_by_v2": 1085,
+      "v2": {
+        "reasons": {
+          "RETAIN_AMBIGUOUS_EMPIRICAL_ONLY": 402,
+          "RETAIN_AMBIGUOUS_NOMINAL_AND_EMPIRICAL": 1069,
+          "RETAIN_AMBIGUOUS_SAMPLING_EDGE": 130,
+          "RETAIN_DISTANT_RETURN": 1,
+          "RETAIN_NONFINITE": 26396,
+          "RETAIN_OUTSIDE_CANDIDATE_DIRECTION": 126859,
+          "RETAIN_UNCERTAIN_OUTSIDE_EMPIRICAL_SUPPORT": 544
+        },
+        "retained": 155401,
+        "suppressed": 0
+      },
+      "v2_policy_sha256": "0f2b9bbd9d2144fa5d1e84addd448c6173b3d9b5d3e3b662a8d8a6072a2f41e5",
+      "verified_files": 33
+    }
+  },
+  "grid": {
+    "max_laser_range": 20.0,
+    "min_pass_through": 2,
+    "occupancy_threshold": 0.1,
+    "origin_m": [
+      -1.9727513000854147,
+      -3.7611579798753154,
+      0.0
+    ],
+    "resolution_m": 0.05000000074505806
+  },
+  "karto_executable_sha256": "6edd1f69562cae199c3c06c8b4b421d26d354d11ef82ab195b4e09c2fc2fb0db",
+  "karto_source_revision": "ec8f7635dea317b531c419f798f87d90a336f32e",
+  "live_c": {
+    "cells": {
+      "34,74": -1,
+      "35,75": 100
+    },
+    "first_and_final_map_cells_identical": true,
+    "first_and_final_map_geometry_identical": true,
+    "map_messages": 6,
+    "mapper_pose_witness_stamps_ns": [
+      1795900545557269174
+    ],
+    "minimum_travel_distance_m": 0.5,
+    "precise_travel_check": false,
+    "result": "FAIL",
+    "scans_seen_by_observer": 296,
+    "witness_only_fixed_pose_raster": {
+      "raw": {
+        "34,74": {
+          "hits": 0,
+          "occupancy": "unknown",
+          "passes": 2,
+          "ray_visits": 2
+        },
+        "35,75": {
+          "hits": 4,
+          "occupancy": "occupied",
+          "passes": 14,
+          "ray_visits": 10
+        }
+      },
+      "v1": {
+        "34,74": {
+          "hits": 0,
+          "occupancy": "unknown",
+          "passes": 2,
+          "ray_visits": 2
+        },
+        "35,75": {
+          "hits": 1,
+          "occupancy": "occupied",
+          "passes": 7,
+          "ray_visits": 6
+        }
+      },
+      "v2": {
+        "34,74": {
+          "hits": 0,
+          "occupancy": "unknown",
+          "passes": 2,
+          "ray_visits": 2
+        },
+        "35,75": {
+          "hits": 4,
+          "occupancy": "occupied",
+          "passes": 14,
+          "ray_visits": 10
+        }
+      }
+    }
+  },
+  "raster_scope": "FIXED_ZERO_BASE_LINK_POSE_ON_C_GRID_NO_SCAN_MATCHING"
+}

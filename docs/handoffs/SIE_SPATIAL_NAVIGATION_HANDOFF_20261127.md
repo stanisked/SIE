@@ -626,3 +626,33 @@ braking defect remains open.
 **NEXT — v2 offline only, proposed to Codex at session close (implementation unconfirmed).** Retrieve C read-only if necessary, verify manifest, preserve A/B/C (429 scans total). Combine nominal geometry and narrow empirically supported near-return signature in versioned diagnostic filter; test against real/nearer obstacles, ambiguous, distant and out-of-footprint returns. Keep raw observations, indices, timestamps, reason codes and digest provenance. Replay raw/v1/v2 through Karto with correct discretization, report pass/hit counts, ray traversal and occupancy; distinguish fixed-pose replay from live corrected poses. Investigate unknown cell independently; no artificial clearing, no threshold widening merely to pass footprint. If evidence insufficient, propose an independent observation strategy. Use installed consumer semantics; preserve NaN as no evidence. No further physical tests today. Do not run hardware automatically. Publish implementation only after offline checks and return one justified operator command. Automatic read-only STATUS obtains/pins boot, no manual BOOT_ID or MOTOR-OFF prompt in motor-off diagnostic commands; physical traction disconnect remains required and cannot be verified by STATUS alone.
 
 **OPEN / constraints:** Step 75.6c live global planning not qualified, v2 not implemented/verified at this checkpoint, unknown-cell observation unresolved, v13 braking defect open, navigation_admitted=false, powered_motion_authorized=false. Preserve geometry, calibration, firmware, odometry, PR #13 and all failed evidence. Step 75.6d local costmap and 75.6e controller recorder-only remain subsequent stages. Respect Task-Sufficient Accuracy, Hardware Independence, World State Manager sole writer, Data Contracts and Evidence Graph. GitHub is authoritative; Google Drive synchronization remains pending/unverified. Before continuing, check actual local and remote HEAD (including documentation-only updates), read PROJECT_CONTEXT.md, AI_CONTEXT.md, AGENTS.md, README.md and WORKING_BASELINE.md, and reconcile any newer Codex work. Operator executes commands, Codex edits/tests on laptop, ChatGPT independently reviews published source and evidence. No automatic hardware startup.
+
+### Step 75.6c — recovered C and v2 offline checkpoint, 2026-11-29
+
+**FACT.** A/B/C verified locally against 8/8, 8/8 and 33/33 manifest
+entries. All 429 scans were replayed offline. C's 309 archived v1
+decision records matched. V1 removed 170 / 198 / 1,085 beams from A / B /
+C respectively. V2 retains all beams across the three datasets,
+including 39 A out-of-footprint candidates, 34 B nominal-sector returns
+beyond 1 m and the ambiguous overlap controls.
+
+**FACT.** Fixed-pose Karto 2.8.5 replay of C retained 1,272 / 433 / 1,272
+direct hits in occupied cell `[35,75]` for RAW / V1 / V2. The
+independent raster of unknown cell `[34,74]` counted 488 visits across
+all C scans, but only two visits and zero hits in the single scan with a
+matched mapper pose. Two passes leave the cell unknown under the
+recorded parameters. The full integrated scan set and corrected poses
+are unavailable. Insufficient integrated ray coverage remains the
+supported explanation to test. The original live v1 trial remains
+`FAIL`; its TF receipt qualification is unchanged.
+
+**DECISION.** V2 is a versioned offline classifier. No ambiguous beam
+is suppressed. Offline preservation passed; independent self-body
+attribution and live global planning remain inconclusive. The next
+step requires separate authorization for a motor-off control recording
+with an independently measured external target, mapper scan membership
+and corrected pose evidence. There is no v2 live launcher. Keep
+`navigation_admitted=false` and `powered_motion_authorized=false`.
+The v13 braking defect remains open.
+[Diagnostic and next observation](../diagnostics/ld19_self_body_step75_6c.md#v2-offline-classification-and-replay)
+· [Replay report](../diagnostics/ld19_self_body_v2_replay.json)
