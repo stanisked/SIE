@@ -9,6 +9,7 @@ import signal
 import subprocess
 import sys
 import time
+import xml.etree.ElementTree as ET
 
 import pytest
 
@@ -18,6 +19,7 @@ from step75_4v2.qualification import (
     OPEN_SCANS, SECTOR_SCANS, SECTORS, beams, disposition, open_baseline, sector_result,
     target_angular_support, target_placement, validate_profile, validate_survey,
 )
+from step75_4v2.review_sweep import render
 
 CONFIG = ROOT / "ros2/sie_ros2/config/diagnostics"
 SURVEY = {"top_height_m": .475, "window_height_m": .465, "axle_height_m": .035,
@@ -194,7 +196,7 @@ def test_capture_ctrl_c_reaps_static_and_preserves_cancellation_evidence(tmp_pat
     monkeypatch.setattr(capture.rclpy, "init", lambda **_: None)
     monkeypatch.setattr(capture.rclpy, "ok", lambda: False)
     monkeypatch.setattr(capture, "Recorder", lambda *_: type(
-        "FakeRecorder", (), {"tf_receipts": [], "destroy_node": lambda self: None})())
+        "FakeRecorder", (), {"tf_receipts": [], "scan_count": 0, "destroy_node": lambda self: None})())
     handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
     try:
         assert capture.main() == 130
@@ -214,6 +216,22 @@ def test_capture_ctrl_c_reaps_static_and_preserves_cancellation_evidence(tmp_pat
     assert "qualification.json" in (tmp_path / "SHA256SUMS.txt").read_text()
 
 
+def test_sweep_plot_from_raw_endpoints_preserves_missing_returns(tmp_path):
+    raw = tmp_path / "scan_raw.jsonl"
+    data = {"ranges": [1., "NaN", 3., "+Inf"], "range_min": .05, "range_max": 12.,
+            "angle_min": 0., "angle_increment": math.pi / 2}
+    original = json.dumps(data) + "\n"
+    raw.write_text(original)
+    destination = tmp_path / "raw_scan_sweep.svg"
+    render(raw, destination)
+    svg = destination.read_text()
+    assert "1 scans · 2 plotted endpoints · 2 invalid or missing beams" in svg
+    assert "Overview · radius 3.00 m" in svg and "Close view · radius 2.00 m" in svg
+    assert svg.count('stroke-width="1.4"') == 2
+    assert ET.parse(destination).getroot().tag.endswith("svg")
+    assert raw.read_text() == original
+
+
 @pytest.mark.parametrize("script", ["launch-live-from-laptop.sh", "live-on-pi.sh"])
 def test_previous_mount_launcher_refuses_before_hardware(script):
     path = ROOT / "tools/diagnostics/step75_5a_tf_audit" / script
@@ -221,7 +239,7 @@ def test_previous_mount_launcher_refuses_before_hardware(script):
     assert result.returncode == 2 and "previous LD19 mount only" in result.stderr
 
 
-def test_isolated_static_tf_and_raw_recorder_reject_duplicate(tmp_path):
+def test_isolated_static_tf_and_raw_recorder_reject_duplicate(tmp_path, monkeypatch):
     rclpy = pytest.importorskip("rclpy")
     from geometry_msgs.msg import TransformStamped
     from rclpy.qos import qos_profile_sensor_data
@@ -261,6 +279,21 @@ def test_isolated_static_tf_and_raw_recorder_reject_duplicate(tmp_path):
         rows = recorder.acquire(processes, "A", 2)
         assert len(rows) == 2 and rows[0]["ranges"][1] == "+Inf"
         assert rows[0]["stamp_ns"] < rows[1]["stamp_ns"]
+
+        def sweep_operator(processes, message, *, timeout_s):
+            assert timeout_s is None
+            if "START" in message:
+                assert recorder.phase is None
+                return "START"
+            assert recorder.phase == "SWEEP"
+            recorder.pump(processes, 2, lambda: recorder.scan_count == 4, "TEST_SCAN_TIMEOUT")
+            return "STOP"
+
+        monkeypatch.setattr(recorder, "prompt", sweep_operator)
+        recorder.sweep(processes)
+        assert recorder.phase is None and recorder.scan_count == 4 and not recorder.records
+        phases = [json.loads(line)["phase"] for line in (tmp_path / "scan_raw.jsonl").read_text().splitlines()]
+        assert phases == ["A", "A", "SWEEP", "SWEEP"]
         duplicate = rclpy.create_node("foreign_static")
         _duplicate_broadcaster = StaticTransformBroadcaster(duplicate)
         deadline = time.monotonic() + 2

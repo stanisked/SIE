@@ -56,6 +56,49 @@ attributing sparse coverage to the travel gate or mount.
 
 ## Operator runbook
 
+### Practical MVP raw sweep
+
+**FACT — operator report.** The previous session
+`/home/elwis/.local/state/sie/evidence/step75_ld19_mount_v2.hGdH5e`
+recorded 40 baseline scans with zero near returns and zero persistent
+reflections. Both serial ports were released. Preserve the original
+`BLOCKED` result due solely to an operator timeout. This report
+preserves the operator's findings and the evidence remains on the Pi.
+
+**DECISION.** Reuse that baseline. For the next observation, keep
+traction power physically disconnected and the robot stationary.
+Run this command from the updated laptop checkout:
+
+```bash
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh ld19-mount-sweep
+```
+
+1. When prompted, type `START` with the 400 × 1000 mm matte target at
+   your starting point.
+2. Move the target freely all the way around the stationary robot.
+   Type `STOP` when finished. There is no survey prompt, sector
+   sequence, operator deadline, or angular acceptance threshold.
+3. After graph cleanup and serial release checks pass, the laptop
+   copies the new evidence, verifies its SHA-256 manifest, and prints
+   the path to `raw_scan_sweep.svg`. Open it locally. If SSH asks for
+   authentication again during the copy, authenticate interactively.
+
+The SVG shows valid raw scan endpoints in `ld19_sensor` coordinates,
+coloured by scan order. The close view uses a 2 m display radius.
+The overview shows every valid endpoint. Missing returns remain
+UNKNOWN in the preserved raw journal. A `RECORDED` result means the
+operator stopped the recording and the recorder completed; use the
+plot for visual review. Ctrl+C cancels and retains partial Pi evidence.
+The earlier sector diagnostic below remains available for historical
+or separately requested checks.
+
+After the operator confirms the visual result, prepare an isolated
+SLAM Toolbox run using the v2 transform and raw LD19 topic. Recheck
+scan-time TF and actual mapper acceptance in that run. Navigation
+admission and powered motion remain false.
+
+### Detailed sector diagnostic
+
 **Prerequisites.** Obtain separate hardware authorization. Physically
 disconnect traction power, secure the cart stationary on a level floor,
 stop motion runners and release the LD19 serial port and ESP32 UART.

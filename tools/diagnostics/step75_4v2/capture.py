@@ -40,6 +40,7 @@ class Recorder(Check):
         self.phase_stamp_ns = 0
         self.records = []
         self.phase_limit = 0
+        self.scan_count = 0
         self.previous_stamp = 0
 
     def on_static(self, message, info):
@@ -62,7 +63,7 @@ class Recorder(Check):
         if self.phase is None:
             super().on_scan(message)
             return
-        if self.failure or len(self.records) >= self.phase_limit:
+        if self.failure or (self.phase_limit is not None and len(self.records) >= self.phase_limit):
             return
         ns = stamp_ns(message.header.stamp)
         now = self.get_clock().now().nanoseconds
@@ -75,9 +76,11 @@ class Recorder(Check):
         self.previous_stamp = ns
         raw = scan_record(message, now, time.monotonic_ns())
         row = {"phase": self.phase, "stamp_ns": ns, "publisher_gid": self.ld19_startup_gid.hex(), **raw}
-        self.records.append(row)
         with (self.evidence / "scan_raw.jsonl").open("a") as journal:
             journal.write(json.dumps(row, allow_nan=False) + "\n")
+        self.scan_count += 1
+        if self.phase_limit is not None:
+            self.records.append(row)
 
     def verify_graph(self, *, static_required):
         phase, gid, _ = ld19_endpoint_status(self, self.get_publishers_info_by_topic(SCAN))
@@ -103,19 +106,20 @@ class Recorder(Check):
         return True
 
     def pump(self, processes, duration, condition, timeout, *, startup=False):
-        deadline = time.monotonic() + duration
-        while (remaining := deadline - time.monotonic()) > 0:
+        deadline = None if duration is None else time.monotonic() + duration
+        while deadline is None or time.monotonic() < deadline:
             processes.check()
             if self.failure:
                 raise RuntimeError(self.failure)
             connected = self.verify_graph(static_required=not startup)
             if connected and condition():
                 return
-            rclpy.spin_once(self, timeout_sec=min(.05, remaining))
+            wait = .05 if deadline is None else max(0, min(.05, deadline - time.monotonic()))
+            rclpy.spin_once(self, timeout_sec=wait)
         if timeout:
             raise RuntimeError(timeout)
 
-    def prompt(self, processes, message):
+    def prompt(self, processes, message, *, timeout_s=PROMPT_TIMEOUT_S):
         print(message, flush=True)
         response = None
 
@@ -126,7 +130,7 @@ class Recorder(Check):
                 return True
             return False
 
-        self.pump(processes, PROMPT_TIMEOUT_S, ready, "MOUNT_V2_OPERATOR_TIMEOUT")
+        self.pump(processes, timeout_s, ready, "MOUNT_V2_OPERATOR_TIMEOUT" if timeout_s is not None else None)
         if not response or response == "ABORT":
             raise KeyboardInterrupt("MOUNT_V2_OPERATOR_ABORTED")
         return response
@@ -143,6 +147,22 @@ class Recorder(Check):
         try:
             self.pump(processes, CAPTURE_TIMEOUT_S, lambda: len(self.records) == count, "MOUNT_V2_SCAN_TIMEOUT")
             return self.records
+        finally:
+            self.phase = None
+
+    def sweep(self, processes):
+        if self.prompt(processes, "Place the target at your starting point. Type START to record.",
+                       timeout_s=None) != "START":
+            raise ValueError("EXPECTED_START")
+        self.phase_limit = None
+        self.records = []
+        self.phase_stamp_ns = self.get_clock().now().nanoseconds
+        self.phase = "SWEEP"
+        (self.evidence / "scan_raw.jsonl").touch()
+        try:
+            if self.prompt(processes, "Recording. Move the target all the way around the stationary robot. Type STOP to finish.",
+                           timeout_s=None) != "STOP":
+                raise ValueError("EXPECTED_STOP")
         finally:
             self.phase = None
 
@@ -167,6 +187,9 @@ def run(recorder, processes, survey, summary):
     summary["static_tf_authority"] = {"node": recorder.authority, "gid": recorder.tf_gid.hex(),
                                       "verified_edges": [MOUNT_EDGE, MOUNT_EDGE[::-1]]}
     json_file(recorder.evidence / "graph_active.json", startup_graph(recorder))
+    if survey is None:
+        recorder.sweep(processes)
+        return
     baselines, sectors = summary["open_baselines"], summary["sectors"]
     if recorder.prompt(processes, "Remove the target, clear the surveyed ring and enter A (or ABORT).") != "A":
         raise ValueError("EXPECTED_PHASE_A")
@@ -189,14 +212,18 @@ def run(recorder, processes, survey, summary):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("source", "evidence", "profile", "survey"):
+    for name in ("source", "evidence", "profile"):
         parser.add_argument(name, type=Path)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("survey", type=Path, nargs="?")
+    mode.add_argument("--sweep", action="store_true")
     args = parser.parse_args()
     if (os.environ.get("ROS_DISTRO") != "jazzy" or os.environ.get("ROS_DOMAIN_ID") != "196"
             or os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") != "LOCALHOST" or not sys.stdin.isatty()):
         parser.error("Use the isolated interactive Jazzy mount-v2 launcher")
     processes = Processes(args.evidence)
-    summary = {"mode": "LD19_MOUNT_V2_MOTOR_OFF", "topic": SCAN, "open_baselines": [], "sectors": {},
+    summary = {"mode": "LD19_MOUNT_V2_RAW_SWEEP" if args.sweep else "LD19_MOUNT_V2_MOTOR_OFF",
+               "topic": SCAN,
                "physical_ld19_acquisition_time": "UNKNOWN", "missing_returns": "UNKNOWN",
                "suppression_enabled": False, "navigation_admitted": False, "powered_motion_authorized": False,
                "refusals": []}
@@ -212,14 +239,16 @@ def main():
         data = args.profile.read_bytes()
         previous = (args.source / FOOTPRINT_PATH.with_name(HISTORICAL_PROFILE)).read_bytes()
         mount = validate_profile(json.loads(data), json.loads(previous), previous)
-        survey = validate_survey(json.loads(args.survey.read_text()))
         (args.evidence / PROFILE).write_bytes(data)
-        json_file(args.evidence / "physical_survey.json", survey)
         summary["profile_sha256"] = hashlib.sha256(data).hexdigest()
-        summary["horizontal_alignment_evidence"] = {
-            "source": "OPERATOR_WATER_LEVEL_CHECK", "pitch_deg": survey["pitch_deg"],
-            "roll_deg": survey["roll_deg"], "uncertainty_deg": survey["level_uncertainty_deg"],
-        }
+        survey = None
+        if not args.sweep:
+            survey = validate_survey(json.loads(args.survey.read_text()))
+            json_file(args.evidence / "physical_survey.json", survey)
+            summary.update(open_baselines=[], sectors={}, horizontal_alignment_evidence={
+                "source": "OPERATOR_WATER_LEVEL_CHECK", "pitch_deg": survey["pitch_deg"],
+                "roll_deg": survey["roll_deg"], "uncertainty_deg": survey["level_uncertainty_deg"],
+            })
         summary["angular_coverage_evidence"] = "TALL_TARGET_RAW_SCAN"
         summary["optical_plane_height_independently_verified"] = False
         _, status = verify_startup(args.source, args.evidence / "status_before.json")
@@ -238,6 +267,7 @@ def main():
         for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
             signal.signal(sig, signal.SIG_IGN)
         if recorder is not None:
+            summary["scans_recorded"] = recorder.scan_count
             try:
                 json_file(args.evidence / "static_tf_receipts.json", recorder.tf_receipts)
                 if rclpy.ok():
@@ -260,16 +290,19 @@ def main():
                 summary["boot_session_unchanged"] = True
             except (Exception, KeyboardInterrupt) as error:
                 summary["refusals"].append(f"POST_CAPTURE_STATUS:{error}")
+        success = "RECORDED" if args.sweep else "PASS_STATIC_MOTOR_OFF_MOUNT_DIAGNOSTIC"
         summary["result"] = ("CANCELLED" if cancelled else "BLOCKED" if summary["refusals"] else
-                             disposition(summary["open_baselines"], summary["sectors"]))
+                             success if args.sweep else disposition(summary["open_baselines"], summary["sectors"]))
         json_file(args.evidence / "qualification.json", summary)
         with (args.evidence / "SHA256SUMS.txt").open("w") as manifest:
             for path in sorted(args.evidence.glob("*")):
                 if path.is_file() and path.name != "SHA256SUMS.txt":
-                    manifest.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
+                    with path.open("rb") as stream:
+                        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                    manifest.write(f"{digest}  {path.name}\n")
         print(json.dumps({"result": summary["result"], "evidence": str(args.evidence),
                           "refusals": summary["refusals"]}, sort_keys=True), flush=True)
-    return 130 if cancelled else int(summary["result"] != "PASS_STATIC_MOTOR_OFF_MOUNT_DIAGNOSTIC")
+    return 130 if cancelled else int(summary["result"] != success)
 
 
 if __name__ == "__main__":

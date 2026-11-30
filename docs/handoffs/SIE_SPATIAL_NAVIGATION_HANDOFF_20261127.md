@@ -692,4 +692,13 @@ level supplies separate qualitative alignment evidence. Preserve
 unknown survey precision. The tall target supports raw angular
 coverage and orientation only. The launcher accepts terminal
 cancellation before startup and retains partial evidence if cancelled
-during capture. Physical execution remains pending.
+during capture.
+
+**FACT / DECISION — practical v2 follow-up.** The operator reported 40
+target-free scans, zero near returns or persistent reflections, and
+both ports released in `step75_ld19_mount_v2.hGdH5e`. Preserve the
+original timeout-only `BLOCKED` result and reuse that baseline.
+Record a single operator-controlled raw target sweep for laptop visual
+review. Prepare the revised-transform SLAM Toolbox integration once
+that observation has been reviewed.
+[Practical v2 operator command](../diagnostics/robot_geometry_footprint_v2.md#practical-mvp-raw-sweep)

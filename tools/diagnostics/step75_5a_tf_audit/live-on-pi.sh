@@ -5,12 +5,14 @@ umask 077
 mode="${1:-}"
 expected_boot="${2:-}"
 case "$mode" in
-  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2) test -z "$expected_boot" ;;
+  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep) test -z "$expected_boot" ;;
   live|manual|global-plan) [[ -z "$expected_boot" || "$expected_boot" =~ ^[0-9A-F]{16}$ ]] || exit 2 ;;
-  *) echo 'Usage: live-on-pi.sh status | ld19-mount-v2' >&2; exit 2 ;;
+  *) echo 'Usage: live-on-pi.sh status | ld19-mount-v2 | ld19-mount-sweep' >&2; exit 2 ;;
 esac
 case "$mode" in
   status|ld19-mount-v2) ;;
+  ld19-mount-sweep)
+    [[ "${SIE_MOUNT_SWEEP_ID:-}" =~ ^[0-9]+_[0-9]+$ ]] || { echo 'Missing sweep ID from laptop launcher' >&2; exit 2; } ;;
   *) echo 'BLOCKED: previous LD19 mount only. The revised mount requires isolated v2 qualification.' >&2; exit 2 ;;
 esac
 audit_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -36,7 +38,7 @@ if [[ "$mode" == status ]]; then
 fi
 
 domain=178
-if [[ "$mode" == global-plan || "$mode" == scan-capture || "$mode" == self-body-filter || "$mode" == self-body-attribution || "$mode" == ld19-mount-v2 ]]; then
+if [[ "$mode" != status ]]; then
   domain=196
 fi
 if [[ "$mode" == self-body-filter ]]; then
@@ -69,7 +71,7 @@ record_discovery_settings() {
   done
 }
 record_discovery_settings > "$stage/launcher-discovery.env"
-if [[ "$mode" != scan-capture && "$mode" != ld19-mount-v2 ]]; then
+if [[ "$mode" != scan-capture && "$mode" != ld19-mount-v2 && "$mode" != ld19-mount-sweep ]]; then
   dpkg-query -W ros-jazzy-rclpy ros-jazzy-rclcpp ros-jazzy-slam-toolbox | tee "$stage/packages.txt"
   test "$(ros2 pkg prefix slam_toolbox)" = /opt/ros/jazzy
   version="$(dpkg-query -W -f='${Version}' ros-jazzy-slam-toolbox)"
@@ -101,7 +103,7 @@ ld19_executable="$(
   printf '%s/lib/ldlidar_stl_ros2/ldlidar_stl_ros2_node\n' "$(ros2 pkg prefix ldlidar_stl_ros2)"
 )"
 test -x "$ld19_executable"
-if [[ "$mode" != scan-capture && "$mode" != ld19-mount-v2 ]]; then
+if [[ "$mode" != scan-capture && "$mode" != ld19-mount-v2 && "$mode" != ld19-mount-sweep ]]; then
   build_args=()
   if [[ "$mode" == self-body-filter ]]; then
     build_args=(-DSIE_SELF_BODY_CONSUMER_CHECK=ON "-DSIE_SLAM_PREFIX=$(ros2 pkg prefix slam_toolbox)")
@@ -166,7 +168,7 @@ cleanup() {
     printf 'Final ROS graph not empty or unverified\n' >&2
     code=1
   fi
-  if [[ "$mode" == global-plan || "$mode" == scan-capture || "$mode" == self-body-filter || "$mode" == self-body-attribution || "$mode" == ld19-mount-v2 ]]; then
+  if [[ "$mode" != status ]]; then
     if ! python3 - "$port" > "$stage/device-owners-after-shutdown.json" <<'PY_DEVICE'
 from pathlib import Path
 import json
@@ -181,7 +183,7 @@ PY_DEVICE
       code=1
     fi
   fi
-  if [[ "$mode" == ld19-mount-v2 && -n "$evidence" ]]; then
+  if [[ ( "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ) && -n "$evidence" ]]; then
     if ! (
       cp -- "$stage/ld19.log" "$stage/graph-after-ld19.json" "$stage/device-owners-after-shutdown.json" "$evidence/" &&
       printf '{"launcher_exit_code":%s}\n' "$code" > "$evidence/launcher_result.json" &&
@@ -204,6 +206,8 @@ trap 'exit 129' HUP
 if [[ "$mode" == ld19-mount-v2 ]]; then
   PYTHONPATH="$stage/tools/diagnostics:$PYTHONPATH" python3 -m step75_4v2.qualification \
     "$stage/ld19-mount-v2-survey.json"
+fi
+if [[ "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ]]; then
   sha256sum "$ld19_executable" > "$stage/ld19-executable.sha256"
   printf '%q ' "$ld19_executable" "${ld19_args[@]}" > "$stage/ld19-launch-command.txt"
   printf '\n' >> "$stage/ld19-launch-command.txt"
@@ -215,16 +219,23 @@ fi
   exec setsid env --default-signal=INT "$ld19_executable" "${ld19_args[@]}"
 ) > "$stage/ld19.log" 2>&1 &
 ld19_pid=$!
-if [[ "$mode" == ld19-mount-v2 ]]; then
+if [[ "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ]]; then
   evidence_root="$HOME/.local/state/sie/evidence"
   mkdir -p "$evidence_root"
-  evidence="$(mktemp -d "$evidence_root/step75_ld19_mount_v2.XXXXXX")"
+  if [[ "$mode" == ld19-mount-sweep ]]; then
+    evidence="$evidence_root/step75_ld19_sweep_$SIE_MOUNT_SWEEP_ID"
+    mkdir -- "$evidence"
+    capture_mode=(--sweep)
+  else
+    evidence="$(mktemp -d "$evidence_root/step75_ld19_mount_v2.XXXXXX")"
+    capture_mode=("$stage/ld19-mount-v2-survey.json")
+  fi
   printf 'LD19 mount v2 evidence directory: %s\n' "$evidence"
   cp -- "$stage/launcher-discovery.env" "$stage/ld19-executable.sha256" "$stage/diagnostic-commit.txt" \
     "$stage/ld19-launch-command.txt" "$evidence/"
   PYTHONPATH="$stage/tools/diagnostics:$PYTHONPATH" python3 -m step75_4v2.capture \
     "$source_checkout" "$evidence" "$stage/ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v2.json" \
-    "$stage/ld19-mount-v2-survey.json"
+    "${capture_mode[@]}"
 elif [[ "$mode" == scan-capture ]]; then
   evidence_root="$HOME/.local/state/sie/evidence"
   mkdir -p "$evidence_root"

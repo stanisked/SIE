@@ -4,13 +4,13 @@ set -euo pipefail
 mode="${1:-}"
 boot="${2:-}"
 case "$mode" in
-  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2) [[ $# -eq 1 ]] || exit 2 ;;
+  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep) [[ $# -eq 1 ]] || exit 2 ;;
   live|manual|global-plan)
     [[ $# -eq 1 || ( $# -eq 2 && "$boot" =~ ^[0-9A-F]{16}$ ) ]] || exit 2 ;;
-  *) echo "Usage: $0 status | ld19-mount-v2" >&2; exit 2 ;;
+  *) echo "Usage: $0 status | ld19-mount-v2 | ld19-mount-sweep" >&2; exit 2 ;;
 esac
 case "$mode" in
-  status|ld19-mount-v2) ;;
+  status|ld19-mount-v2|ld19-mount-sweep) ;;
   *) echo 'BLOCKED: previous LD19 mount only. The revised mount requires isolated v2 qualification.' >&2; exit 2 ;;
 esac
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -18,9 +18,9 @@ repo="$(git -C "$here" rev-parse --show-toplevel)"
 head="$(git -C "$repo" rev-parse HEAD)"
 audit=tools/diagnostics/step75_5a_tf_audit
 planning=()
-if [[ "$mode" == ld19-mount-v2 ]]; then
+if [[ "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ]]; then
   planning=(ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v2.json
-            tools/diagnostics/step75_4v2/{capture.py,qualification.py}
+            tools/diagnostics/step75_4v2/{capture.py,qualification.py,review_sweep.py}
             tools/diagnostics/step75_6c/self_body_scan.py)
 elif [[ "$mode" == scan-capture ]]; then
   planning=(tools/diagnostics/step75_6c/{self_body_capture.py,self_body_scan.py,self_body_geometry_v1.json})
@@ -49,6 +49,7 @@ git -C "$repo" archive --format=tar.gz -o "$stage/bundle.tar.gz" "$head" -- \
 read -r digest _ < <(sha256sum "$stage/bundle.tar.gz")
 host=elwis@100.70.100.29
 remote_name=".sie_step75_5b_${mode}_$(date +%s)_$$.tar.gz"
+sweep_id="$(date +%s)_$$"
 scp -- "$stage/bundle.tar.gz" "$host:$remote_name"
 
 remote_script='set -e -o pipefail
@@ -62,5 +63,20 @@ mv -- "$archive" "$stage/bundle.tar.gz"
 printf "%s\n" "$5" > "$stage/diagnostic-commit.txt"
 tar --no-same-owner --no-same-permissions -xzf "$stage/bundle.tar.gz" -C "$stage"
 printf "Step 75.5b staging directory: %s\n" "$stage"
+export SIE_MOUNT_SWEEP_ID="$6"
 exec bash "$stage/tools/diagnostics/step75_5a_tf_audit/live-on-pi.sh" "$3" "$4"'
-ssh -t "$host" "bash -c '$remote_script' -- '$remote_name' '$digest' '$mode' '$boot' '$head'"
+ssh -t "$host" "bash -c '$remote_script' -- '$remote_name' '$digest' '$mode' '$boot' '$head' '$sweep_id'"
+if [[ "$mode" == ld19-mount-sweep ]]; then
+  umask 077
+  local_root="${XDG_STATE_HOME:-$HOME/.local/state}/sie/evidence"
+  mkdir -p "$local_root"
+  local_run="$(mktemp -d "$local_root/ld19-sweep.XXXXXX")"
+  evidence_name="step75_ld19_sweep_$sweep_id"
+  echo "Copying the completed run from the Pi to $local_run"
+  scp -r -- "$host:.local/state/sie/evidence/$evidence_name" "$local_run/"
+  cd -- "$local_run/$evidence_name"
+  sha256sum --check --strict SHA256SUMS.txt
+  tar -xzf "$stage/bundle.tar.gz" -C "$stage" tools/diagnostics/step75_4v2/review_sweep.py
+  python3 "$stage/tools/diagnostics/step75_4v2/review_sweep.py" scan_raw.jsonl raw_scan_sweep.svg
+  printf 'Open on the laptop: %s/raw_scan_sweep.svg\n' "$PWD"
+fi
