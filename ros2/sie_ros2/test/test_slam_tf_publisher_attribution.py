@@ -44,8 +44,14 @@ def test_native_attribution_with_two_endpoints_on_mapper_node(tmp_path, duplicat
         assert slam.spin(check, processes, 5, lambda: journal.is_file() and
                          journal.read_text().count("TF_RECEIPT ") == (3 if duplicate else 2))
         assert slam.spin(check, processes, 3, lambda: stamp + 1 in check.tf_observed_stamps[slam.MAP_EDGE])
-        assert processes.stop()["tf_audit"]["exit_code"] == 0
-        check.reconcile_native_tf()
+        check.remember_tf_endpoints("/tf")
+        check.destroy_publisher(odom)
+        mapper.destroy_publisher(map_primary)
+        mapper.destroy_publisher(map_secondary)
+        assert slam.drain_tf_observer(check)
+        shutdown, complete = processes.finish_native_audit(journal.with_suffix(".txt.drain"))
+        assert complete and shutdown["tf_audit"]["exit_code"] == 0
+        check.reconcile_native_tf(require_drain=True)
         assert check.edge_owners[slam.ODOM_EDGE] == {slam.CHECK}
         assert check.edge_owners[slam.MAP_EDGE] == {slam.MAPPER}
         assert len(check.edge_gids[slam.MAP_EDGE]) == (2 if duplicate else 1)
@@ -79,7 +85,7 @@ def test_missing_native_receipt_refuses_endpoint_only_attribution(tmp_path):
     ("wrong_owner", "UNEXPECTED_TF_AUTHORITY:"),
     ("wrong_edge", "UNEXPECTED_TF_EDGE:"),
     ("zero_gid", "TF_PUBLISHER_GID_UNAVAILABLE:"),
-    ("incomplete_record", "INVALID_NATIVE_TF_RECEIPT"),
+    ("incomplete_record", "TF_JOURNAL_PARTIAL_LINE:2"),
     ("missing_stamp", "TF_RECEIPT_COVERAGE_INCOMPLETE:"),
 ])
 def test_receipt_validation_offline(tmp_path, receipt_case, refusal):
@@ -221,6 +227,9 @@ def test_graph_waits_for_spare_endpoint_metadata_without_adding_authority(discov
     known = [endpoint(relay_gid, slam.CHECK.strip("/")), endpoint(mapper_gid, "slam_toolbox")]
     placeholder = endpoint(unused_gid, "_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_")
     snapshot = [*known, placeholder]
+    check.live = False
+    check.scan_topic = slam.SCAN
+    check.self_body = None
     check.endpoints = lambda _: []
     check.get_publishers_info_by_topic = lambda topic: snapshot if topic == "/tf" else []
     check.get_subscriptions_info_by_topic = lambda _: []
@@ -242,3 +251,10 @@ def test_receipt_with_unresolved_placeholder_is_refused(discovery_check):
     check.reconcile_native_tf()
     assert check.failure == f"TF_PUBLISHER_IDENTITY_UNRESOLVED:/tf:{slam.MAP_EDGE}:{gid}"
     assert not check.edge_owners
+
+
+def test_local_costmap_refuses_map_edge_even_from_mapper_authority():
+    check = SimpleNamespace(mode=slam.LOCAL_COSTMAP, failure=None, mount={})
+    check.refuse = MethodType(slam.Check.refuse, check)
+    slam.Check.attribute_tf(check, "/tf", slam.MAP_EDGE, 1, "ab" * 16)
+    assert check.failure == f"UNEXPECTED_TF_EDGE:/tf:{slam.MAP_EDGE}"

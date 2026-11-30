@@ -71,3 +71,46 @@ def render(path, grid, costs, planned, result, *, live=False, robot=None, goal=N
     svg.append(f'<text x="20" y="{panel_h+101}" font-family="sans-serif" font-size="12">'
                f'{escape(result)} · {grid.resolution:.4g} m/cell · + grid Y up</text></svg>')
     path.write_text("\n".join(svg) + "\n")
+
+
+def render_costmap_stages(path, stages, robot, marked, cleared):
+    """Show actual raw local costmaps at a common metric scale."""
+    width, height = 990, 400
+    svg = [f'<svg xmlns="http://www.w3.org/2000/svg" width="{width}" height="{height}">',
+           f'<rect width="{width}" height="{height}" fill="white"/>',
+           '<g font-family="sans-serif" fill="#18212d">',
+           '<text x="20" y="25" font-size="18">SIE 75.6d · Live local costmap (odom)</text>']
+    colors = {0: "#f6f6ed", 254: "#20252b", 255: "#bec8d0"}
+    labels = (("baseline", "Baseline"), ("placed", "Obstacle present"), ("removed", "Obstacle removed"))
+    highlights = {"placed": (marked, "#e29627"), "removed": (cleared, "#17866c")}
+    for index, (label, title) in enumerate(labels):
+        xoff = index * 326 + 20
+        svg.append(f'<text x="{xoff}" y="54" font-size="14">{title}</text>')
+        grid = stages.get(label)
+        if grid is None:
+            svg.append(f'<text x="{xoff}" y="79" font-size="12">No snapshot</text>')
+            continue
+        columns, lines = grid["width"], grid["height"]
+        scale = min(300 / columns, 300 / lines)
+        svg.append(f'<g transform="translate({xoff} 64) scale({scale})" shape-rendering="crispEdges">')
+        for row in range(lines):
+            x = 0
+            for value, cells in groupby(grid["data"][row * columns:(row + 1) * columns]):
+                length = sum(1 for _ in cells)
+                svg.append(f'<rect x="{x}" y="{lines-row-1}" width="{length}" height="1" '
+                           f'fill="{colors.get(value, "#b65d43")}"/>')
+                x += length
+        cells, stroke = highlights.get(label, ((), None))
+        for cell in cells:
+            x, y = cell % columns, lines - cell // columns - 1
+            svg.append(f'<rect x="{x}" y="{y}" width="1" height="1" fill="none" stroke="{stroke}" stroke-width=".25"/>')
+        if robot is not None:
+            x, y, yaw = robot
+            gx = (x - grid["origin_m"][0]) / grid["resolution_m"]
+            gy = lines - (y - grid["origin_m"][1]) / grid["resolution_m"]
+            svg.append('<polygon points="7,0 -4,4 -4,-4" fill="#823681" stroke="white" '
+                       f'transform="translate({gx} {gy}) rotate({-degrees(yaw)}) scale({1/scale})"/>')
+        svg.append("</g>")
+    svg.append('<text x="20" y="388" font-size="13">Pale: free · grey: unknown · dark: lethal · '
+               'orange: newly marked · green: cleared same cells · purple: robot</text></g></svg>')
+    path.write_text("\n".join(svg) + "\n")

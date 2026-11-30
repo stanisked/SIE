@@ -1557,9 +1557,21 @@ scan plane limits low-obstacle visibility. The old LD19 TF and
 camera–LiDAR extrinsics are mount-incompatible. Preserve camera-only
 calibration. The operator accepted the completed v2 raw sweep for the
 practical MVP. Its static TF, launcher shutdown and serial release were
-verified from the copied evidence. Isolated motor-off v2 mapping is
-prepared and awaits the operator run.
+verified from the copied evidence. Motor-off v2 mapping passed per the
+operator report.
 [Revised geometry and operator qualification](docs/diagnostics/robot_geometry_footprint_v2.md)
+
+**FACT — Step 75.6c, operator report.** Recorded-map planning on the v2
+map passed. All 35 mapping evidence checksums passed, the robot pose
+matched the exact map timestamp, and the 1.014219517 m NavFn path passed
+the independent swept-footprint check. Both serial devices were released.
+
+**DECISION — Step 75.6d.** Prepare the isolated live rolling local costmap
+with raw LD19, the v2 mount and existing continuous wheel odometry.
+The stationary operator trial compares baseline, obstacle present and
+obstacle removed in odom. The Pi run is pending. Navigation admission
+and powered motion remain disabled.
+[Step 75.6d operator guide and evidence](docs/diagnostics/nav2_local_costmap_step75_6d.md)
 
 **FACT / operator report.** The Step 72 replay on 2026-11-26 reported 53/53
 coherent RGB–Stereo masked-depth diagnostic cycles and zero coherent

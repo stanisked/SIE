@@ -145,12 +145,7 @@ def assert_isolated(snapshot, *, active):
     if len(snapshot["nodes"]) != len(nodes) or len(extras) > 1:
         raise RuntimeError("FOREIGN_OR_DUPLICATE_NODE")
     for helper in extras:
-        inputs = {topic for topic, owners in snapshot["subscribers"].items() if helper in owners}
-        outputs = {topic for topic, endpoints in publishers.items() if any(ep["owner"] == helper for ep in endpoints)}
-        if (not re.fullmatch(r"/transform_listener_impl_[0-9a-f]+", helper)
-                or not {"/tf", "/tf_static"} <= inputs or inputs - {"/tf", "/tf_static", "/parameter_events"}
-                or outputs - {"/rosout", "/parameter_events"}):
-            raise RuntimeError(f"UNEXPECTED_GRAPH_HELPER:{helper}")
+        verify_tf_listener_helper(snapshot, helper)
     for topic, endpoints in publishers.items():
         if endpoints and (any(token.startswith("cmd_vel") for token in topic.split("/"))
                           or topic in {"/tf", "/odom", "/clock", "/sie/lidar/scan_raw"}
@@ -163,6 +158,16 @@ def assert_isolated(snapshot, *, active):
         for topic, owner in (("/map", FIXTURE), ("/tf_static", FIXTURE), (COSTMAP, COSTMAP_NODE)):
             if [ep["owner"] for ep in publishers.get(topic, [])] != [owner]:
                 raise RuntimeError(f"UNEXPECTED_TOPIC_AUTHORITY:{topic}")
+
+
+def verify_tf_listener_helper(snapshot, helper):
+    inputs = {topic for topic, owners in snapshot["subscribers"].items() if helper in owners}
+    outputs = {topic for topic, endpoints in snapshot["publishers"].items()
+               if any(ep["owner"] == helper for ep in endpoints)}
+    if (not re.fullmatch(r"/transform_listener_impl_[0-9a-f]+", helper)
+            or not {"/tf", "/tf_static"} <= inputs or inputs - {"/tf", "/tf_static", "/parameter_events"}
+            or outputs - {"/rosout", "/parameter_events"}):
+        raise RuntimeError(f"UNEXPECTED_GRAPH_HELPER:{helper}")
 
 
 def await_future(node, future, seconds, phase):
@@ -182,15 +187,15 @@ def service(node, kind, name, request, seconds=5):
         node.destroy_client(client)
 
 
-def lifecycle_state(node):
-    return service(node, GetState, PLANNER + "/get_state", GetState.Request()).current_state.id
+def lifecycle_state(node, *, owner=PLANNER):
+    return service(node, GetState, owner + "/get_state", GetState.Request()).current_state.id
 
 
-def transition(node, transition_id, expected_state, journal):
+def transition(node, transition_id, expected_state, journal, *, owner=PLANNER):
     request = ChangeState.Request()
     request.transition.id = transition_id
-    changed = service(node, ChangeState, PLANNER + "/change_state", request, seconds=12).success
-    state = lifecycle_state(node)
+    changed = service(node, ChangeState, owner + "/change_state", request, seconds=12).success
+    state = lifecycle_state(node, owner=owner)
     journal.append({"transition_id": transition_id, "success": changed, "state": state})
     if not changed or state != expected_state:
         raise RuntimeError(f"LIFECYCLE_TRANSITION_REFUSED:{transition_id}:{state}")
@@ -298,14 +303,18 @@ def verify_parameters(node, configuration):
                 values.update({f"{key}.{subkey}": value for subkey, value in item.items()})
             else:
                 values[key] = item
-        request = GetParameters.Request(names=list(values))
-        response = service(node, GetParameters, owner + "/get_parameters", request)
-        actual = dict(zip(values, map(parameter_value_to_python, response.values)))
-        if actual != values:
-            differences = sorted(key for key, value in values.items() if actual.get(key) != value)
-            raise RuntimeError(f"EFFECTIVE_PARAMETERS_MISMATCH:{owner}:{differences}")
-        recorded[owner] = actual
+        recorded[owner] = verify_node_parameters(node, owner, values)
     return recorded
+
+
+def verify_node_parameters(node, owner, values):
+    request = GetParameters.Request(names=list(values))
+    response = service(node, GetParameters, owner + "/get_parameters", request)
+    actual = dict(zip(values, map(parameter_value_to_python, response.values)))
+    if actual != values:
+        differences = sorted(key for key, value in values.items() if actual.get(key) != value)
+        raise RuntimeError(f"EFFECTIVE_PARAMETERS_MISMATCH:{owner}:{differences}")
+    return actual
 
 
 def run_trial(node, evidence, grid, footprint, routes, cost, rows, lifecycle, configuration, param_path,

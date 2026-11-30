@@ -5,12 +5,12 @@ umask 077
 mode="${1:-}"
 expected_boot="${2:-}"
 case "$mode" in
-  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map) test -z "$expected_boot" ;;
+  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2) test -z "$expected_boot" ;;
   live|manual|global-plan) [[ -z "$expected_boot" || "$expected_boot" =~ ^[0-9A-F]{16}$ ]] || exit 2 ;;
-  *) echo 'Usage: live-on-pi.sh status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map' >&2; exit 2 ;;
+  *) echo 'Usage: live-on-pi.sh status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map | local-costmap-v2' >&2; exit 2 ;;
 esac
 case "$mode" in
-  status|ld19-mount-v2|ld19-mount-v2-map) ;;
+  status|ld19-mount-v2|ld19-mount-v2-map|local-costmap-v2) ;;
   ld19-mount-sweep)
     [[ "${SIE_MOUNT_SWEEP_ID:-}" =~ ^[0-9]+_[0-9]+$ ]] || { echo 'Missing sweep ID from laptop launcher' >&2; exit 2; } ;;
   *) echo 'BLOCKED: previous LD19 mount only. The revised mount requires isolated v2 qualification.' >&2; exit 2 ;;
@@ -41,7 +41,7 @@ domain=178
 if [[ "$mode" != status ]]; then
   domain=196
 fi
-if [[ "$mode" == self-body-filter ]]; then
+if [[ "$mode" == self-body-filter || "$mode" == local-costmap-v2 ]]; then
   nav2_version="$(dpkg-query -W -f='${Version}' ros-jazzy-nav2-costmap-2d)"
   [[ "$nav2_version" == 1.3.14-* ]] || { printf 'Review Nav2 costmap version: %s\n' "$nav2_version"; exit 1; }
   dpkg-query -W ros-jazzy-nav2-costmap-2d ros-jazzy-laser-geometry | tee "$stage/consumer-packages.txt"
@@ -71,7 +71,11 @@ record_discovery_settings() {
   done
 }
 record_discovery_settings > "$stage/launcher-discovery.env"
-if [[ "$mode" != scan-capture && "$mode" != ld19-mount-v2 && "$mode" != ld19-mount-sweep ]]; then
+if [[ "$mode" == local-costmap-v2 ]]; then
+  costmap_prefix="$(ros2 pkg prefix nav2_costmap_2d)"
+  test "$costmap_prefix" = /opt/ros/jazzy
+  test -x "$costmap_prefix/lib/nav2_costmap_2d/nav2_costmap_2d"
+elif [[ "$mode" != scan-capture && "$mode" != ld19-mount-v2 && "$mode" != ld19-mount-sweep ]]; then
   dpkg-query -W ros-jazzy-rclpy ros-jazzy-rclcpp ros-jazzy-slam-toolbox | tee "$stage/packages.txt"
   test "$(ros2 pkg prefix slam_toolbox)" = /opt/ros/jazzy
   version="$(dpkg-query -W -f='${Version}' ros-jazzy-slam-toolbox)"
@@ -125,6 +129,7 @@ evidence=""
 ld19_pid=""
 cleanup() {
   local code=$?
+  local ld19_exit=0
   trap - EXIT
   trap '' INT TERM HUP
   if [[ -z "$ld19_pid" ]]; then
@@ -163,7 +168,11 @@ cleanup() {
     printf 'LD19 exited before requested cleanup\n'
     code=1
   fi
-  wait "$ld19_pid" 2>/dev/null || true
+  wait "$ld19_pid" 2>/dev/null || ld19_exit=$?
+  if [[ "$mode" == local-costmap-v2 && "$ld19_exit" != 0 && "$ld19_exit" != 130 ]]; then
+    echo "LD19 exited with status $ld19_exit"
+    code=1
+  fi
   if ! timeout 8s python3 "$stage/tools/diagnostics/step75_5b_graph_probe.py" > "$stage/graph-after-ld19.json"; then
     printf 'Final ROS graph not empty or unverified\n' >&2
     code=1
@@ -195,6 +204,9 @@ PY_DEVICE
       printf 'Mount v2 shutdown evidence could not be finalized\n' >&2
       code=1
     fi
+  fi
+  if [[ "$mode" == local-costmap-v2 ]]; then
+    printf '{"launcher_exit_code":%s,"ld19_exit_code":%s}\n' "$code" "$ld19_exit" > "$stage/launcher_result.json"
   fi
   printf 'Diagnostic staging and LD19 logs: %s\n' "$stage"
   exit "$code"
@@ -253,7 +265,7 @@ else
   if [[ "$mode" == self-body-attribution ]]; then
     diagnostic+=(--attribution-setup "$stage/attribution_setup.json" --attribution-reader "$stage/build/sie_mapper_attribution")
   fi
-  if [[ "$mode" == ld19-mount-v2-map ]]; then
+  if [[ "$mode" == ld19-mount-v2-map || "$mode" == local-costmap-v2 ]]; then
     "${diagnostic[@]}"
   else
     "${diagnostic[@]}" 2>&1 | tee "$stage/$mode.log"

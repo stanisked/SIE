@@ -1,4 +1,4 @@
-"""Opt-in, isolated SLAM Toolbox verification. Synthetic modes never access UART."""
+"""Isolated SLAM Toolbox and local costmap diagnostics. Synthetic modes never access UART."""
 import argparse
 from collections import Counter, defaultdict
 from contextlib import suppress
@@ -56,7 +56,9 @@ NS = 1_000_000_000
 # Broad domain/clock guard for a bounded smoke test, independent of acquisition age.
 MAX_HEADER_OFFSET_NS = 2 * NS
 MOUNT_V2_MAP = "ld19-mount-v2-map"
-LIVE_MODES = ("live", "manual", "global-plan", "self-body-filter", "self-body-attribution", MOUNT_V2_MAP)
+LOCAL_COSTMAP = "local-costmap-v2"
+LOCAL_COSTMAP_TOPIC = "/local_costmap/costmap_raw"
+LIVE_MODES = ("live", "manual", "global-plan", "self-body-filter", "self-body-attribution", MOUNT_V2_MAP, LOCAL_COSTMAP)
 # Jazzy DDS can discover the endpoint GID before linking it to a ROS node.
 DDS_UNRESOLVED = {"_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_", "_CREATED_BY_BARE_DDS_APP_"}
 
@@ -293,8 +295,10 @@ class Check(Node):
         topics = (SCAN, "/odom", WHEEL_TF, "/tf", "/tf_static", "/map", "/pose", "/clock", "/cmd_vel")
         if self.scan_topic != SCAN:
             topics += (self.scan_topic,)
-        elif self.mode == MOUNT_V2_MAP:
+        elif self.mode in {MOUNT_V2_MAP, LOCAL_COSTMAP}:
             topics += (FILTERED_SCAN,)
+        if self.mode == LOCAL_COSTMAP:
+            topics += (LOCAL_COSTMAP_TOPIC, "/local_costmap/costmap", "/local_costmap/published_footprint")
         return {topic: [{
             "node": full_name(ep), "type": ep.topic_type,
             "gid": bytes(ep.endpoint_gid).hex(),
@@ -350,6 +354,14 @@ class Check(Node):
             }
             if self.manual is not None:
                 self.scans[stamp]["phase"] = self.manual.phase
+            if self.mode == LOCAL_COSTMAP:
+                if __package__:
+                    from .step75_6c.self_body_scan import scan_record
+                else:
+                    from step75_6c.self_body_scan import scan_record
+                with (self.evidence / "scan_raw.jsonl").open("a") as journal:
+                    record = scan_record(message, receipt, self.scans[stamp]["receipt_monotonic_ns"])
+                    journal.write(json.dumps(record, separators=(",", ":"), allow_nan=False) + "\n")
 
     def on_pose(self, message):
         if self.collect:
@@ -430,7 +442,7 @@ class Check(Node):
     def attribute_tf(self, topic, pair, stamp, gid):
         expected = (static_owner(self.mount) if (topic, pair) == ("/tf_static", MOUNT_EDGE)
                     else TF_AUTHORITIES.get(topic, {}).get(pair))
-        if expected is None:
+        if expected is None or (pair == MAP_EDGE and getattr(self, "mode", None) == LOCAL_COSTMAP):
             self.refuse(f"UNEXPECTED_TF_EDGE:{topic}:{pair}")
             return
         if not gid or not any(bytes.fromhex(gid)):
@@ -461,7 +473,7 @@ class Check(Node):
         gid = bytes(gid_info["data"]).hex() if isinstance(gid_info, dict) else None
         for transform in message.transforms:
             pair = edge(transform)
-            if pair not in TF_AUTHORITIES[topic]:
+            if pair not in TF_AUTHORITIES[topic] or (self.mode == LOCAL_COSTMAP and pair == MAP_EDGE):
                 self.refuse(f"UNEXPECTED_TF_EDGE:{topic}:{pair}")
                 continue
             stamp = stamp_ns(transform.header.stamp)
@@ -670,7 +682,7 @@ class Check(Node):
                 elif self.tf_buffer.can_transform(ODOM_EDGE[0], MOUNT_EDGE[1], at):
                     record["input_tf"] = "AVAILABLE"
                     record["input_tf_observed_after_ms"] = age * 1000
-            if not record["map_tf"]:
+            if self.mode != LOCAL_COSTMAP and not record["map_tf"]:
                 self.observe_map_chain(stamp, record, at)
 
     def observe_map_chain(self, stamp, record, at):
@@ -886,6 +898,13 @@ def run(mode, source, check, processes, mapper_yaml, timeout, *, attribution_set
     processes.start("static", mount_command(check.mount))
     if not spin(check, processes, 6, lambda: MOUNT_EDGE in check.tf_observed_stamps):
         raise RuntimeError("STATIC_TF_STARTUP_TIMEOUT")
+    if mode == LOCAL_COSTMAP:
+        from step75_6d.local_costmap import OWNER, run as run_local_costmap
+        expected.update({"/odom": [WHEEL], WHEEL_TF: [WHEEL], "/tf": [CHECK],
+                         "/tf_static": [static_owner(check.mount)], "/local_costmap/costmap": [OWNER],
+                         "/local_costmap/published_footprint": [OWNER]})
+        run_local_costmap(check, processes, expected, timeout)
+        return
     if mode == "self-body-filter":
         from step75_6c.self_body_live import FilterSession
         check.self_body = FilterSession(check, source)
@@ -1025,7 +1044,8 @@ def main():
     parser.add_argument("--attribution-reader", type=Path)
     args = parser.parse_args()
     live = args.mode in LIVE_MODES
-    mount_v2 = args.mode == MOUNT_V2_MAP
+    local_costmap = args.mode == LOCAL_COSTMAP
+    mount_v2 = args.mode in {MOUNT_V2_MAP, LOCAL_COSTMAP}
     if live and not mount_v2:
         parser.error("Blocked for the revised LD19 mount: this live diagnostic embeds the historical v1 geometry")
     if mount_v2 and not sys.stdin.isatty():
@@ -1044,7 +1064,8 @@ def main():
 
     os.umask(0o077)
     args.evidence_root.mkdir(parents=True, exist_ok=True)
-    prefix = ("step75_ld19_mount_v2_map_" if mount_v2 else
+    prefix = ("step75_6d_local_costmap_" if local_costmap else
+              "step75_ld19_mount_v2_map_" if mount_v2 else
               "step75_6c_attribution_" if args.mode == "self-body-attribution" else
               "step75_6c_" if args.mode in {"global-plan", "self-body-filter"} else "step75_5a_")
     evidence = Path(tempfile.mkdtemp(prefix=prefix, dir=args.evidence_root.resolve()))
@@ -1100,10 +1121,15 @@ def main():
             pinned_boot = status["boot_session_id"]
             summary["expected_boot"] = pinned_boot
         scan_topic = FILTERED_SCAN if args.mode == "self-body-filter" else SCAN
-        mapper_yaml, timeout, mount, summary["slam_toolbox"] = config(
-            source, evidence, scan_topic=scan_topic, mount_v2=mount_v2)
-        summary["mapper_scan_topic"] = scan_topic
-        summary["mapper_tf_timeout_s"] = timeout
+        if local_costmap:
+            mapper_yaml, timeout = None, 0.3
+            mount = load_mount(source, evidence, mount_v2=True)
+            summary.update(costmap_scan_topic=SCAN, scan_time_tf_timeout_s=timeout)
+        else:
+            mapper_yaml, timeout, mount, summary["slam_toolbox"] = config(
+                source, evidence, scan_topic=scan_topic, mount_v2=mount_v2)
+            summary["mapper_scan_topic"] = scan_topic
+            summary["mapper_tf_timeout_s"] = timeout
         rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO if mount_v2 else None)
         check = Check(args.mode, mount, evidence, pinned_boot, bool(args.tf_audit_executable))
         if args.tf_audit_executable:
@@ -1217,6 +1243,9 @@ def main():
     live_planning = evidence / "live_planning.json"
     if args.mode == "global-plan" and live_planning.is_file():
         summary["live_planning"] = json.loads(live_planning.read_text())
+    local_experiment = evidence / "local_costmap_experiment.json"
+    if local_costmap and local_experiment.is_file():
+        summary["local_costmap"] = json.loads(local_experiment.read_text())
     outcome = "PASS"
     if args.mode == "self-body-attribution" and check is not None and check.attribution is not None:
         session = check.attribution
@@ -1252,7 +1281,7 @@ def summarize(check, evidence, refusal):
     first_map_stamp = min(map_stamps, default=None)
     map_misses = []
     for stamp, record in check.scans.items():
-        if not record["map_tf"]:
+        if check.mode != LOCAL_COSTMAP and not record["map_tf"]:
             before_map = first_map_stamp is not None and stamp < first_map_stamp
             reason = ("INPUT_TF_UNAVAILABLE" if record["input_tf"] != "AVAILABLE"
                       else "BEFORE_FIRST_ATTRIBUTED_MAP_TF" if before_map else "UNRESOLVED_MAP_TF")
@@ -1274,6 +1303,9 @@ def summarize(check, evidence, refusal):
     if not refusal:
         if not received or MOUNT_EDGE not in check.edge_owners:
             refusal.append("NO_SCAN_OR_MOUNT_EVIDENCE")
+        elif check.mode == LOCAL_COSTMAP:
+            if not timing["AVAILABLE"] or ODOM_EDGE not in check.edge_owners:
+                refusal.append("LOCAL_COSTMAP_SCAN_TIME_TF_NOT_DEMONSTRATED")
         elif check.mode == "missing-tf":
             if (len(received) != 32 or timing["MISSING_WITHIN_TIMEOUT"] != len(received) or check.map_summaries
                     or check.pose_stamps or MAP_EDGE in check.edge_owners or not drops):

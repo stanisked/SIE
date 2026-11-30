@@ -705,10 +705,10 @@ All 18 checksums passed. The launcher and static publisher exited 0,
 the ROS graph was empty and both serial devices were released.
 [Practical v2 operator command](../diagnostics/robot_geometry_footprint_v2.md#practical-mvp-raw-sweep)
 
-**NEXT.** The isolated v2 mapping mode reuses the Step 75.5 pipeline
-with raw LD19, its v2 static TF and continuous wheel odometry. One
-operator-controlled `GO`/`DONE` route records a final occupancy grid
-and scan-time evidence. Physical verification remains pending.
+**FACT — v2 mapping, operator report.** The isolated v2 mapping mode reused
+the Step 75.5 pipeline with raw LD19, its v2 static TF and continuous wheel
+odometry. The motor-off mapping run passed and saved the final occupancy
+grid and scan-time evidence.
 [V2 mapping operator command](../diagnostics/robot_geometry_footprint_v2.md#isolated-motor-off-mapping)
 
 **FACT / DECISION — Step 75.6c recorded Mount v2 map.** The operator
@@ -719,3 +719,19 @@ offline Nav2 planner. Preserve UNKNOWN and require the independent
 swept-footprint check. The planning command starts no sensors,
 controllers or actuators.
 [Mount v2 recorded-map planning](../diagnostics/robot_geometry_footprint_v2.md#recorded-map-nav2-planning)
+
+### Step 75.6c closure and Step 75.6d preparation, 2026-11-30
+
+**FACT — operator report.** Recorded-map planning passed in
+`/home/elwis/.local/state/sie/evidence/step75_6c_v2_recorded_ce64lkr7`.
+All 35 mapping evidence checksums passed. The actual final pose was
+recovered at the exact map timestamp and global costmap ingestion was
+verified. NavFn took 549526 ns for the 1.014219517 m path. Swept-footprint
+collision was null and both serial devices were released.
+
+**NEXT.** Run one stationary motor-off obstacle placement and removal
+with the standalone rolling local costmap. Reuse raw LD19, the Mount v2
+transform and read-only odometry. Preserve UNKNOWN when no finite clearing
+ray reaches a cell. The Jazzy physical run remains pending. Navigation
+admission and powered motion remain disabled.
+[Operator command, evidence, and offline verification](../diagnostics/nav2_local_costmap_step75_6d.md)
