@@ -16,10 +16,18 @@ if [[ "$mode" == transfer && $# -eq 2 ]]; then
     --geometry "$repo/ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v1.json"
   exit
 fi
-if [[ "$mode" != run || $# -ne 1 ]]; then
-  printf 'Usage: %s transfer LOCAL_PARENT_DIR | run\n' "$0" >&2
-  exit 2
-fi
+deployment=""
+case "$mode" in
+  run) [[ $# -eq 1 ]] || exit 2 ;;
+  run-v2)
+    [[ $# -le 2 ]] || exit 2
+    deployment="${2:-}"
+    if [[ -n "$deployment" && ! "$deployment" =~ ^/home/elwis/\.local/state/sie/deployments/step75_5b_ld19-mount-v2-map\.[A-Za-z0-9]+$ ]]; then
+      printf 'Expected the Pi deployment directory printed by v2 mapping\n' >&2
+      exit 2
+    fi ;;
+  *) printf 'Usage: %s transfer LOCAL_PARENT_DIR | run | run-v2 [PI_MAPPING_DEPLOYMENT]\n' "$0" >&2; exit 2 ;;
+esac
 
 head="$(git -C "$repo" rev-parse HEAD)"
 files=(tools/diagnostics/step75_6b
@@ -47,6 +55,13 @@ source /opt/ros/jazzy/setup.bash
 export ROS_DOMAIN_ID=196 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST PYTHONDONTWRITEBYTECODE=1
 unset ROS_LOCALHOST_ONLY ROS_STATIC_PEERS ROS_DISCOVERY_SERVER ROS_NAMESPACE
 export ROS_LOG_DIR="$stage/ros_log"
-printf "Step 75.6b diagnostic deployment: %s\n" "$stage"
-exec python3 "$stage/tools/diagnostics/step75_6b/diagnostic.py"'
-ssh -t "$host" "bash -c '$remote_script' -- '$remote_name' '$digest' '$head'"
+printf "Recorded-map planning deployment: %s\n" "$stage"
+args=()
+if [[ "$4" == run-v2 ]]; then
+  args+=(--ld19-mount-v2)
+  if [[ -n "$5" ]]; then
+    args+=(--deployment "$5")
+  fi
+fi
+exec python3 "$stage/tools/diagnostics/step75_6b/diagnostic.py" "${args[@]}"'
+ssh -t "$host" "bash -c '$remote_script' -- '$remote_name' '$digest' '$head' '$mode' '$deployment'"

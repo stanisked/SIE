@@ -710,3 +710,12 @@ with raw LD19, its v2 static TF and continuous wheel odometry. One
 operator-controlled `GO`/`DONE` route records a final occupancy grid
 and scan-time evidence. Physical verification remains pending.
 [V2 mapping operator command](../diagnostics/robot_geometry_footprint_v2.md#isolated-motor-off-mapping)
+
+**FACT / DECISION — Step 75.6c recorded Mount v2 map.** The operator
+reported PASS for mapping run `step75_ld19_mount_v2_map_e5ggsg8p`.
+The final map copy was verified. Reuse the recorded map, its actual
+final stationary robot pose and the unchanged footprint in the existing
+offline Nav2 planner. Preserve UNKNOWN and require the independent
+swept-footprint check. The planning command starts no sensors,
+controllers or actuators.
+[Mount v2 recorded-map planning](../diagnostics/robot_geometry_footprint_v2.md#recorded-map-nav2-planning)

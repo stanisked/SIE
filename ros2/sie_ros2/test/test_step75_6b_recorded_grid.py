@@ -6,6 +6,7 @@ from xml.etree import ElementTree
 import pytest
 
 from tools.diagnostics.step75_6b import recorded_grid as approach
+from tools.diagnostics.step75_6b import mount_v2_map as v2
 from tools.diagnostics.step75_6b.review_plot import render
 
 POLYGON = [[0.034, 0.160], [-0.2645, 0.160], [-0.2645, -0.160], [0.034, -0.160]]
@@ -115,3 +116,68 @@ def test_svg_includes_map_costmap_and_path(tmp_path):
     root = ElementTree.parse(output).getroot()
     assert "Nav2 raw global costmap" in "".join(root.itertext())
     assert len(root.findall(".//{*}polyline")) == 2
+
+
+@pytest.mark.parametrize(("stamp","selection"), [
+    (1233, "LAST_TF_VERIFIED_FINAL_STATIONARY_POSE_AT_OR_BEFORE_MAP"),
+    (1234, "EXACT_FINAL_MAP_STAMP"),
+])
+def test_v2_pose_uses_scan_matched_final_base_link_and_keeps_unknown(tmp_path, monkeypatch, stamp, selection):
+    source = {**grid_data(n=100), "phase_at_receipt": v2.FINAL}
+    actual = {
+        "scan_stamp_ns": stamp, "phase": v2.FINAL, "frame_id": "map", "child_frame_id": "base_link",
+        "position_m": [.1, .2, 0.0], "orientation_xyzw": [0., 0., 0., 1.],
+    }
+    files = {
+        approach.GRID_NAME: source,
+        "graph_shutdown.json": {"/map": [], "/sie/lidar/scan_raw": [{"node": "/siee_ld19"}]},
+        "qualification.json": {"mode": "ld19-mount-v2-map", "result": "PASS", "manual_phases_complete": True,
+                               "refusal_reasons": [], "navigation_admitted": False,
+                               "powered_motion_authorized": False, "uart_owners_after_shutdown": []},
+        "manual_phase_events.jsonl": {"phase": v2.FINAL, "operator_action": "DONE", "last_odom_stamp_ns": 1200},
+        "scan_timing.jsonl": {"phase": v2.FINAL, "header_stamp_ns": stamp, "input_tf": "AVAILABLE", "map_tf": True},
+        "manual_map_trajectory.jsonl": actual,
+    }
+    manifest = []
+    for name, content in files.items():
+        data = (json.dumps(content) + "\n").encode()
+        (tmp_path / name).write_bytes(data)
+        manifest.append(f"{approach.sha256(data)}  {name}\n")
+    (tmp_path / "SHA256SUMS.txt").write_text("".join(manifest))
+    monkeypatch.setattr(v2, "MAP_SHA256", approach.sha256((tmp_path / approach.GRID_NAME).read_bytes()))
+    grid, _, _, pose, provenance = v2.recorded_inputs(tmp_path)
+    assert pose == (.1, .2, 0.) and provenance["map_minus_pose_ns"] == 1234 - stamp
+    assert provenance["selection"] == selection
+    footprint = approach.Footprint(POLYGON)
+    routes = v2.route_candidates(grid, footprint, pose)
+    assert routes and all(start == pose and footprint.sweep(grid, [start, goal]) is None for start, goal in routes)
+    mark(grid, .1, .2, -1)
+    with pytest.raises(ValueError, match="START_FOOTPRINT_BLOCKED"):
+        v2.route_candidates(grid, footprint, pose)
+    (tmp_path / "manual_map_trajectory.jsonl").write_text(json.dumps({**actual, "scan_stamp_ns": stamp - 1}) + "\n")
+    with pytest.raises(ValueError, match="CHECKSUM_MISMATCH"):
+        v2.recorded_inputs(tmp_path)
+
+
+def test_v2_release_requires_both_devices_and_empty_graph(tmp_path):
+    (tmp_path / "graph-after-ld19.json").write_text(json.dumps({
+        "result": "EMPTY", "foreign_nodes": [], "publishers": [], "effective_ros_domain_id": 196,
+    }))
+    devices = {"/dev/ttyAMA0": [], "/dev/serial/by-id/ld19": []}
+    record = tmp_path / "device-owners-after-shutdown.json"
+    record.write_text(json.dumps(devices))
+    assert v2.verify_release(tmp_path)["device_owners"] == devices
+    devices["/dev/serial/by-id/ld19"] = [908]
+    record.write_text(json.dumps(devices))
+    with pytest.raises(ValueError, match="DEVICE_RELEASE_UNVERIFIED"):
+        v2.verify_release(tmp_path)
+
+
+def test_v2_plot_labels_both_pose_and_goal_for_review(tmp_path):
+    grid = approach.Grid(grid_data(n=100))
+    output = tmp_path / "v2.svg"
+    start, goal = (0, 0, .1), (.4, .1, .2)
+    render(output, grid, None, [start, goal], "FOOTPRINT_CHECK", robot=start, goal=goal)
+    root = ElementTree.parse(output).getroot()
+    assert len(root.findall(".//{*}polygon")) == 2
+    assert root.find(".//{*}polyline") is not None

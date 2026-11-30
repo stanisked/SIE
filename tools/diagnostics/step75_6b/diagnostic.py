@@ -30,11 +30,13 @@ from tf2_ros import StaticTransformBroadcaster
 import yaml
 
 if __package__:
+    from .mount_v2_map import SOURCE_V2, recorded_inputs, route_candidates
     from .recorded_grid import (
         GRID_NAME, MANIFEST_SHA256, SOURCE, Footprint, candidates, negative_goals, planar_yaw, sha256, verified_grid,
     )
     from .review_plot import render
 else:
+    from mount_v2_map import SOURCE_V2, recorded_inputs, route_candidates
     from recorded_grid import (
         GRID_NAME, MANIFEST_SHA256, SOURCE, Footprint, candidates, negative_goals, planar_yaw, sha256, verified_grid,
     )
@@ -306,12 +308,15 @@ def verify_parameters(node, configuration):
     return recorded
 
 
-def run_trial(node, evidence, grid, footprint, routes, cost, rows, lifecycle, configuration, param_path):
+def run_trial(node, evidence, grid, footprint, routes, cost, rows, lifecycle, configuration, param_path,
+              *, recorded_start=None):
     latched = QoSProfile(depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL)
     publisher = node.create_publisher(OccupancyGrid, "/map", latched)
     node.create_subscription(Costmap, COSTMAP, lambda msg: cost.update(raw_costmap(msg)), latched)
     tf = StaticTransformBroadcaster(node)
-    start = routes[0][0] if routes else (*grid.center(grid.width // 2, grid.height // 2), 0.0)
+    start = recorded_start
+    if start is None:
+        start = routes[0][0] if routes else (*grid.center(grid.width // 2, grid.height // 2), 0.0)
     tf.sendTransform(fixture_transforms(node, start))
     json_file(evidence / "fixture_transforms.json", {
         "kind": "OFFLINE_FIXTURE", "map_to_odom": [0.0, 0.0, 0.0], "odom_to_base_link_xy_yaw": start,
@@ -352,8 +357,8 @@ def run_trial(node, evidence, grid, footprint, routes, cost, rows, lifecycle, co
                 if planned is None:
                     failures.append("NO_NAVFN_PATH_PASSED_SWEPT_FOOTPRINT_FOR_TESTED_CANDIDATES")
                     start = routes[0][0]
-                goals = negative_goals(grid, start)
-                for name, allowed in NEGATIVE_ERRORS.items():
+                goals = negative_goals(grid, start) if recorded_start is None else {}
+                for name, allowed in (NEGATIVE_ERRORS.items() if recorded_start is None else ()):
                     if name not in goals:
                         failures.append(f"NEGATIVE_GOAL_UNAVAILABLE:{name}")
                         continue
@@ -401,9 +406,13 @@ def run_trial(node, evidence, grid, footprint, routes, cost, rows, lifecycle, co
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--recorded-dir", type=Path, default=Path(SOURCE))
+    parser.add_argument("--recorded-dir", type=Path)
+    parser.add_argument("--ld19-mount-v2", action="store_true")
+    parser.add_argument("--deployment", type=Path, help="associated mapping deployment with final device release")
     parser.add_argument("--output", type=Path, default=Path.home() / ".local/state/sie/evidence")
     args = parser.parse_args()
+    if args.deployment and not args.ld19_mount_v2:
+        parser.error("--deployment requires --ld19-mount-v2")
     if os.environ.get("ROS_DISTRO") != "jazzy":
         parser.error("Jazzy environment required")
     if (os.environ.get("ROS_DOMAIN_ID") != "196"
@@ -415,13 +424,17 @@ def main():
         parser.error("Use the isolated localhost-only offline launcher")
     os.umask(0o077)
     args.output.mkdir(parents=True, exist_ok=True)
-    evidence = Path(tempfile.mkdtemp(prefix="step75_6b_offline_", dir=args.output))
+    evidence = Path(tempfile.mkdtemp(prefix="step75_6c_v2_recorded_" if args.ld19_mount_v2 else
+                                    "step75_6b_offline_", dir=args.output))
     print(f"Evidence directory: {evidence}", flush=True)
     rows, lifecycle, failures, cost = [], [], [], {}
-    summary = {"test_scope": "OFFLINE_RECORDED_MAP", "source_evidence": SOURCE,
-               "source_manifest_sha256": MANIFEST_SHA256, "navigation_admitted": False,
+    source = SOURCE_V2 if args.ld19_mount_v2 else SOURCE
+    directory = args.recorded_dir or Path(source)
+    summary = {"test_scope": "OFFLINE_LD19_MOUNT_V2_RECORDED_MAP" if args.ld19_mount_v2 else
+               "OFFLINE_RECORDED_MAP", "source_evidence": source, "navigation_admitted": False,
                "powered_motion_authorized": False}
     node = grid = planned = None
+    recorded_start = None
     try:
         versions = {
             pkg: ET.parse(get_package_share_path(pkg) / "package.xml").findtext("version")
@@ -433,7 +446,13 @@ def main():
         commit = ROOT / "diagnostic-commit.txt"
         if commit.is_file():
             summary["diagnostic_commit"] = commit.read_text().strip()
-        grid, raw, manifest = verified_grid(args.recorded_dir)
+        if args.ld19_mount_v2:
+            grid, raw, manifest, recorded_start, provenance = recorded_inputs(directory, args.deployment)
+            summary["recorded_final_pose"] = provenance
+            json_file(evidence / "recorded_final_pose.json", provenance)
+        else:
+            grid, raw, manifest = verified_grid(directory)
+        summary["source_manifest_sha256"] = sha256(manifest)
         summary["recorded_map_sha256"] = sha256(raw)
         (evidence / GRID_NAME).write_bytes(raw)
         (evidence / "source_SHA256SUMS.txt").write_bytes(manifest)
@@ -448,7 +467,8 @@ def main():
         summary.update(footprint_xy_m=footprint.polygon, footprint_padding_m=0.0, inflation_enabled=False,
                        geometry_profile_sha256=sha256(geometry.read_bytes()))
         configuration, param_path = effective_config(evidence, grid, footprint)
-        routes = candidates(grid, footprint)
+        routes = (route_candidates(grid, footprint, recorded_start) if args.ld19_mount_v2
+                  else candidates(grid, footprint))
         json_file(evidence / "candidate_pairs.json", routes)
         rclpy.init(args=[])
         preflight = inspect_domain()
@@ -457,7 +477,7 @@ def main():
             raise RuntimeError("OFFLINE_DOMAIN_OCCUPIED_OR_UNVERIFIED")
         node = rclpy.create_node(FIXTURE.lstrip("/"))
         planned, errors = run_trial(node, evidence, grid, footprint, routes, cost, rows, lifecycle,
-                                    configuration, param_path)
+                                    configuration, param_path, recorded_start=recorded_start)
         failures.extend(errors)
     except (Exception, KeyboardInterrupt) as exc:
         failures.append(f"{type(exc).__name__}:{exc}")
@@ -483,8 +503,14 @@ def main():
     if not failures and (not planned or not rows):
         failures.append("NO_VALIDATED_PLAN")
     status = "PASS" if not failures else ("FAIL" if node is not None else "BLOCKED")
+    if args.ld19_mount_v2 and planned:
+        accepted = next(row for row in rows if row["validation"] == "PASS")
+        summary["validated_route"] = {key: accepted[key] for key in (
+            "start", "goal", "path_length_m", "planning_time_ns", "swept_footprint_collision")}
     if grid is not None:
-        render(evidence / "recorded_map_costmap_path.svg", grid, cost.get("data"), planned, status)
+        render(evidence / "recorded_map_costmap_path.svg", grid, cost.get("data"), planned, status,
+               robot=recorded_start, goal=planned[-1] if args.ld19_mount_v2 and planned else None,
+               title="SIE 75.6c · LD19 Mount v2 recorded map" if args.ld19_mount_v2 else None)
     summary.update(result=status, refusal_reasons=failures, evidence=str(evidence),
                    actions=len(rows), costmap_ingestion_verified=bool(cost and costmap_matches(grid, cost)),
                    action_status_counts=dict(Counter(str(row.get("status")) for row in rows)))

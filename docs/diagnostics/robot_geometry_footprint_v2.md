@@ -141,6 +141,46 @@ directory for `graph-after-ld19.json` and
 launcher exit 0 are required for a clean run. Navigation admission
 and powered motion remain false.
 
+### Recorded-map Nav2 planning
+
+**FACT — operator report.** The v2 motor-off mapping run
+`step75_ld19_mount_v2_map_e5ggsg8p` passed. The copied
+`final_occupancy_grid.json` matches the reported SHA-256
+`beb80c7ca6626696a774f7b29d3364d0d8374bd773e54f05ce512ae608e29f3a`.
+The 206 × 105 grid at 0.05 m has 7,148 free, 722 occupied and
+13,760 UNKNOWN cells. Its largest four-connected free component
+contains 6,753 cells. The occupancy grid's origin locates the grid
+in the map frame and carries no robot pose.
+
+**DECISION.** Run the previously tested Jazzy/Nav2 1.3.14 Planner
+Server and NavFn against this frozen map in the isolated offline
+graph. Read the recorded `map → base_link` pose from the final
+stationary trajectory, after `DONE`, joined to verified scan-time TF.
+Prefer an exact map-stamp match. If necessary, use the last matching
+stationary pose at or before the final map stamp and record both
+stamps. Refuse missing pose evidence or an obstructed start footprint.
+The planner uses the actual recorded pose as its explicit start and
+checks short reachable goals with the existing swept-footprint
+validator. The final check covers the requested poses and the
+entire returned path, including rotation. UNKNOWN and occupied cells
+remain blocked. This run uses zero added padding, with inflation
+disabled, consistent with the earlier recorded-map qualification.
+
+Run from the updated laptop checkout:
+
+```bash
+bash tools/diagnostics/step75_6b/launch-from-laptop.sh run-v2 /home/elwis/.local/state/sie/deployments/step75_5b_ld19-mount-v2-map.6pFi0C
+```
+
+The command reads the saved mapping manifest and verifies the
+associated deployment's empty graph and both serial release records.
+The planner starts no sensors, odometry adapter, mapper or motion
+controller. Its evidence directory contains
+`recorded_final_pose.json`, `planning_actions.json` and
+`recorded_map_costmap_path.svg`. The SVG marks the recorded axle pose,
+goal and validated path. Fixture TF is used only in the offline graph.
+Neither navigation admission nor powered motion is authorized.
+
 ### Detailed sector diagnostic
 
 **Prerequisites.** Obtain separate hardware authorization. Physically
