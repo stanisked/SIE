@@ -30,7 +30,7 @@ publisher. Nav2 remains a replaceable diagnostic capability with no
 World State admission or execution authorization.
 [Nav2 1.3.14 ObstacleLayer implementation](https://github.com/ros-navigation/navigation2/blob/1.3.14/nav2_costmap_2d/plugins/obstacle_layer.cpp)
 
-## Operator run
+## Historical physical procedure
 
 Keep traction power physically disconnected and the cart stationary
 throughout. Stop any process using either serial device or ROS domain 196.
@@ -38,7 +38,8 @@ Use the existing baseline Pi checkout and the tested LD19 driver overlay.
 The launcher discovers and validates the ESP32 boot ID through read-only
 STATUS and verifies continued boot identity and stationary wheel odometry.
 
-Run from the reviewed laptop checkout using interactive SSH.
+The original run used this command from the laptop checkout. Use the
+synthetic shutdown procedure below to verify the fix.
 
 ```bash
 bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh local-costmap-v2
@@ -72,20 +73,92 @@ and open `local_costmap_obstacle.svg` to review the three snapshots. Check
 `device-owners-after-shutdown.json` in the printed staging directory for
 the launcher status, final graph and device release.
 
-**FACT — offline verification scope.** A workstation fixture with
-Lyrical and Nav2 1.5.2 exercised the standalone costmap, parameter
-readback and the free → lethal → free sequence. NaN and infinity left
-the marked cell occupied and an untouched cell remained unknown.
-Lifecycle finalization succeeded. The private Lyrical binary exited
-with a segmentation fault after SIGINT in the costmap destructor.
-Jazzy process shutdown, real scan-time input and the physical obstacle
-test await the operator run. Keep `navigation_admitted=false` and
-`powered_motion_authorized=false`. The v13 braking defect remains open.
+## Original live result and evidence review
 
----
+**FACT — original result retained as FAIL.** The copied run
+`/home/elwis/.local/state/sie/evidence/step75_6d_local_costmap_0uslxv__`
+passed all 32 manifest entries. Manifest SHA-256 is
+`948ff127d5f348524d33ab5e25193c2e4cb42ffe2ebe00bea0add967351aa564`.
+The costmap reached lifecycle FINALIZED. It survived SIGINT and SIGTERM
+and exited with status −9 after SIGKILL. The launcher exited 1. The
+source was `4c7a0cfbf3fe16f5ea77025b28878a2f71a5fd67`. The operator reported that the
+ROS graph was empty after full shutdown, both serial devices were
+released and LD19 exited 0. The operator's deployment record is
+`/home/elwis/.local/state/sie/deployments/step75_5b_local-costmap-v2.msCWTf`.
 
-## 2026-11-30 — Live Jazzy outcome and continuation
+**FACT — scan and grid review.** The run contains 772 raw scans, 771 with
+scan-time TF available. All 851 recorded wheel odometry estimates have
+zero X, Y and yaw. The three snapshots share an odom grid with 0.05 m
+cells. Projecting finite in-range returns with the staged mount and
+stationary pose showed the following:
 
-**FACT — operator report.** 772 scans, 771 available input TF; 16 FREE → LETHAL transitions and 11 of those returned to FREE, 5 remained lethal. Board-specific attribution needs raw scan/snapshot review. All lifecycle transitions succeeded through FINALIZED. Costmap hung after SIGINT/SIGTERM and required SIGKILL (exit -9). Overall FAIL, CHILD_SHUTDOWN_NOT_CLEAN. Launcher exit 1, LD19 exit 0, final graph EMPTY, both device ports released. The last log line is “Destroying bond (local_costmap) to lifecycle manager.” Root cause unproven.
+| Observation | Baseline +0–5 s | Placed +47.11–55 s | After REMOVED +77.584824 s |
+| --- | ---: | ---: | ---: |
+| Scans with available TF | 48 | 77 | 3 |
+| Scans with the near frontal surface | 48 | 77 | 0 |
+| Approximate X of the near surface in odom | 0.582 m | 0.583 m | — |
 
-Evidence: `/home/elwis/.local/state/sie/evidence/step75_6d_local_costmap_0uslxv__`. Deployment: `/home/elwis/.local/state/sie/deployments/step75_5b_local-costmap-v2.msCWTf`. Published source `4c7a0cfbf3fe16f5ea77025b28878a2f71a5fd67`. Preserve original FAIL. Codex requested evidence copy; completion not confirmed. No new fix published. Next: review the retained files, minimally fix shutdown, verify synthetic target Jazzy process exit and empty graph without sensor/UART/actuator access. Do not repeat physical target test unless regression warrants it. [Current mission and continuation](../handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#2026-11-30--apartment-exploration-mvp-continuation-checkpoint).
+Times are relative to the baseline prompt. The near endpoints span about
+0.40 m laterally. Across all three snapshots the nine corresponding
+flat row-major cell IDs were 2850, 2930, 3010, 3090, 3170, 3250, 3330,
+3410 and 3411. Eight were lethal in the baseline and one was unknown.
+All nine were lethal with the board in place and free after removal.
+The median near-zero-azimuth return moved from about 0.81 m to about
+1.99 m from the LD19. The 16 original free → lethal cells, including
+the 11 that later cleared and the five that stayed lethal, are disjoint
+from this surface. All 16
+had projected endpoint support before the `PLACED` label. The evidence
+does not identify the specific source of every unrelated cell change.
+
+**HYPOTHESIS — board attribution.** The location, width and disappearance
+of the frontal surface are consistent with the board. The surface was
+already visible when the baseline was captured. These observations
+support board removal and clearing. They leave baseline-to-placement
+attribution unverified.
+
+## Shutdown correction and synthetic Jazzy test
+
+**FACT — source review.** Nav2 1.3.14 deactivates the plugins and joins
+the map-update thread. Its cleanup joins the sensor worker and clears
+costmap and TF state, leaving the worker executor and callback group
+owned until object destruction. The last recorded bond message is emitted
+before the code checks whether a bond exists. The standalone costmap has
+no bond creation call. The message does not locate the original Pi stall.
+[Costmap lifecycle](https://github.com/ros-navigation/navigation2/blob/1.3.14/nav2_costmap_2d/src/costmap_2d_ros.cpp#L312-L364)
+· [Nav2 bond teardown](https://github.com/ros-navigation/navigation2/blob/1.3.14/nav2_util/src/lifecycle_node.cpp#L115-L143)
+
+**DECISION — diagnostic correction.** Link the existing Nav2 library
+into a small standalone executable. After the stock cleanup joins the
+sensor worker, detach its callback group and release both the executor
+and group while the ROS context is active. Keep the existing lifecycle
+transitions, costmap configuration, signal handling and escalation bounds.
+Require first-signal process exit code 0. Any error, escalation or crash
+remains a failure.
+
+**FACT — workstation verification.** On Lyrical with Nav2 1.5.2, the
+stock executable crashed during callback-group destruction. Merely
+destroying the costmap before context shutdown also crashed. After
+explicit group detachment and release during cleanup, the executable
+passed the synthetic scan checks, reached FINALIZED, exited 0 after
+SIGINT and left an empty ROS graph. The precise mechanism of the
+original Jazzy hang remains unconfirmed.
+
+Run only the synthetic verification on the Pi from the reviewed laptop
+checkout. It uses local ROS domain 198, the installed Jazzy Nav2 1.3.14,
+synthetic TF and synthetic LaserScan. It starts no hardware driver and
+does not open UART or an actuator interface.
+
+```bash
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh local-costmap-shutdown
+```
+
+The command prints the evidence directory. Look for `result: PASS`,
+`signals: ["SIGINT"]`, `exit_code: 0`, `final_graph: EMPTY` and
+a successful FINALIZED transition in `shutdown_probe.json`. The
+directory also includes the build log, executable digest, graph
+inventories and manifest. The target regression remains pending. Keep
+`navigation_admitted=false` and `powered_motion_authorized=false`.
+The v13 braking defect remains open.
+
+
+[Current mission and continuation](../handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#2026-11-30--apartment-exploration-mvp-continuation-checkpoint)

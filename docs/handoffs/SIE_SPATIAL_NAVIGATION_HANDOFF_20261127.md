@@ -729,12 +729,18 @@ recovered at the exact map timestamp and global costmap ingestion was
 verified. NavFn took 549526 ns for the 1.014219517 m path. Swept-footprint
 collision was null and both serial devices were released.
 
-**NEXT.** Run one stationary motor-off obstacle placement and removal
-with the standalone rolling local costmap. Reuse raw LD19, the Mount v2
-transform and read-only odometry. Preserve UNKNOWN when no finite clearing
-ray reaches a cell. The Jazzy physical run remains pending. Navigation
-admission and powered motion remain disabled.
-[Operator command, evidence, and offline verification](../diagnostics/nav2_local_costmap_step75_6d.md)
+**FACT — Step 75.6d original live result.** Preserve the original FAIL
+in `step75_6d_local_costmap_0uslxv__`. All 32 copied evidence files
+matched the manifest. The standalone costmap required SIGKILL after
+lifecycle FINALIZED. The frontal surface consistent with the board was
+visible at baseline. Its nine cells cleared after removal and do not
+overlap the 16 original free → lethal cells.
+
+**NEXT.** Verify the detached costmap callback group and executor on
+Jazzy with the synthetic shutdown mode. Workstation coverage verified
+first-signal exit 0 and an empty graph. The physical run remains
+archived. Navigation admission and powered motion remain disabled.
+[Evidence review and synthetic operator command](../diagnostics/nav2_local_costmap_step75_6d.md#shutdown-correction-and-synthetic-jazzy-test)
 
 ---
 
@@ -751,3 +757,9 @@ admission and powered motion remain disabled.
 **FACT — Step 75.6d live functional result, overall FAIL.** Published source `4c7a0cfbf3fe16f5ea77025b28878a2f71a5fd67`. Evidence `/home/elwis/.local/state/sie/evidence/step75_6d_local_costmap_0uslxv__`, deployment `/home/elwis/.local/state/sie/deployments/step75_5b_local-costmap-v2.msCWTf`. Standalone Jazzy/Nav2 1.3.14 rolling costmap 4×4 m, 0.05 m, 5 Hz, odom frame, LD19 raw, existing footprint, read-only wheel odometry; no velocity publisher. 772 scans, 771 input TF AVAILABLE, 1 UNRESOLVED. 16 previously free cells became lethal, 11 returned to free, 5 remained lethal; board-specific attribution is not established by these aggregate counts. Baseline/placed/removed counts (FREE, LETHAL, UNKNOWN): (4419,177,1804), (4560,214,1626), (4969,220,1211). All five lifecycle transitions succeeded through FINALIZED. Costmap process required SIGINT → SIGTERM → SIGKILL, exit -9; refusal CHILD_SHUTDOWN_NOT_CLEAN, launcher exit 1. LD19 exit 0; final graph EMPTY and both serial devices released (operator pasted logs). Last log: “Destroying bond (local_costmap) to lifecycle manager.” The root cause is not proven. Earlier Lyrical 1.5.2 fixture also failed process teardown (segfault), not necessarily the same cause. Preserve overall FAIL, functional evidence, raw logs and snapshots without overwriting. The underlying private files have not been independently reviewed by ChatGPT; Codex requested an interactive copy because unattended SSH was refused, and the laptop copy was not confirmed before the Codex usage limit. No shutdown fix commit was published at this checkpoint.
 
 **OPEN / NEXT — 2026-12-01 continuation.** Reconcile actual laptop/GitHub HEAD and any unfinished Codex edits first; do not overwrite local work. Copy the original 75.6d evidence into a fresh laptop directory if still pending; review actual snapshots and raw scans. Resolve the standalone costmap teardown defect minimally; use a synthetic shutdown regression in target Pi Jazzy without sensor/UART/actuator access, verify normal exit and empty graph. Do not repeat the physical obstacle experiment unless new regression evidence requires it; do not mask SIGKILL or merely extend timeouts. Then Step 75.6e Controller Server recorder-only, executor integration and verified braking/STOP (v13 fault remains open), followed by authorized autonomous exploration with live SLAM and replanning. Preserve camera calibration, geometry, firmware, odometry and draft PR #13. `navigation_admitted=false`, `powered_motion_authorized=false`. No hardware start or admission is authorized by this update. Graphify was not refreshed in this documentation session; no new extraction claimed. Source HEAD before docs: `4c7a0cfbf3fe16f5ea77025b28878a2f71a5fd67`.
+
+
+**UPDATE — Step 75.6d.** The original evidence is now verified on the
+laptop and the teardown correction passed the workstation regression.
+The next verification is the sensor-free Pi Jazzy shutdown test.
+[Step 75.6d verification command](../diagnostics/nav2_local_costmap_step75_6d.md#shutdown-correction-and-synthetic-jazzy-test)

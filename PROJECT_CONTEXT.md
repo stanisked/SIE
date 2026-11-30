@@ -1,6 +1,6 @@
 # SIE Project Context
 
-**CURRENT CHECKPOINT — 2026-11-30.** Owner's mobile MVP mission: autonomous exploration and unified mapping of all accessible rooms in the apartment, not a fixed 1–2 m route. LD19 v2 practical sweep, manual motor-off mapping and recorded-map Nav2 planning passed; Local Costmap marking/clearing demonstrated but Step 75.6d overall FAIL (CHILD_SHUTDOWN_NOT_CLEAN, exit -9). Next: resolve the process teardown and verify synthetic shutdown on Pi Jazzy, then controller recorder-only. No repeat of completed physical experiments without new evidence. v13 braking defect remains open; navigation and powered motion admission remain false. See the [dated navigation checkpoint](docs/handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#2026-11-30--apartment-exploration-mvp-continuation-checkpoint).
+**CURRENT CHECKPOINT — 2026-11-30.** Owner's mobile MVP mission: autonomous exploration and unified mapping of all accessible rooms in the apartment, not a fixed 1–2 m route. LD19 v2 practical sweep, manual motor-off mapping and recorded-map Nav2 planning passed; Local Costmap marking/clearing demonstrated but Step 75.6d overall FAIL (CHILD_SHUTDOWN_NOT_CLEAN, exit -9). The teardown correction passed on the workstation. Next: verify synthetic shutdown on Pi Jazzy, then controller recorder-only. No repeat of completed physical experiments without new evidence. v13 braking defect remains open; navigation and powered motion admission remain false. See the [dated navigation checkpoint](docs/handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#2026-11-30--apartment-exploration-mvp-continuation-checkpoint).
 
 **DECISION — 2026-11-27.** The owner closed the fundamental architecture discussion phase for the current MVP and approved the return to practical MVP development. The proposed next engineering step is [Step 73 — Entity-Centric Knowledge Integration for MVP](#step-73--entity-centric-knowledge-integration-for-mvp), starting from the [Step 72 operator-reported evidence](docs/handoffs/SIEE_THREE_SENSOR_SPATIAL_ASSOCIATION_HANDOFF_20261126.md#step-72--operator-reported-three-sensor-replay). The [Fundamental Architecture Baseline](#fundamental-architecture-baseline) indexes the approved principles.
 
@@ -1570,9 +1570,13 @@ the independent swept-footprint check. Both serial devices were released.
 
 **DECISION — Step 75.6d.** Prepare the isolated live rolling local costmap
 with raw LD19, the v2 mount and existing continuous wheel odometry.
-The stationary operator trial compares baseline, obstacle present and
-obstacle removed in odom. The Pi run demonstrated marking and clearing but retained overall FAIL due to process teardown. See the dated navigation checkpoint. Navigation admission
-and powered motion remain disabled.
+The first live trial retains FAIL because the standalone costmap required
+SIGKILL after lifecycle FINALIZED. Offline scan and grid review found
+that the frontal board-like surface cleared after removal and was already
+present at baseline. The callback-group cleanup correction passed the
+workstation synthetic regression. The Pi Jazzy synthetic shutdown
+verification is pending. Navigation admission and powered motion remain
+disabled.
 [Step 75.6d operator guide and evidence](docs/diagnostics/nav2_local_costmap_step75_6d.md)
 
 **FACT / operator report.** The Step 72 replay on 2026-11-26 reported 53/53
@@ -2224,3 +2228,10 @@ The operator explicitly clarified that lens unscrewing/focus adjustment occurred
 **FACT — Step 75.6d live functional result, overall FAIL.** Published source `4c7a0cfbf3fe16f5ea77025b28878a2f71a5fd67`. Evidence `/home/elwis/.local/state/sie/evidence/step75_6d_local_costmap_0uslxv__`, deployment `/home/elwis/.local/state/sie/deployments/step75_5b_local-costmap-v2.msCWTf`. Standalone Jazzy/Nav2 1.3.14 rolling costmap 4×4 m, 0.05 m, 5 Hz, odom frame, LD19 raw, existing footprint, read-only wheel odometry; no velocity publisher. 772 scans, 771 input TF AVAILABLE, 1 UNRESOLVED. 16 previously free cells became lethal, 11 returned to free, 5 remained lethal; board-specific attribution is not established by these aggregate counts. Baseline/placed/removed counts (FREE, LETHAL, UNKNOWN): (4419,177,1804), (4560,214,1626), (4969,220,1211). All five lifecycle transitions succeeded through FINALIZED. Costmap process required SIGINT → SIGTERM → SIGKILL, exit -9; refusal CHILD_SHUTDOWN_NOT_CLEAN, launcher exit 1. LD19 exit 0; final graph EMPTY and both serial devices released (operator pasted logs). Last log: “Destroying bond (local_costmap) to lifecycle manager.” The root cause is not proven. Earlier Lyrical 1.5.2 fixture also failed process teardown (segfault), not necessarily the same cause. Preserve overall FAIL, functional evidence, raw logs and snapshots without overwriting. The underlying private files have not been independently reviewed by ChatGPT; Codex requested an interactive copy because unattended SSH was refused, and the laptop copy was not confirmed before the Codex usage limit. No shutdown fix commit was published at this checkpoint.
 
 **OPEN / NEXT — 2026-12-01 continuation.** Reconcile actual laptop/GitHub HEAD and any unfinished Codex edits first; do not overwrite local work. Copy the original 75.6d evidence into a fresh laptop directory if still pending; review actual snapshots and raw scans. Resolve the standalone costmap teardown defect minimally; use a synthetic shutdown regression in target Pi Jazzy without sensor/UART/actuator access, verify normal exit and empty graph. Do not repeat the physical obstacle experiment unless new regression evidence requires it; do not mask SIGKILL or merely extend timeouts. Then Step 75.6e Controller Server recorder-only, executor integration and verified braking/STOP (v13 fault remains open), followed by authorized autonomous exploration with live SLAM and replanning. Preserve camera calibration, geometry, firmware, odometry and draft PR #13. `navigation_admitted=false`, `powered_motion_authorized=false`. No hardware start or admission is authorized by this update. Graphify was not refreshed in this documentation session; no new extraction claimed. Source HEAD before docs: `4c7a0cfbf3fe16f5ea77025b28878a2f71a5fd67`.
+
+
+**UPDATE — Step 75.6d.** The copied evidence passed 32/32 checksums.
+Scan and grid review isolated the board-like surface from the aggregate
+cell changes. The costmap teardown correction passed the workstation
+synthetic verification. The Pi Jazzy synthetic run remains pending.
+[Detailed analysis and verification command](docs/diagnostics/nav2_local_costmap_step75_6d.md#shutdown-correction-and-synthetic-jazzy-test)

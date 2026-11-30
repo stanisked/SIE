@@ -1179,8 +1179,12 @@ def main():
             except (Exception, KeyboardInterrupt) as exc:
                 refusal.append(f"MAPPER_LIFECYCLE_SHUTDOWN_UNVERIFIED:{exc}")
         summary["shutdown"] = processes.stop(keep={"tf_audit"})
+        if local_costmap and "costmap" in summary["shutdown"]:
+            from step75_6d.local_costmap import costmap_shutdown_clean
+            if not costmap_shutdown_clean(summary["shutdown"]["costmap"]):
+                refusal.append("LOCAL_COSTMAP_SHUTDOWN_NOT_CLEAN")
         if any(result["signals"] != ["SIGINT"] or result["exit_code"] not in (0, -signal.SIGINT)
-               for result in summary["shutdown"].values()):
+               for name, result in summary["shutdown"].items() if name != "costmap" or not local_costmap):
             refusal.append("CHILD_SHUTDOWN_NOT_CLEAN")
         if check is not None:
             if check.relay is not None:

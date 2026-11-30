@@ -7,7 +7,6 @@ import select
 import sys
 import time
 
-from ament_index_python.packages import get_package_prefix
 from lifecycle_msgs.msg import State, Transition
 from nav2_msgs.msg import Costmap
 from rclpy.qos import DurabilityPolicy, QoSCompatibility, QoSProfile, qos_check_compatible
@@ -86,10 +85,29 @@ def check_local_graph(check, expected):
     return snapshot, endpoint["gid"]
 
 
-def costmap_command(path):
-    executable = Path(get_package_prefix("nav2_costmap_2d")) / "lib/nav2_costmap_2d/nav2_costmap_2d"
+def costmap_command(path, executable):
+    executable = Path(executable).resolve(strict=True)
     return [str(executable), "--ros-args", "-r", "costmap:__node:=local_costmap", "-r",
             "local_costmap:__ns:=/local_costmap", "--params-file", str(path)]
+
+
+def costmap_shutdown_clean(result):
+    return result == {"signals": ["SIGINT"], "exit_code": 0}
+
+
+def finalize_costmap(node, journal):
+    state = nav2.lifecycle_state(node, owner=OWNER)
+    if state == State.PRIMARY_STATE_ACTIVE:
+        nav2.transition(node, Transition.TRANSITION_DEACTIVATE, State.PRIMARY_STATE_INACTIVE, journal, owner=OWNER)
+        state = State.PRIMARY_STATE_INACTIVE
+    if state == State.PRIMARY_STATE_INACTIVE:
+        nav2.transition(node, Transition.TRANSITION_CLEANUP, State.PRIMARY_STATE_UNCONFIGURED, journal, owner=OWNER)
+        state = State.PRIMARY_STATE_UNCONFIGURED
+    if state == State.PRIMARY_STATE_UNCONFIGURED:
+        nav2.transition(node, Transition.TRANSITION_UNCONFIGURED_SHUTDOWN, State.PRIMARY_STATE_FINALIZED,
+                        journal, owner=OWNER)
+    elif state != State.PRIMARY_STATE_FINALIZED:
+        raise RuntimeError(f"LOCAL_COSTMAP_LIFECYCLE_SHUTDOWN_UNVERIFIED:{state}")
 
 
 def run(check, processes, expected, timeout):
@@ -117,7 +135,7 @@ def run(check, processes, expected, timeout):
 
     subscription = check.create_subscription(Costmap, TOPIC, receive,
                                              QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL))
-    processes.start("costmap", costmap_command(path))
+    processes.start("costmap", costmap_command(path, slam.ROOT / "build-costmap/sie_local_costmap"))
 
     def tick():
         check.update_scan_tf(timeout)
@@ -205,18 +223,7 @@ def run(check, processes, expected, timeout):
         check.collect = False
         check.destroy_subscription(subscription)
         try:
-            state = nav2.lifecycle_state(check, owner=OWNER)
-            if state == State.PRIMARY_STATE_ACTIVE:
-                nav2.transition(check, Transition.TRANSITION_DEACTIVATE, State.PRIMARY_STATE_INACTIVE, lifecycle, owner=OWNER)
-                state = State.PRIMARY_STATE_INACTIVE
-            if state == State.PRIMARY_STATE_INACTIVE:
-                nav2.transition(check, Transition.TRANSITION_CLEANUP, State.PRIMARY_STATE_UNCONFIGURED, lifecycle, owner=OWNER)
-                state = State.PRIMARY_STATE_UNCONFIGURED
-            if state == State.PRIMARY_STATE_UNCONFIGURED:
-                nav2.transition(check, Transition.TRANSITION_UNCONFIGURED_SHUTDOWN, State.PRIMARY_STATE_FINALIZED, lifecycle,
-                           owner=OWNER)
-            elif state != State.PRIMARY_STATE_FINALIZED:
-                raise RuntimeError(f"LOCAL_COSTMAP_LIFECYCLE_SHUTDOWN_UNVERIFIED:{state}")
+            finalize_costmap(check, lifecycle)
         finally:
             if stages:
                 render_costmap_stages(check.evidence / "local_costmap_obstacle.svg", stages, robot,

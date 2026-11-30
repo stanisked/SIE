@@ -5,18 +5,21 @@ umask 077
 mode="${1:-}"
 expected_boot="${2:-}"
 case "$mode" in
-  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2) test -z "$expected_boot" ;;
+  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown) test -z "$expected_boot" ;;
   live|manual|global-plan) [[ -z "$expected_boot" || "$expected_boot" =~ ^[0-9A-F]{16}$ ]] || exit 2 ;;
-  *) echo 'Usage: live-on-pi.sh status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map | local-costmap-v2' >&2; exit 2 ;;
+  *) echo 'Usage: live-on-pi.sh status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map | local-costmap-v2 | local-costmap-shutdown' >&2; exit 2 ;;
 esac
 case "$mode" in
-  status|ld19-mount-v2|ld19-mount-v2-map|local-costmap-v2) ;;
+  status|ld19-mount-v2|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown) ;;
   ld19-mount-sweep)
     [[ "${SIE_MOUNT_SWEEP_ID:-}" =~ ^[0-9]+_[0-9]+$ ]] || { echo 'Missing sweep ID from laptop launcher' >&2; exit 2; } ;;
   *) echo 'BLOCKED: previous LD19 mount only. The revised mount requires isolated v2 qualification.' >&2; exit 2 ;;
 esac
 audit_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 stage="$(cd -- "$audit_dir/../../.." && pwd)"
+if [[ "$mode" == local-costmap-shutdown ]]; then
+  exec bash "$stage/tools/diagnostics/step75_6d/verify-shutdown-on-pi.sh" "$stage"
+fi
 source_checkout=/home/elwis/dev_ws/sie_step75_5a_baseline
 baseline=2a00bd80348e8d10d4577e886f354d30e24057c1
 test "$(git -C "$source_checkout" rev-parse HEAD)" = "$baseline"
@@ -74,7 +77,9 @@ record_discovery_settings > "$stage/launcher-discovery.env"
 if [[ "$mode" == local-costmap-v2 ]]; then
   costmap_prefix="$(ros2 pkg prefix nav2_costmap_2d)"
   test "$costmap_prefix" = /opt/ros/jazzy
-  test -x "$costmap_prefix/lib/nav2_costmap_2d/nav2_costmap_2d"
+  cmake -S "$stage/tools/diagnostics/step75_6d" -B "$stage/build-costmap" 2>&1 | tee "$stage/costmap-configure.log"
+  cmake --build "$stage/build-costmap" --parallel 2 2>&1 | tee "$stage/costmap-build.log"
+  sha256sum "$stage/build-costmap/sie_local_costmap" > "$stage/costmap-executable.sha256"
 elif [[ "$mode" != scan-capture && "$mode" != ld19-mount-v2 && "$mode" != ld19-mount-sweep ]]; then
   dpkg-query -W ros-jazzy-rclpy ros-jazzy-rclcpp ros-jazzy-slam-toolbox | tee "$stage/packages.txt"
   test "$(ros2 pkg prefix slam_toolbox)" = /opt/ros/jazzy
