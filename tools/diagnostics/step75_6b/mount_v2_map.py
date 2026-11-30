@@ -60,8 +60,12 @@ def final_pose(directory, stamp):
                if row["phase"] == FINAL and row["operator_action"] == "DONE")
     if type(finish) is not int or not 0 < finish < stamp:
         raise ValueError("V2_FINAL_GRID_NOT_AFTER_DONE")
-    timings = {row["header_stamp_ns"] for row in rows(directory / "scan_timing.jsonl")
-               if row["phase"] == FINAL and row["input_tf"] == "AVAILABLE" and row["map_tf"] is True}
+    timings = set()
+    for row in rows(directory / "scan_timing.jsonl"):
+        map_tf = row.get("map_tf")
+        if (row["phase"] == FINAL and row["input_tf"] == "AVAILABLE"
+                and (map_tf is True or (type(map_tf) is int and map_tf == 1))):
+            timings.add(row["header_stamp_ns"])
     candidates = [row for row in rows(directory / "manual_map_trajectory.jsonl")
                   if row["phase"] == FINAL and finish < row["scan_stamp_ns"] <= stamp
                   and row["scan_stamp_ns"] in timings]

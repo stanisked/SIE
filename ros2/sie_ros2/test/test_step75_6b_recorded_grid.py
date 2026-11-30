@@ -118,11 +118,12 @@ def test_svg_includes_map_costmap_and_path(tmp_path):
     assert len(root.findall(".//{*}polyline")) == 2
 
 
-@pytest.mark.parametrize(("stamp","selection"), [
+@pytest.mark.parametrize("map_tf", [True, 1], ids=["json-true", "json-integer-1"])
+@pytest.mark.parametrize(("stamp", "selection"), [
     (1233, "LAST_TF_VERIFIED_FINAL_STATIONARY_POSE_AT_OR_BEFORE_MAP"),
     (1234, "EXACT_FINAL_MAP_STAMP"),
 ])
-def test_v2_pose_uses_scan_matched_final_base_link_and_keeps_unknown(tmp_path, monkeypatch, stamp, selection):
+def test_v2_pose_uses_scan_matched_final_base_link_and_keeps_unknown(tmp_path, monkeypatch, stamp, selection, map_tf):
     source = {**grid_data(n=100), "phase_at_receipt": v2.FINAL}
     actual = {
         "scan_stamp_ns": stamp, "phase": v2.FINAL, "frame_id": "map", "child_frame_id": "base_link",
@@ -135,7 +136,9 @@ def test_v2_pose_uses_scan_matched_final_base_link_and_keeps_unknown(tmp_path, m
                                "refusal_reasons": [], "navigation_admitted": False,
                                "powered_motion_authorized": False, "uart_owners_after_shutdown": []},
         "manual_phase_events.jsonl": {"phase": v2.FINAL, "operator_action": "DONE", "last_odom_stamp_ns": 1200},
-        "scan_timing.jsonl": {"phase": v2.FINAL, "header_stamp_ns": stamp, "input_tf": "AVAILABLE", "map_tf": True},
+        "scan_timing.jsonl": {"header_stamp_ns": stamp, "frame_id": "ld19_sensor", "receipt_ros_ns": stamp + 1,
+                              "receipt_monotonic_ns": 2000, "beams": 501, "input_tf": "AVAILABLE",
+                              "map_tf": map_tf, "phase": v2.FINAL, "matched_slam_pose": True},
         "manual_map_trajectory.jsonl": actual,
     }
     manifest = []
@@ -157,6 +160,26 @@ def test_v2_pose_uses_scan_matched_final_base_link_and_keeps_unknown(tmp_path, m
     (tmp_path / "manual_map_trajectory.jsonl").write_text(json.dumps({**actual, "scan_stamp_ns": stamp - 1}) + "\n")
     with pytest.raises(ValueError, match="CHECKSUM_MISMATCH"):
         v2.recorded_inputs(tmp_path)
+
+
+@pytest.mark.parametrize("availability", [
+    {"map_tf": False}, {"map_tf": 0}, {"map_tf": -1}, {"map_tf": 2},
+    {"map_tf": 1.0}, {"map_tf": "1"}, {"map_tf": None}, {},
+])
+def test_v2_pose_requires_explicit_valid_map_tf(tmp_path, availability):
+    records = {
+        "manual_phase_events.jsonl": {"phase": v2.FINAL, "operator_action": "DONE", "last_odom_stamp_ns": 1200},
+        "scan_timing.jsonl": {"phase": v2.FINAL, "header_stamp_ns": 1234, "input_tf": "AVAILABLE",
+                              **availability},
+        "manual_map_trajectory.jsonl": {
+            "scan_stamp_ns": 1234, "phase": v2.FINAL, "frame_id": "map", "child_frame_id": "base_link",
+            "position_m": [.1, .2, 0.0], "orientation_xyzw": [0., 0., 0., 1.],
+        },
+    }
+    for name, record in records.items():
+        (tmp_path / name).write_text(json.dumps(record) + "\n")
+    with pytest.raises(ValueError, match="V2_FINAL_MAP_FRAME_POSE_UNAVAILABLE"):
+        v2.final_pose(tmp_path, 1234)
 
 
 def test_v2_release_requires_both_devices_and_empty_graph(tmp_path):
