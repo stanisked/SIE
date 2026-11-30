@@ -667,3 +667,20 @@ corrected poses and reconciles their native ray counts on the new map.
 Physical execution awaits authorization. V2 suppression, navigation
 admission and powered motion remain disabled.
 [Operator protocol and acceptance](../diagnostics/ld19_independent_attribution_step75_6c_3.md)
+
+### 2026-11-30 — LD19 mechanical mount revision v2
+
+**DECISION.** The owner redesigned the LD19 mount. Suspend the previous
+Step 75.6c.3 independent target trial. Keep all captured evidence and
+historical qualifications. The candidate is `[-0.225, 0, 0.430]` m
+in the axle frame with nominal zero RPY. The higher 0.465 m scan
+plane limits low-obstacle visibility. The previous LD19 TF and
+camera–LD19 extrinsics are incompatible with the revised assembly.
+Keep camera-only calibration, the axle datum and footprint polygon.
+
+**NEXT.** Independently review and authorize the isolated stationary v2
+survey, raw scan and candidate TF test. Verify the measured envelope,
+cardinal orientation and complete sampled azimuth coverage. Assess
+mapper integration and UNKNOWN cells separately after the v2 raw
+evidence review. Navigation admission and powered motion remain false.
+[LD19 mount v2 runbook and acceptance](../diagnostics/robot_geometry_footprint_v2.md)

@@ -101,14 +101,16 @@ occupied footprint and incomplete native TF coverage. Verified raw
 captures support a provisional stationary filter. Local raster replay
 retained one occupied footprint cell. The stationary filtered v1 Pi
 trial failed its footprint check. Offline v2 preserves ambiguous
-returns. Step 75.6c.3 prepares a separately authorized stationary
-control with native mapper membership and corrected poses. The local
-costmap is a later diagnostic. Powered motion and navigation admission
-remain disabled.
+returns. The 2026-11-30 LD19 mount revision suspends Step 75.6c.3 on
+the previous hardware. Qualify the candidate static transform and
+raw coverage at the higher scan plane before reviewing mapper intake.
+The earlier Camera–LiDAR extrinsics are hardware-specific. Powered
+motion and navigation admission remain disabled.
 The v13 braking defect remains open.
 [Step 75.6 architecture and dependencies](../diagnostics/nav2_motor_off_preparation_20261128.md) ·
 [Recorded-map qualification](../diagnostics/nav2_recorded_map_step75_6b.md#raspberry-pi-qualification) ·
-[Live planning and operator procedure](../diagnostics/nav2_live_global_planning_step75_6c.md)
+[Historical live planning](../diagnostics/nav2_live_global_planning_step75_6c.md) ·
+[LD19 mount v2 qualification](../diagnostics/robot_geometry_footprint_v2.md)
 
 **DECISION — 2026-11-27.** Close the offline entity integration stage as
 `ENTITY_CENTRIC_OFFLINE_INTEGRATION_COMPLETE`. Proceed to the separately

@@ -1,0 +1,153 @@
+# LD19 mechanical mount revision v2 — 2026-11-30
+
+**DECISION.** The operator redesigned the mount to remove the previous
+column obstruction. Step 75.6c.3 independent target attribution for
+the previous assembly is suspended. Preserve datasets A/B/C, the original
+live v1 FAIL, the v2 offline qualification limits and the Step 75.6c.3
+recorder. Their physical findings apply to the previous embodiment.
+[Historical Step 75.6c.3 protocol](ld19_independent_attribution_step75_6c_3.md)
+
+## Operator survey and candidate geometry
+
+**FACT — operator-reported geometry.** The LD19 top is 0.475 m above
+the floor and its optical-window center is 0.465 m above the floor.
+The scan axis is 0.225 m behind the drive axle, on the centerline, and
+0.250 m behind the chassis front edge. Orientation relative to driving
+direction and the relative AR0234–OV9281 assembly are reported unchanged.
+Survey uncertainty is unknown until independently recorded.
+
+**DECISION — diagnostic candidate.** Preserve the former axle datum
+and candidate XY polygon. With the axle midpoint 0.035 m above the floor
+and the optical plane provisionally horizontal, the candidate
+`base_link → ld19_sensor` translation is **[−0.225, 0, +0.430] m** with
+zero RPY. The front-edge dimensions imply +0.025 m relative to the
+axle, within 0.5 mm of the historical chassis measure. The footprint
+remains 0.2985 × 0.320 m with the previous vertices. Verify the new
+brackets, hardware and rear caster envelope fit before accepting
+applicability. This geometry has no navigation padding. The original
+v1 profile and its qualification remain historical records.
+[Candidate profile](../../ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v2.json) ·
+[Historical Step 75.4](robot_geometry_footprint_v1.md)
+
+**FACT — observability limit.** The nominal scan plane rose by
+0.243 m, from 0.222 m to 0.465 m. Objects wholly below the new plane
+may produce no LD19 return, including low obstacles, steps and
+floor-level hazards. A 360° result at the measured height provides
+no clearance evidence below that band. Invalid, absent and occluded
+returns remain UNKNOWN. The diagnostic creates no free-space rays.
+
+## Previous mount dependencies
+
+| Dependency | Applicability to the new mount |
+| --- | --- |
+| Historical optional ROS pipeline TF at [−0.023, 0, +0.212] m and qualified v1 isolated TF at [−0.025, 0, +0.187] m | Historical only. Keep the old pipeline’s optional LD19 path out of the current test graph. [Pipeline](../../ros2/sie_ros2/launch/sie_pipeline.launch.py) · [V1 TF and provenance](robot_geometry_footprint_v1.md#frame-datum-and-tf-ownership) |
+| Step 75.5 live SLAM, Step 75.6c live planning, old mount raw capture, self-body v1 filtering and Step 75.6c.3 attribution | Depend on the old mount transform or column profile. The standard live launcher refuses those modes in this checkout. Preserve archived runs and offline tools. [Live harness](../../tools/diagnostics/step75_5a_slam.py) · [Live planner](../../tools/diagnostics/step75_6c/live_planner.py) · [Old column profile](../../tools/diagnostics/step75_6c/self_body_geometry_v1.json) |
+| Recorded-map Step 75.6b and fixed-pose A/B/C Karto replay | Reproducible historical recorded-map and raster fixtures. The physically revised cart and its new map need separate applicability checks. [Recorded map plan](nav2_recorded_map_step75_6b.md) · [Replay](ld19_self_body_step75_6c.md#v2-offline-classification-and-replay) |
+| Step 60 camera–LD19 mechanical transform, Step 66 combined optical-datum transform and Step 69/71/72/73 spatial and entity replays derived from those transforms | Incompatible with current LD19 mount. The old camera-only rim-to-optical-center estimate and upstream artifacts retain their original status. Do not apply them as a combined v2 transform. Re-establish Camera–LiDAR extrinsics from separately verified evidence before current spatial association. [Mechanical evidence](camera_lidar_mechanical_geometry_v1.md) · [Stereo–LiDAR joint tool](../../vision_core/tools/stereo_lidar_joint_static_v1.py) · [Spatial association handoff](../handoffs/SIEE_THREE_SENSOR_SPATIAL_ASSOCIATION_HANDOFF_20261126.md) |
+| Camera intrinsics, OV9281 stereo calibration and AR0234–OV9281 relative geometry | Preserved. No calibration artifact or camera-to-camera extrinsic changes. |
+| Raw LD19 identity, source timing, encoder data and `odom → base_link` | Driver arguments and time provenance remain source-bound. Wheel odometry remains a separate axle-centered contract. Any earlier fused spatial output or map depended on the prior mount. [Timing policy](../../ros2/sie_ros2/sie_ros2/ld19_timestamp_policy_v1.py) |
+
+The mount revision does not adjudicate the unknown cell in capture C.
+Previously accepted mapper IDs, corrected poses and ray coverage are a
+separate issue. This test starts no mapper, planner, wheel adapter or
+controller and does not revisit or clear C's cells. On a fresh v2 map,
+separately review accepted-scan membership and scan-time TF before
+attributing sparse coverage to the travel gate or mount.
+
+## Operator runbook
+
+**Prerequisites.** Obtain separate hardware authorization. Physically
+disconnect traction power, secure the cart stationary on a level floor,
+stop motion runners and release the LD19 serial port and ESP32 UART.
+Use the existing clean Pi Jazzy diagnostic baseline and LD19 overlay,
+with localhost ROS domain 196 empty. Prepare the measurements and targets
+before running the launcher.
+
+1. Verify the cart's axle and forward datum, optical center and cover
+   heights, X/Y offsets, installed envelope, pitch and roll. Use a
+   transverse and longitudinal level referenced to the mounting surface
+   and an independent floor-to-window-center ruler. Record instruments,
+   uncertainty and reference photos in the survey. The physical check
+   permits dimensions within 10 mm including up to 5 mm uncertainty,
+   and absolute level deviations up to 0.75° including up to 0.2°
+   uncertainty. Keep the cart level for the target checks.
+2. Mark an unobstructed **0.45 m clear radius** around the scan axis at
+   the scan height. Only the robot may occupy this region. Inspect all
+   installed equipment. Keep people and stands clear during both raw
+   baselines. Far background surfaces should be clearly behind the
+   target range so that their returns cannot be mistaken for the target.
+3. Prepare one matte, vertical target with a **0.45–0.55 m horizontal
+   width** and a **35–45 mm tall horizontal band**, centered at the
+   measured 0.465 m optical-window height. Use a narrow band with its
+   support outside the band and beam path. This independently bounds
+   where the beam meets the target. Mark 12 positions at 30° intervals
+   around the scan origin (0° forward, 90° left, 180° rear, 270° right).
+   Place the target face perpendicular to each radius, face toward
+   the sensor, centered nominally **0.65 m** from the axis. Survey the
+   actual face distance, center height and signed CCW bearing error
+   for each mark. Place witnesses well outside the cart and move only
+   the target. Never reach into the scan zone during an accepted phase.
+4. From the reviewed laptop checkout, run one interactive command.
+
+   ```bash
+   bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh ld19-mount-v2
+   ```
+
+5. Enter the **measured** setup as one JSON line. The following values
+   are an example. A false verification flag blocks the test.
+
+   ```json
+   {"top_height_m":0.475,"window_height_m":0.465,"axle_height_m":0.035,"rearward_m":0.225,"axis_to_front_m":0.250,"lateral_m":0.000,"dimension_uncertainty_m":0.003,"pitch_deg":0.0,"roll_deg":0.0,"level_uncertainty_deg":0.1,"minimum_clear_radius_m":0.45,"target_width_m":0.45,"target_band_height_m":0.04,"outside_objects_excluded_in_clear_radius":true,"installed_envelope_within_v1_polygon":true,"target_face_surveyed":true,"axle_and_heading_marked":true,"method":"Replace with instruments, measured uncertainties and photo references"}
+   ```
+
+6. Enter `A` with the target absent. At each sector prompt, position
+   the target and step clear, then enter `INDEX RANGE_M HEIGHT_M
+   SIGNED_CCW_BEARING_ERROR_DEG`, for example `0 0.652 0.466 -0.3`
+   using measured values. The range may be 0.63–0.67 m, band center
+   0.460–0.470 m and bearing error at most 1°. Finish with `A2`
+   after removing the target. Use `ABORT` at any label prompt.
+   Phase prompts are limited to 45 s, captures to 12 s and the initial
+   survey prompt to 180 s. Allow time to reposition the witness and
+   review the completed evidence. No movement of the platform is needed.
+
+## Preregistered acceptance and evidence
+
+- **Geometry and graph.** The independently measured survey passes.
+  Unchanged, recorded LD19 driver arguments retain raw frame and topic,
+  CCW direction and disabled angle crop. The isolated graph has one
+  raw publisher and one candidate static publisher. Both TF lookup
+  directions match the candidate. No dynamic TF or environment scan
+  publisher is allowed. The ESP32 boot ID is automatically obtained
+  and checked again by read-only STATUS. There is no interactive
+  Boot ID or MOTOR-OFF prompt.
+- **Raw self-body check.** Collect two 40-scan unobstructed baselines
+  with the target absent. A near return from range minimum through
+  0.45 m within an overlapping 2° window on at least eight scans of
+  either baseline is a persistent return and fails qualification.
+  Preserve the beam evidence for physical attribution. Sporadic and
+  invalid observations are retained. The result bounds detectable
+  persistence under this setup and outside the sensor's blind range.
+- **360° and direction.** Capture ten scans per target position. A
+  finite hit within 35 mm of the surveyed face prediction must appear
+  in each 1° sub-bin in at least eight scans. The report groups
+  these into 72 five-degree bins spanning the circle. At 0°, 90°,
+  180° and 270°, check
+  the observed span against the measured target width and the
+  median midpoint within 2° of its measured bearing. A missing bin,
+  invalid sweep or unresolved cardinal result cannot pass. These
+  tests verify sampled view coverage and practical plane alignment
+  at the tested heights, distances and surfaces.
+- **Evidence and shutdown.** Preserve original timestamps, receipt
+  times, raw angular arrays and intensities, per-phase placement,
+  derived beam indices and range matches, candidate TF receipts,
+  graphs, STATUS and shutdown evidence. The launcher records a final
+  exit status, graph cleanup and both device owners after stopping LD19.
+  Require a successful capture verdict **and** a zero launcher exit
+  with no remaining owners or foreign publishers. Retain the private
+  evidence and verify all entries in `SHA256SUMS.txt`. Physical
+  LD19 acquisition time remains UNKNOWN.
+
+**DECISION.** Even a successful stationary result grants no admission
+to navigation or powered motion and qualifies no camera–LD19 transform.
+Review the raw trial evidence before a separate v2 mapper integration
+qualification. The v13 braking defect remains open.

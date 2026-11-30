@@ -1,5 +1,9 @@
 # SIEE Step 66 | Stereo–LiDAR Joint Spatial Validation v1
 
+**Applicability update, 2026-11-30.** This tool's combined v1 Camera–LD19
+transform applies to historical evidence. Revised-mount captures require
+new Camera–LiDAR geometry evidence. [Mount revision v2](robot_geometry_footprint_v2.md)
+
 ## Step 65 horizontal mechanical closure
 
 **DECISION** The project owner closed the standalone horizontal stage as

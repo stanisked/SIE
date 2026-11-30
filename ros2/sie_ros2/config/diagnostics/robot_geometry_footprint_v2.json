@@ -1,0 +1,101 @@
+{
+  "schema_version": "sie.diagnostic.robot_geometry_footprint.v2",
+  "profile_id": "robot_geometry_footprint_v2",
+  "platform": "current_mobile_cart",
+  "status": "CANDIDATE_MOTOR_OFF_QUALIFICATION_PENDING",
+  "length_unit": "m",
+  "angle_unit": "rad",
+  "provenance": {
+    "source": "Project operator, revised LD19 mounting assembly",
+    "reported_date": "2026-11-30",
+    "measurement_uncertainty_m": null,
+    "historical_profile_id": "robot_geometry_footprint_v1",
+    "historical_profile_sha256": "6b9aab816ebddc9e44176813e0a5c3dd42c8131d590768a5fe39945891a64a5a",
+    "relative_ar0234_ov9281_mount": "OPERATOR_REPORTED_UNCHANGED"
+  },
+  "body_datum": {
+    "candidate_frame_id": "base_link",
+    "origin": "drive_wheel_axle_midpoint",
+    "axes_xyz": [
+      "forward",
+      "left",
+      "up"
+    ],
+    "floor_plane_z_m": -0.035,
+    "axle_height_above_floor_m": 0.035,
+    "frame_status": "AXLE_DATUM_COMPATIBLE_WITH_ODOM_AT_INITIAL_AXLE_HEIGHT"
+  },
+  "physical_footprint": {
+    "frame_id": "base_link",
+    "projection": "XY",
+    "vertex_order": "counterclockwise",
+    "front_x_m": 0.034,
+    "rear_x_m": -0.2645,
+    "left_y_m": 0.16,
+    "right_y_m": -0.16,
+    "reported_overall_length_m": 0.2985,
+    "reported_overall_width_m": 0.32,
+    "vertices_xy_m": [
+      [
+        0.034,
+        0.16
+      ],
+      [
+        -0.2645,
+        0.16
+      ],
+      [
+        -0.2645,
+        -0.16
+      ],
+      [
+        0.034,
+        -0.16
+      ]
+    ],
+    "coverage_status": "V1_POLYGON_CARRIED_FORWARD_PENDING_V2_ENVELOPE_CHECK",
+    "coverage_limit": "Verify the revised installed mounting assembly and caster fit. Historical caster coverage was visually assessed."
+  },
+  "ld19_mount": {
+    "top_cover_height_above_floor_m": 0.475,
+    "optical_window_center_height_above_floor_m": 0.465,
+    "axis_behind_drive_axle_m": 0.225,
+    "axis_to_chassis_front_edge_m": 0.25,
+    "axis_lateral_offset_m": 0.0,
+    "scan_plane_height_above_floor_m": 0.465,
+    "scan_plane_level_status": "HORIZONTAL_CANDIDATE_REQUIRES_INDEPENDENT_CHECK",
+    "orientation_status": "OPERATOR_REPORTED_UNCHANGED_RECONFIRM_ON_REVISED_MOUNT",
+    "candidate_static_tf": {
+      "parent_frame_id": "base_link",
+      "child_frame_id": "ld19_sensor",
+      "translation_xyz_m": [
+        -0.225,
+        0.0,
+        0.43
+      ],
+      "rpy_rad": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "proposed_diagnostic_authority_node": "sie_ld19_mount_v2_candidate_tf",
+      "runtime_enabled": false
+    }
+  },
+  "compatibility": {
+    "prior_base_link_ld19_tf": "INCOMPATIBLE_CURRENT_MOUNT_HISTORICAL_ONLY",
+    "camera_lidar_mechanical_geometry_v1": "INCOMPATIBLE_CURRENT_MOUNT_HISTORICAL_ONLY",
+    "camera_lidar_optical_datum_v1": "CAMERA_ONLY_ESTIMATE_UNCHANGED_COMBINED_LD19_TRANSFORM_INCOMPATIBLE",
+    "earlier_camera_lidar_association_and_self_body": "HISTORICAL_MOUNT_ONLY",
+    "camera_intrinsics_stereo_and_ar0234_ov9281_extrinsics": "UNCHANGED",
+    "navigation_and_mapper": "V2_APPLICABILITY_PENDING_SEPARATE_QUALIFICATION"
+  },
+  "observability": {
+    "height_increase_from_v1_m": 0.243,
+    "low_obstacles": "BELOW_SCAN_PLANE_MAY_NOT_BE_OBSERVED",
+    "missing_returns": "UNKNOWN",
+    "self_body_suppression_enabled": false
+  },
+  "navigation_admitted": false,
+  "powered_motion_authorized": false
+}

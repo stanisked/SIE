@@ -4,17 +4,25 @@ set -euo pipefail
 mode="${1:-}"
 boot="${2:-}"
 case "$mode" in
-  status|scan-capture|self-body-filter|self-body-attribution) [[ $# -eq 1 ]] || exit 2 ;;
+  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2) [[ $# -eq 1 ]] || exit 2 ;;
   live|manual|global-plan)
     [[ $# -eq 1 || ( $# -eq 2 && "$boot" =~ ^[0-9A-F]{16}$ ) ]] || exit 2 ;;
-  *) echo "Usage: $0 status | scan-capture | self-body-filter | self-body-attribution | {live|manual|global-plan} [EXPECTED_BOOT_ID]" >&2; exit 2 ;;
+  *) echo "Usage: $0 status | ld19-mount-v2" >&2; exit 2 ;;
+esac
+case "$mode" in
+  status|ld19-mount-v2) ;;
+  *) echo 'BLOCKED: previous LD19 mount only. The revised mount requires isolated v2 qualification.' >&2; exit 2 ;;
 esac
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(git -C "$here" rev-parse --show-toplevel)"
 head="$(git -C "$repo" rev-parse HEAD)"
 audit=tools/diagnostics/step75_5a_tf_audit
 planning=()
-if [[ "$mode" == scan-capture ]]; then
+if [[ "$mode" == ld19-mount-v2 ]]; then
+  planning=(ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v2.json
+            tools/diagnostics/step75_4v2/{capture.py,qualification.py}
+            tools/diagnostics/step75_6c/self_body_scan.py)
+elif [[ "$mode" == scan-capture ]]; then
   planning=(tools/diagnostics/step75_6c/{self_body_capture.py,self_body_scan.py,self_body_geometry_v1.json})
 elif [[ "$mode" == self-body-filter ]]; then
   planning=("$audit/self_body_consumers.cpp"

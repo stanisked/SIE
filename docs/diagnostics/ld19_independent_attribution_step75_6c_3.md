@@ -1,5 +1,9 @@
 # Step 75.6c.3 — Independent self-body attribution and mapper integration
 
+**DECISION — 2026-11-30.** Suspended for the previous hardware configuration
+after the operator redesigned the LD19 mount. The setup and commands below
+are historical. [Revised mount qualification](robot_geometry_footprint_v2.md)
+
 **DECISION.** Prepare one stationary, motor-off A/B/A2 control. The
 mapper consumes the unchanged LD19 raw scan. The diagnostic receives
 read-only wheel telemetry and writes evidence. It runs no planner or

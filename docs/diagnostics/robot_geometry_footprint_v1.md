@@ -1,5 +1,9 @@
 # Step 75.4 — Robot geometry and footprint v1
 
+**Applicability update, 2026-11-30.** This qualification applies to the original
+LD19 mount. The revised cart has a separate unqualified v2 candidate.
+[Current mount and qualification](robot_geometry_footprint_v2.md)
+
 **DECISION — 2026-11-28.** Close Step 75.4 as
 `ROBOT_GEOMETRY_AND_FOOTPRINT_MOTOR_OFF_QUALIFIED` for the surveyed cart
 configuration and isolated static TF. The footprint and transform are

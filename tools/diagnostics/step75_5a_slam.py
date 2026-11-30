@@ -1001,6 +1001,8 @@ def main():
     parser.add_argument("--attribution-reader", type=Path)
     args = parser.parse_args()
     live = args.mode in LIVE_MODES
+    if live:
+        parser.error("Blocked for the revised LD19 mount: this live diagnostic embeds the historical v1 geometry")
     if args.mode in {"manual", "global-plan", "self-body-attribution"} and not sys.stdin.isatty():
         parser.error("This mode requires an interactive operator terminal")
     if os.environ.get("ROS_DISTRO") == "jazzy" and args.tf_audit_executable is None:

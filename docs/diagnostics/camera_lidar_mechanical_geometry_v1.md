@@ -1,5 +1,10 @@
 # Camera–LiDAR Mechanical Extrinsic v1 | Step 60
 
+**Applicability update, 2026-11-30.** The v1 LD19 transform applies to
+historical evidence and is incompatible with the revised mount. Camera-only
+calibration and the optical-datum evidence keep their original provenance.
+[Mount revision v2](robot_geometry_footprint_v2.md)
+
 **FACT / provenance** On 2026-11-26 the project operator reported that the
 LD19 scan origin was 158 mm forward, 30 mm left and 195 mm up from the
 center of the physical-left OV9281 lens front rim. The operator measured
