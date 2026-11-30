@@ -11,6 +11,7 @@ import sys
 import time
 
 import rclpy
+from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 
 from step75_5a_slam import (
@@ -22,7 +23,7 @@ from step75_6c.self_body_scan import FOOTPRINT_PATH, scan_record
 
 from .qualification import (
     HISTORICAL_PROFILE, OPEN_SCANS, PROFILE, SECTOR_SCANS, SECTORS, disposition,
-    open_baseline, sector_result, target_placement, validate_profile, validate_survey,
+    open_baseline, sector_result, target_angular_support, target_placement, validate_profile, validate_survey,
 )
 
 PROMPT_TIMEOUT_S = 45
@@ -127,7 +128,7 @@ class Recorder(Check):
 
         self.pump(processes, PROMPT_TIMEOUT_S, ready, "MOUNT_V2_OPERATOR_TIMEOUT")
         if not response or response == "ABORT":
-            raise RuntimeError("MOUNT_V2_OPERATOR_ABORTED")
+            raise KeyboardInterrupt("MOUNT_V2_OPERATOR_ABORTED")
         return response
 
     def acquire(self, processes, label, count, placement=None):
@@ -172,13 +173,15 @@ def run(recorder, processes, survey, summary):
     baselines.append(open_baseline(recorder.acquire(processes, "A", OPEN_SCANS)))
     for sector in range(SECTORS):
         response = recorder.prompt(processes, f"Place target at {sector * 30}° and step clear. Enter "
-                                   f"{sector} RANGE_M CENTER_HEIGHT_M SIGNED_CCW_BEARING_ERROR_DEG (or ABORT).")
+                                   f"{sector} RANGE_M BEARING_ERROR_DEG_OR_UNKNOWN (or ABORT).")
         index, *values = response.split()
-        if index != str(sector) or len(values) != 3:
+        if index != str(sector) or len(values) != 2:
             raise ValueError("EXPECTED_SECTOR_AND_SURVEYED_PLACEMENT")
-        placement = target_placement(tuple(float(v) for v in values))
+        bearing = None if values[1].upper() == "UNKNOWN" else float(values[1])
+        placement = target_placement((float(values[0]), bearing))
+        target_angular_support(placement, survey)
         sectors[sector] = sector_result(recorder.acquire(processes, f"S{sector:02d}", SECTOR_SCANS, placement),
-                                        sector, placement, survey["target_width_m"])
+                                        sector, placement, survey)
     if recorder.prompt(processes, "Remove the target, clear the surveyed ring and enter A2 (or ABORT).") != "A2":
         raise ValueError("EXPECTED_PHASE_A2")
     baselines.append(open_baseline(recorder.acquire(processes, "A2", OPEN_SCANS)))
@@ -198,6 +201,13 @@ def main():
                "suppression_enabled": False, "navigation_admitted": False, "powered_motion_authorized": False,
                "refusals": []}
     recorder, boot = None, None
+    cancelled = False
+
+    def cancel(signum, _frame):
+        raise KeyboardInterrupt(signal.Signals(signum).name)
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, cancel)
     try:
         data = args.profile.read_bytes()
         previous = (args.source / FOOTPRINT_PATH.with_name(HISTORICAL_PROFILE)).read_bytes()
@@ -206,15 +216,27 @@ def main():
         (args.evidence / PROFILE).write_bytes(data)
         json_file(args.evidence / "physical_survey.json", survey)
         summary["profile_sha256"] = hashlib.sha256(data).hexdigest()
+        summary["horizontal_alignment_evidence"] = {
+            "source": "OPERATOR_WATER_LEVEL_CHECK", "pitch_deg": survey["pitch_deg"],
+            "roll_deg": survey["roll_deg"], "uncertainty_deg": survey["level_uncertainty_deg"],
+        }
+        summary["angular_coverage_evidence"] = "TALL_TARGET_RAW_SCAN"
+        summary["optical_plane_height_independently_verified"] = False
         _, status = verify_startup(args.source, args.evidence / "status_before.json")
         boot = status["boot_session_id"]
         summary["boot_session_id"] = boot
-        rclpy.init(args=[])
+        rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
         recorder = Recorder(mount, args.evidence)
         run(recorder, processes, survey, summary)
-    except (Exception, KeyboardInterrupt) as error:
+    except KeyboardInterrupt as error:
+        cancelled = True
+        summary["refusals"].append(f"MOUNT_V2_CANCELLED:{error}")
+    except Exception as error:
         summary["refusals"].append(f"{type(error).__name__}:{error}")
     finally:
+        # Keep a repeated terminal interrupt from abandoning the bounded teardown.
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, signal.SIG_IGN)
         if recorder is not None:
             try:
                 json_file(args.evidence / "static_tf_receipts.json", recorder.tf_receipts)
@@ -238,7 +260,7 @@ def main():
                 summary["boot_session_unchanged"] = True
             except (Exception, KeyboardInterrupt) as error:
                 summary["refusals"].append(f"POST_CAPTURE_STATUS:{error}")
-        summary["result"] = ("BLOCKED" if summary["refusals"] else
+        summary["result"] = ("CANCELLED" if cancelled else "BLOCKED" if summary["refusals"] else
                              disposition(summary["open_baselines"], summary["sectors"]))
         json_file(args.evidence / "qualification.json", summary)
         with (args.evidence / "SHA256SUMS.txt").open("w") as manifest:
@@ -247,7 +269,7 @@ def main():
                     manifest.write(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  {path.name}\n")
         print(json.dumps({"result": summary["result"], "evidence": str(args.evidence),
                           "refusals": summary["refusals"]}, sort_keys=True), flush=True)
-    return int(summary["result"] != "PASS_STATIC_MOTOR_OFF_MOUNT_DIAGNOSTIC")
+    return 130 if cancelled else int(summary["result"] != "PASS_STATIC_MOTOR_OFF_MOUNT_DIAGNOSTIC")
 
 
 if __name__ == "__main__":

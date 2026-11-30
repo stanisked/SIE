@@ -120,23 +120,15 @@ ld19_args=(--ros-args -r __node:=siee_ld19 -p product_name:=LDLiDAR_LD19
   -p "port_name:=$port" -p port_baudrate:=230400 -p topic_name:=/sie/lidar/scan_raw
   -p frame_id:=ld19_sensor -p laser_scan_dir:=true -p enable_angle_crop_func:=false -p use_sim_time:=false)
 evidence=""
-if [[ "$mode" == ld19-mount-v2 ]]; then
-  PYTHONPATH="$stage/tools/diagnostics:$PYTHONPATH" timeout 180s python3 -m step75_4v2.qualification \
-    "$stage/ld19-mount-v2-survey.json" 2>&1 | tee "$stage/ld19-mount-v2-survey.log"
-  sha256sum "$ld19_executable" > "$stage/ld19-executable.sha256"
-  printf '%q ' "$ld19_executable" "${ld19_args[@]}" > "$stage/ld19-launch-command.txt"
-  printf '\n' >> "$stage/ld19-launch-command.txt"
-fi
-
-(
-  source "$HOME/siee_lidar_ws/install/local_setup.bash"
-  record_discovery_settings > "$stage/ld19-discovery.env"
-  exec "$ld19_executable" "${ld19_args[@]}"
-) > "$stage/ld19.log" 2>&1 &
-ld19_pid=$!
+ld19_pid=""
 cleanup() {
   local code=$?
-  trap - EXIT INT TERM
+  trap - EXIT
+  trap '' INT TERM HUP
+  if [[ -z "$ld19_pid" ]]; then
+    printf 'Diagnostic exited before LD19 startup (status %s). Staging: %s\n' "$code" "$stage"
+    exit "$code"
+  fi
   if [[ -f "$stage/ld19-discovery.env" ]]; then
     diff -u --label launcher --label ld19 "$stage/launcher-discovery.env" "$stage/ld19-discovery.env" \
       > "$stage/ld19-discovery-env.diff" || true
@@ -208,6 +200,21 @@ PY_DEVICE
 trap cleanup EXIT
 trap 'exit 130' INT
 trap 'exit 143' TERM
+trap 'exit 129' HUP
+if [[ "$mode" == ld19-mount-v2 ]]; then
+  PYTHONPATH="$stage/tools/diagnostics:$PYTHONPATH" python3 -m step75_4v2.qualification \
+    "$stage/ld19-mount-v2-survey.json"
+  sha256sum "$ld19_executable" > "$stage/ld19-executable.sha256"
+  printf '%q ' "$ld19_executable" "${ld19_args[@]}" > "$stage/ld19-launch-command.txt"
+  printf '\n' >> "$stage/ld19-launch-command.txt"
+fi
+
+(
+  source "$HOME/siee_lidar_ws/install/local_setup.bash"
+  record_discovery_settings > "$stage/ld19-discovery.env"
+  exec setsid env --default-signal=INT "$ld19_executable" "${ld19_args[@]}"
+) > "$stage/ld19.log" 2>&1 &
+ld19_pid=$!
 if [[ "$mode" == ld19-mount-v2 ]]; then
   evidence_root="$HOME/.local/state/sie/evidence"
   mkdir -p "$evidence_root"
@@ -217,7 +224,7 @@ if [[ "$mode" == ld19-mount-v2 ]]; then
     "$stage/ld19-launch-command.txt" "$evidence/"
   PYTHONPATH="$stage/tools/diagnostics:$PYTHONPATH" python3 -m step75_4v2.capture \
     "$source_checkout" "$evidence" "$stage/ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v2.json" \
-    "$stage/ld19-mount-v2-survey.json" 2>&1 | tee "$stage/ld19-mount-v2.log"
+    "$stage/ld19-mount-v2-survey.json"
 elif [[ "$mode" == scan-capture ]]; then
   evidence_root="$HOME/.local/state/sie/evidence"
   mkdir -p "$evidence_root"

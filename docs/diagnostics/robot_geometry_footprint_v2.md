@@ -63,56 +63,67 @@ Use the existing clean Pi Jazzy diagnostic baseline and LD19 overlay,
 with localhost ROS domain 196 empty. Prepare the measurements and targets
 before running the launcher.
 
-1. Verify the cart's axle and forward datum, optical center and cover
-   heights, X/Y offsets, installed envelope, pitch and roll. Use a
-   transverse and longitudinal level referenced to the mounting surface
-   and an independent floor-to-window-center ruler. Record instruments,
-   uncertainty and reference photos in the survey. The physical check
-   permits dimensions within 10 mm including up to 5 mm uncertainty,
-   and absolute level deviations up to 0.75° including up to 0.2°
-   uncertainty. Keep the cart level for the target checks.
+**FACT — operator equipment.** The operator rechecked the reported
+dimensions and 35 mm axle height, confirmed the unchanged footprint
+and at least 450 mm clear radius, checked alignment with a water
+level, and prepared the sector marks and a 400 × 1000 mm matte target.
+Survey uncertainty and numerical pitch and roll were not reported.
+
+1. Preserve the operator water-level check as qualitative horizontal
+   alignment evidence. Enter actual pitch, roll and uncertainty only
+   when measured. The supplied template uses `null` for unknown values.
+   Where numerical survey bounds exist, record and include them in the
+   dimensional and level checks.
 2. Mark an unobstructed **0.45 m clear radius** around the scan axis at
    the scan height. Only the robot may occupy this region. Inspect all
    installed equipment. Keep people and stands clear during both raw
    baselines. Far background surfaces should be clearly behind the
    target range so that their returns cannot be mistaken for the target.
-3. Prepare one matte, vertical target with a **0.45–0.55 m horizontal
-   width** and a **35–45 mm tall horizontal band**, centered at the
-   measured 0.465 m optical-window height. Use a narrow band with its
-   support outside the band and beam path. This independently bounds
-   where the beam meets the target. Mark 12 positions at 30° intervals
+3. Use the **400 mm wide, 1000 mm high** matte face vertically. The face
+   must span the nominal window height with its stand clear of the
+   intended beam path. The tall face supplies angular coverage evidence.
+   It does not independently validate the optical plane height.
+   Use the 12 marked positions at 30° intervals
    around the scan origin (0° forward, 90° left, 180° rear, 270° right).
    Place the target face perpendicular to each radius, face toward
-   the sensor, centered nominally **0.65 m** from the axis. Survey the
-   actual face distance, center height and signed CCW bearing error
-   for each mark. Place witnesses well outside the cart and move only
-   the target. Never reach into the scan zone during an accepted phase.
+   the sensor, centered nominally **0.65 m** from the axis. Measure the
+   perpendicular face distance and record signed CCW bearing error
+   where measured. At 0.63–0.67 m the 400 mm face spans about
+   35.2°–33.2° when centered. The recorder checks that each placement
+   covers its assigned 30° sector with any declared bounds. Move only
+   the target and stand clear during each accepted phase.
 4. From the reviewed laptop checkout, run one interactive command.
 
    ```bash
    bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh ld19-mount-v2
    ```
 
-5. Enter the **measured** setup as one JSON line. The following values
-   are an example. A false verification flag blocks the test.
+5. Confirm the clear radius and face setup on site, then paste this JSON
+   as one line. Keep `null` where precision is unknown.
 
    ```json
-   {"top_height_m":0.475,"window_height_m":0.465,"axle_height_m":0.035,"rearward_m":0.225,"axis_to_front_m":0.250,"lateral_m":0.000,"dimension_uncertainty_m":0.003,"pitch_deg":0.0,"roll_deg":0.0,"level_uncertainty_deg":0.1,"minimum_clear_radius_m":0.45,"target_width_m":0.45,"target_band_height_m":0.04,"outside_objects_excluded_in_clear_radius":true,"installed_envelope_within_v1_polygon":true,"target_face_surveyed":true,"axle_and_heading_marked":true,"method":"Replace with instruments, measured uncertainties and photo references"}
+   {"top_height_m":0.475,"window_height_m":0.465,"axle_height_m":0.035,"rearward_m":0.225,"axis_to_front_m":0.250,"lateral_m":0.000,"dimension_uncertainty_m":null,"pitch_deg":null,"roll_deg":null,"level_uncertainty_deg":null,"horizontal_alignment_checked_with_water_level":true,"minimum_clear_radius_m":0.45,"target_width_m":0.4,"target_height_m":1.0,"target_width_uncertainty_m":null,"target_height_uncertainty_m":null,"sector_range_uncertainty_m":null,"sector_bearing_uncertainty_deg":null,"target_face_spans_window_height":true,"outside_objects_excluded_in_clear_radius":true,"installed_envelope_within_v1_polygon":true,"target_face_surveyed":true,"axle_and_heading_marked":true,"method":"Operator-confirmed dimensions and footprint. Water-level alignment check. Prepared sector marks and matte target."}
    ```
 
 6. Enter `A` with the target absent. At each sector prompt, position
-   the target and step clear, then enter `INDEX RANGE_M HEIGHT_M
-   SIGNED_CCW_BEARING_ERROR_DEG`, for example `0 0.652 0.466 -0.3`
-   using measured values. The range may be 0.63–0.67 m, band center
-   0.460–0.470 m and bearing error at most 1°. Finish with `A2`
-   after removing the target. Use `ABORT` at any label prompt.
-   Phase prompts are limited to 45 s, captures to 12 s and the initial
-   survey prompt to 180 s. Allow time to reposition the witness and
-   review the completed evidence. No movement of the platform is needed.
+   the target and step clear, then enter `INDEX RANGE_M
+   BEARING_ERROR_DEG_OR_UNKNOWN`. For example, `0 0.65 UNKNOWN`
+   applies when the measured face distance is 0.65 m and there is no
+   measured bearing offset. The range may be 0.63–0.67 m and a measured
+   bearing error must be within ±1°. `UNKNOWN` uses the marked heading
+   for comparison and preserves the missing bearing measurement in
+   evidence. Finish with `A2` after removing the target.
+7. Press **Ctrl+C** or enter **`ABORT`** to cancel a prompt. The survey
+   runs before LD19 startup. During capture, cancellation stops the
+   static TF and LD19 producers through bounded cleanup and retains
+   partial evidence with a nonzero exit. Wait for the final graph and
+   device ownership checks. Phase prompts are limited to 45 s,
+   captures to 12 s and the initial survey prompt to 180 s.
 
 ## Preregistered acceptance and evidence
 
-- **Geometry and graph.** The independently measured survey passes.
+- **Geometry and graph.** The recorded mount survey and separate
+  water-level check pass. Unknown measurement bounds stay unknown.
   Unchanged, recorded LD19 driver arguments retain raw frame and topic,
   CCW direction and disabled angle crop. The isolated graph has one
   raw publisher and one candidate static publisher. Both TF lookup
@@ -133,10 +144,12 @@ before running the launcher.
   these into 72 five-degree bins spanning the circle. At 0°, 90°,
   180° and 270°, check
   the observed span against the measured target width and the
-  median midpoint within 2° of its measured bearing. A missing bin,
-  invalid sweep or unresolved cardinal result cannot pass. These
-  tests verify sampled view coverage and practical plane alignment
-  at the tested heights, distances and surfaces.
+  median midpoint within 2° of the measured bearing or marked
+  heading. A missing bin, invalid sweep or unresolved cardinal
+  result cannot pass. This checks sampled coverage and orientation
+  against the target positions. The water-level survey and
+  angular evidence are recorded separately. Optical plane height
+  remains a candidate derived from the window survey.
 - **Evidence and shutdown.** Preserve original timestamps, receipt
   times, raw angular arrays and intensities, per-phase placement,
   derived beam indices and range matches, candidate TF receipts,

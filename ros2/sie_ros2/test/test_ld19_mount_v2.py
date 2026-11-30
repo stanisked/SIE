@@ -1,7 +1,11 @@
 """Revised LD19 geometry, raw repeatability, angular witnesses and isolation."""
 import json
 import math
+import os
 from pathlib import Path
+import pty
+import select
+import signal
 import subprocess
 import sys
 import time
@@ -12,15 +16,19 @@ ROOT = Path(__file__).resolve().parents[3]
 sys.path.insert(0, str(ROOT / "tools/diagnostics"))
 from step75_4v2.qualification import (
     OPEN_SCANS, SECTOR_SCANS, SECTORS, beams, disposition, open_baseline, sector_result,
-    target_placement, validate_profile, validate_survey,
+    target_angular_support, target_placement, validate_profile, validate_survey,
 )
 
 CONFIG = ROOT / "ros2/sie_ros2/config/diagnostics"
 SURVEY = {"top_height_m": .475, "window_height_m": .465, "axle_height_m": .035,
           "rearward_m": .225, "axis_to_front_m": .250, "lateral_m": 0,
-          "dimension_uncertainty_m": .003, "pitch_deg": .15, "roll_deg": -.1,
-          "level_uncertainty_deg": .1, "minimum_clear_radius_m": .45, "target_width_m": .45,
-          "target_band_height_m": .04, "outside_objects_excluded_in_clear_radius": True,
+          "dimension_uncertainty_m": None, "pitch_deg": None, "roll_deg": None,
+          "level_uncertainty_deg": None, "horizontal_alignment_checked_with_water_level": True,
+          "minimum_clear_radius_m": .45, "target_width_m": .4, "target_height_m": 1.,
+          "target_width_uncertainty_m": None, "target_height_uncertainty_m": None,
+          "sector_range_uncertainty_m": None,
+          "sector_bearing_uncertainty_deg": None, "target_face_spans_window_height": True,
+          "outside_objects_excluded_in_clear_radius": True,
           "installed_envelope_within_v1_polygon": True, "target_face_surveyed": True,
           "axle_and_heading_marked": True, "method": "measurement fixture"}
 
@@ -45,7 +53,7 @@ def test_v2_tf_preserves_datum_and_polygon_blocks_application():
 @pytest.mark.parametrize("changed", [
     {"rearward_m": .025}, {"window_height_m": .222}, {"pitch_deg": 2},
     {"outside_objects_excluded_in_clear_radius": False}, {"installed_envelope_within_v1_polygon": False},
-    {"target_band_height_m": .3},
+    {"target_height_m": 0}, {"horizontal_alignment_checked_with_water_level": False},
 ])
 def test_survey_blocks_inconsistent_mount_or_fixture(changed):
     assert validate_survey(SURVEY) == SURVEY
@@ -53,16 +61,15 @@ def test_survey_blocks_inconsistent_mount_or_fixture(changed):
         validate_survey({**SURVEY, **changed})
 
 
-def raw_scan(stamp, *, target_deg=None, yaw_error=0., near_deg=None, invalid_arc=None):
-    count = 720
+def raw_scan(stamp, *, target_deg=None, yaw_error=0., near_deg=None, invalid_arc=None, distance=.65, count=720):
     step = math.tau / count
     ranges = ["+Inf"] * count
     for index in range(count):
         az = math.degrees(index * step)
         if target_deg is not None:
             deviation = math.remainder(az - target_deg - yaw_error, 360)
-            if abs(deviation) <= math.degrees(math.atan2(.45 / 2, .65)):
-                ranges[index] = .65 / math.cos(math.radians(deviation))
+            if abs(deviation) <= math.degrees(math.atan2(.4 / 2, distance)):
+                ranges[index] = distance / math.cos(math.radians(deviation))
         if near_deg is not None and abs(math.remainder(az - near_deg, 360)) < .3:
             ranges[index] = .221
         if invalid_arc is not None and invalid_arc[0] <= az < invalid_arc[1]:
@@ -73,7 +80,7 @@ def raw_scan(stamp, *, target_deg=None, yaw_error=0., near_deg=None, invalid_arc
 
 def sector_cases(**kwargs):
     return {s: sector_result([raw_scan(i, target_deg=s*30, **kwargs) for i in range(SECTOR_SCANS)],
-                             s, (.65, .465, 0), .45) for s in range(SECTORS)}
+                             s, (kwargs.get("distance", .65), None), SURVEY) for s in range(SECTORS)}
 
 
 def test_360_witnesses_and_unknown_no_returns():
@@ -84,6 +91,19 @@ def test_360_witnesses_and_unknown_no_returns():
     sectors = sector_cases()
     assert disposition([baseline, baseline], sectors).startswith("PASS")
     assert sum(len(row["bin_target_hit_scans"]) for row in sectors.values()) == 72
+    assert sectors[0]["surveyed_target"]["bearing_error_deg"] is None
+    assert disposition([baseline, baseline], sector_cases(distance=.67, count=501)).startswith("PASS")
+
+
+def test_target_support_uses_actual_width_and_reports_unknown_uncertainty():
+    assert validate_survey(SURVEY)["level_uncertainty_deg"] is None
+    assert target_angular_support((.67, 1), SURVEY) == pytest.approx(16.6213, abs=.001)
+    assert validate_survey({**SURVEY, "pitch_deg": .15, "roll_deg": -.1, "level_uncertainty_deg": .1})[
+        "level_uncertainty_deg"] == .1
+    with pytest.raises(ValueError, match="CANNOT_COVER"):
+        target_angular_support((.67, 1), {**SURVEY, "target_width_uncertainty_m": .03})
+    with pytest.raises(ValueError, match="CANNOT_COVER"):
+        target_angular_support((.67, 1), {**SURVEY, "target_width_m": .35})
 
 
 def test_repeatability_across_zero_versus_sparse_returns():
@@ -111,7 +131,87 @@ def test_partial_sweep_and_out_of_band_target_are_refused():
     with pytest.raises(ValueError, match="INCOMPLETE"):
         list(beams(row))
     with pytest.raises(ValueError, match="BLOCKED_TARGET"):
-        target_placement((.65, .41, 0))
+        target_placement((.74, None))
+
+
+@pytest.mark.parametrize("cancel", [b"\x03", b"ABORT\n"])
+def test_survey_cancellation_on_a_real_pseudo_terminal(tmp_path, cancel):
+    destination = tmp_path / "survey.json"
+    terminal, slave = pty.openpty()
+    # Give the subprocess a controlling terminal without running Python
+    # after a fork in the test process, which may have ROS threads.
+    attach = ("import os, fcntl, termios, sys; os.setsid(); fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
+              "os.execv(sys.executable, [sys.executable, *sys.argv[1:]])")
+    env = {**os.environ, "PYTHONPATH": str(ROOT / "tools/diagnostics")}
+    child = subprocess.Popen([sys.executable, "-c", attach, "-m", "step75_4v2.qualification", str(destination)],
+                             stdin=slave, stdout=slave, stderr=slave, cwd=ROOT, env=env)
+    os.close(slave)
+    output = bytearray()
+    try:
+        deadline = time.monotonic() + 5
+        while b"or enter ABORT" not in output and time.monotonic() < deadline:
+            if select.select([terminal], [], [], .1)[0]:
+                output.extend(os.read(terminal, 4096))
+        assert b"or enter ABORT" in output
+        os.write(terminal, cancel)
+        assert child.wait(timeout=5) == 130
+        assert not destination.exists()
+    finally:
+        os.close(terminal)
+        if child.poll() is None:
+            child.kill()
+            child.wait(timeout=3)
+
+
+def test_capture_ctrl_c_reaps_static_and_preserves_cancellation_evidence(tmp_path, monkeypatch):
+    pytest.importorskip("rclpy")
+    from step75_4v2 import capture
+
+    survey = tmp_path / "survey.json"
+    survey.write_text(json.dumps(SURVEY))
+    monkeypatch.setenv("ROS_DISTRO", "jazzy")
+    monkeypatch.setenv("ROS_DOMAIN_ID", "196")
+    monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    monkeypatch.setattr(sys, "argv", ["capture", str(ROOT), str(tmp_path),
+                                     str(CONFIG / "robot_geometry_footprint_v2.json"), str(survey)])
+    boot_checks = []
+
+    def status(_source, _evidence, expected=None):
+        boot_checks.append(expected)
+        return None, {"boot_session_id": "76543210FEDCBA98"}
+
+    child = None
+
+    def interrupt(_recorder, processes, _survey, _summary):
+        nonlocal child
+        processes.start("static", [sys.executable, "-c", "import time; time.sleep(30)"])
+        child = processes.children[0][1]
+        signal.raise_signal(signal.SIGINT)
+
+    monkeypatch.setattr(capture, "verify_startup", status)
+    monkeypatch.setattr(capture, "run", interrupt)
+    monkeypatch.setattr(capture.rclpy, "init", lambda **_: None)
+    monkeypatch.setattr(capture.rclpy, "ok", lambda: False)
+    monkeypatch.setattr(capture, "Recorder", lambda *_: type(
+        "FakeRecorder", (), {"tf_receipts": [], "destroy_node": lambda self: None})())
+    handlers = {sig: signal.getsignal(sig) for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP)}
+    try:
+        assert capture.main() == 130
+        assert child.poll() is not None
+    finally:
+        for sig, handler in handlers.items():
+            signal.signal(sig, handler)
+        if child is not None and child.poll() is None:
+            child.kill()
+            child.wait(timeout=3)
+    report = json.loads((tmp_path / "qualification.json").read_text())
+    assert report["result"] == "CANCELLED"
+    assert report["shutdown"]["static"]["signals"] == ["SIGINT"]
+    assert report["horizontal_alignment_evidence"]["uncertainty_deg"] is None
+    assert report["optical_plane_height_independently_verified"] is False
+    assert boot_checks == [None, "76543210FEDCBA98"]
+    assert "qualification.json" in (tmp_path / "SHA256SUMS.txt").read_text()
 
 
 @pytest.mark.parametrize("script", ["launch-live-from-laptop.sh", "live-on-pi.sh"])

@@ -1,8 +1,12 @@
 """Pure qualification checks for the revised LD19 mount and unmodified scan data."""
 from collections import Counter
 import hashlib
+import json
 import math
+from pathlib import Path
+import select
 from statistics import median
+import sys
 
 PROFILE = "robot_geometry_footprint_v2.json"
 HISTORICAL_PROFILE = "robot_geometry_footprint_v1.json"
@@ -11,8 +15,8 @@ BIN_DEG = 5
 OPEN_SCANS = 40
 SECTOR_SCANS = 10
 CLEAR_RADIUS_M = .45
-TARGET_WIDTH_M = .45
 MIN_OBSERVED_FRACTION = .8
+SURVEY_TIMEOUT_S = 180
 
 
 def equal(a, b):
@@ -50,17 +54,22 @@ def validate_profile(profile, historical, historical_bytes):
 
 
 def validate_survey(survey):
-    """Preregistered engineering tolerances, with a declared worst-case survey bound."""
+    """Check declared geometry and keep unmeasured values explicitly unknown."""
     nominal = {"top_height_m": .475, "window_height_m": .465, "axle_height_m": .035,
                "rearward_m": .225, "axis_to_front_m": .250, "lateral_m": 0.}
     u = survey["dimension_uncertainty_m"]
     a = survey["level_uncertainty_deg"]
-    if not (0 < u <= .005 and 0 < a <= .2
-            and all(abs(survey[key] - value) + u <= .01 for key, value in nominal.items())
-            and all(abs(survey[key]) + a <= .75 for key in ("pitch_deg", "roll_deg"))
+    if not ((u is None or 0 < u <= .005) and (a is None or 0 < a <= .2)
+            and all(abs(survey[key] - value) + (u or 0) <= .01 for key, value in nominal.items())
+            and all(survey[key] is None or abs(survey[key]) + (a or 0) <= .75
+                    for key in ("pitch_deg", "roll_deg"))
+            and survey["horizontal_alignment_checked_with_water_level"] is True
             and CLEAR_RADIUS_M <= survey["minimum_clear_radius_m"] <= 5
-            and TARGET_WIDTH_M <= survey["target_width_m"] <= .55
-            and .035 <= survey["target_band_height_m"] <= .045
+            and all(0 < survey[key] < math.inf for key in ("target_width_m", "target_height_m"))
+            and all(survey[key] is None or 0 < survey[key] < math.inf for key in (
+                "target_width_uncertainty_m", "target_height_uncertainty_m",
+                "sector_range_uncertainty_m", "sector_bearing_uncertainty_deg"))
+            and survey["target_face_spans_window_height"] is True
             and survey["outside_objects_excluded_in_clear_radius"] is True
             and survey["installed_envelope_within_v1_polygon"] is True
             and survey["target_face_surveyed"] is True and survey["axle_and_heading_marked"] is True
@@ -70,10 +79,22 @@ def validate_survey(survey):
 
 
 def target_placement(placement):
-    radius, height, heading_error = placement
-    if not (.63 <= radius <= .67 and .460 <= height <= .470 and abs(heading_error) <= 1):
+    radius, heading_error = placement
+    if not (.63 <= radius <= .67 and (heading_error is None or abs(heading_error) <= 1)):
         raise ValueError("BLOCKED_TARGET_PLACEMENT_OUTSIDE_SURVEY_BOUNDS")
-    return radius, height, heading_error
+    return radius, heading_error
+
+
+def target_angular_support(placement, survey):
+    radius, bearing = target_placement(placement)
+    width = survey["target_width_m"]
+    half_target = math.degrees(math.atan2(width / 2, radius))
+    width_lower = width - (survey["target_width_uncertainty_m"] or 0)
+    range_upper = radius + (survey["sector_range_uncertainty_m"] or 0)
+    half_lower = math.degrees(math.atan2(width_lower / 2, range_upper))
+    if half_lower < 15 + abs(bearing or 0) + (survey["sector_bearing_uncertainty_deg"] or 0):
+        raise ValueError("BLOCKED_TARGET_CANNOT_COVER_ASSIGNED_30_DEG_SECTOR")
+    return half_target
 
 
 def beams(record):
@@ -109,20 +130,20 @@ def open_baseline(records):
             "missing_or_invalid_beams_unknown": missing}
 
 
-def sector_result(records, sector, placement, target_width):
-    radius, _, bearing = target_placement(placement)
+def sector_result(records, sector, placement, survey):
+    radius, bearing = target_placement(placement)
     center = sector * 30
     seen, usable = Counter(), Counter()
     evidence = []
     orientation_offsets = []
-    half_target = math.degrees(math.atan2(target_width / 2, radius))
+    half_target = target_angular_support(placement, survey)
     for row in records:
         hits, sampled = set(), set()
         face = []
         for index, az, value in beams(row):
             # These half-open cells partition the whole circle, including the 0° sector.
             relative = math.remainder(az - center, 360)
-            deviation = relative - bearing
+            deviation = relative - (bearing or 0)
             if abs(deviation) > half_target + 6:
                 continue
             expected = radius / math.cos(math.radians(deviation))
@@ -133,7 +154,7 @@ def sector_result(records, sector, placement, target_width):
                 continue
             slot = min(29, math.floor(relative + 15))
             sampled.add(slot)
-            if matched:
+            if matched and abs(deviation) <= half_target:
                 hits.add(slot)
                 evidence.append({"stamp_ns": row["stamp_ns"], "beam_index": index, "bin": slot // BIN_DEG,
                                  "degree_subbin": slot,
@@ -146,7 +167,10 @@ def sector_result(records, sector, placement, target_width):
     measured_offset = median(orientation_offsets) if orientation_offsets else None
     orientation_check = (len(orientation_offsets) >= math.ceil(MIN_OBSERVED_FRACTION * SECTOR_SCANS)
                          and abs(measured_offset) <= 2) if sector in (0, 3, 6, 9) else None
-    return {"azimuth_center_deg": center, "scans": len(records), "surveyed_target": placement,
+    return {"azimuth_center_deg": center, "scans": len(records),
+            "surveyed_target": {"face_distance_m": radius, "bearing_error_deg": bearing,
+                                "bearing_reference": "MARKED_SECTOR" if bearing is None else "MEASURED_OFFSET"},
+            "target_angular_width_deg": 2 * half_target,
             "bin_target_hit_scans": counts, "degree_target_hit_scans": [seen[i] for i in range(30)],
             "degree_sampled_scans": [usable[i] for i in range(30)],
             "target_edge_center_offsets_deg": orientation_offsets, "median_orientation_offset_deg": measured_offset,
@@ -169,14 +193,18 @@ def disposition(baselines, sectors):
 
 
 def main():
-    import json
-    from pathlib import Path
-    import sys
-
-    print("Paste one independently measured mount setup JSON line from the v2 guide.", flush=True)
+    print("Paste the mount setup JSON line from the v2 guide, or enter ABORT.", flush=True)
     try:
-        survey = validate_survey(json.loads(sys.stdin.readline(8192)))
+        if not select.select([sys.stdin], [], [], SURVEY_TIMEOUT_S)[0]:
+            raise ValueError("MOUNT_V2_SURVEY_TIMEOUT")
+        line = sys.stdin.readline(8192)
+        if not line or line.strip() == "ABORT":
+            raise KeyboardInterrupt
+        survey = validate_survey(json.loads(line))
         Path(sys.argv[1]).write_text(json.dumps(survey, indent=2, allow_nan=False) + "\n")
+    except KeyboardInterrupt:
+        print("CANCELLED: mount survey. No diagnostic driver was started.", file=sys.stderr)
+        return 130
     except (KeyError, OSError, TypeError, ValueError) as error:
         print(f"BLOCKED: {error}", file=sys.stderr)
         return 2
@@ -184,6 +212,4 @@ def main():
 
 
 if __name__ == "__main__":
-    import sys
-
     sys.exit(main())

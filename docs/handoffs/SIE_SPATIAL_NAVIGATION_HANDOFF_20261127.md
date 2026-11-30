@@ -684,3 +684,12 @@ cardinal orientation and complete sampled azimuth coverage. Assess
 mapper integration and UNKNOWN cells separately after the v2 raw
 evidence review. Navigation admission and powered motion remain false.
 [LD19 mount v2 runbook and acceptance](../diagnostics/robot_geometry_footprint_v2.md)
+
+**FACT / DECISION — operator equipment.** The reported mount survey
+and 35 mm axle height were reconfirmed. Use the prepared 400 × 1000 mm
+matte target and marked 12 sectors in the isolated test. The water
+level supplies separate qualitative alignment evidence. Preserve
+unknown survey precision. The tall target supports raw angular
+coverage and orientation only. The launcher accepts terminal
+cancellation before startup and retains partial evidence if cancelled
+during capture. Physical execution remains pending.
