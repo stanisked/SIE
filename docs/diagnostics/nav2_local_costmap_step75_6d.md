@@ -81,3 +81,11 @@ with a segmentation fault after SIGINT in the costmap destructor.
 Jazzy process shutdown, real scan-time input and the physical obstacle
 test await the operator run. Keep `navigation_admitted=false` and
 `powered_motion_authorized=false`. The v13 braking defect remains open.
+
+---
+
+## 2026-11-30 — Live Jazzy outcome and continuation
+
+**FACT — operator report.** 772 scans, 771 available input TF; 16 FREE → LETHAL transitions and 11 of those returned to FREE, 5 remained lethal. Board-specific attribution needs raw scan/snapshot review. All lifecycle transitions succeeded through FINALIZED. Costmap hung after SIGINT/SIGTERM and required SIGKILL (exit -9). Overall FAIL, CHILD_SHUTDOWN_NOT_CLEAN. Launcher exit 1, LD19 exit 0, final graph EMPTY, both device ports released. The last log line is “Destroying bond (local_costmap) to lifecycle manager.” Root cause unproven.
+
+Evidence: `/home/elwis/.local/state/sie/evidence/step75_6d_local_costmap_0uslxv__`. Deployment: `/home/elwis/.local/state/sie/deployments/step75_5b_local-costmap-v2.msCWTf`. Published source `4c7a0cfbf3fe16f5ea77025b28878a2f71a5fd67`. Preserve original FAIL. Codex requested evidence copy; completion not confirmed. No new fix published. Next: review the retained files, minimally fix shutdown, verify synthetic target Jazzy process exit and empty graph without sensor/UART/actuator access. Do not repeat physical target test unless regression warrants it. [Current mission and continuation](../handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#2026-11-30--apartment-exploration-mvp-continuation-checkpoint).
