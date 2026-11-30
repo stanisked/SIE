@@ -92,10 +92,54 @@ plot for visual review. Ctrl+C cancels and retains partial Pi evidence.
 The earlier sector diagnostic below remains available for historical
 or separately requested checks.
 
-After the operator confirms the visual result, prepare an isolated
-SLAM Toolbox run using the v2 transform and raw LD19 topic. Recheck
-scan-time TF and actual mapper acceptance in that run. Navigation
-admission and powered motion remain false.
+**FACT — completed sweep.** The operator accepted visual coverage in
+all 72 five-degree sectors. The verified laptop copy of
+`step75_ld19_sweep_1796051541_43347` has 706 scans and 321,469 valid
+endpoints, with zero at or within 0.45 m. All 18 manifest entries
+passed SHA-256 verification. The manifest SHA-256 is
+`252ae0284d256c54b6c6134e2e648fff8eeb6384df8f692987a919019561989c`.
+The launcher exited 0, the static TF process shut down on SIGINT
+with exit 0, the boot session was unchanged, the ROS graph was empty,
+and both serial owner lists were empty. The static receipt shows
+translation `[-0.225, 0.0, 0.430]` m with identity quaternion.
+The separate 40-scan baseline and original timeout result remain
+historical evidence.
+
+### Isolated motor-off mapping
+
+**DECISION.** Reuse the accepted v1 mapping architecture and the
+existing wheel odometry configuration. Use the candidate v2
+`base_link → ld19_sensor` transform and feed SLAM Toolbox 2.8.5
+`/sie/lidar/scan_raw` on the isolated Pi Jazzy domain 196.
+The established native receipt audit verifies the three TF
+authorities at the existing edges. The new static publisher is
+`/sie_ld19_mount_v2_candidate_tf`. Self-body filtering is disabled.
+
+Physically disconnect traction power. Keep the cart stationary
+until the startup map and odometry are ready. Use a clear indoor
+route under direct operator control and account for obstacles below
+the LD19 scan plane. From the updated laptop checkout, run:
+
+```bash
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh ld19-mount-v2-map
+```
+
+Type `GO` and roll the cart slowly by hand along the route. Stop
+fully, then type `DONE`. The recorder saves a map after the final
+stationary interval. It records scan-time TF coverage, wheel and
+map-frame trajectories, scan-stamped mapper poses and the initial
+and final occupancy grids. Map growth is recorded for review.
+The session requires actual wheel movement and a matching mapper pose
+with scan-time TF during the route. There is no prescribed route
+length, turn, or minimum area increase. Ctrl+C aborts and retains
+partial evidence.
+
+The private Pi evidence path is printed at startup. The map is
+`final_occupancy_grid.json`. After shutdown check the printed deployment
+directory for `graph-after-ld19.json` and
+`device-owners-after-shutdown.json`. A successful mapper report and
+launcher exit 0 are required for a clean run. Navigation admission
+and powered motion remain false.
 
 ### Detailed sector diagnostic
 

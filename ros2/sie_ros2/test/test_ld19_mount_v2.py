@@ -52,6 +52,51 @@ def test_v2_tf_preserves_datum_and_polygon_blocks_application():
         validate_profile(profile, historical, baseline)
 
 
+def test_v2_mapper_uses_versioned_candidate_and_explicit_native_authority(tmp_path, monkeypatch):
+    pytest.importorskip("rclpy")
+    import yaml
+    from tools.diagnostics import step75_5a_slam as slam
+
+    package = tmp_path / "installed_slam"
+    (package / "config").mkdir(parents=True)
+    (package / "config/mapper_params_online_async.yaml").write_text(
+        "slam_toolbox:\n  ros__parameters:\n    transform_timeout: 0.2\n    map_update_interval: 5.0\n")
+    (package / "package.xml").write_text("<package><version>2.8.5</version></package>")
+    monkeypatch.setattr(slam, "get_package_share_path", lambda _name: package)
+    monkeypatch.setattr(slam, "get_package_prefix", lambda _name: "/opt/ros/jazzy")
+    monkeypatch.setenv("ROS_DISTRO", "jazzy")
+    config, _, tf, _ = slam.config(ROOT, tmp_path, mount_v2=True)
+    params = yaml.safe_load(config.read_text())["slam_toolbox"]["ros__parameters"]
+    assert params["scan_topic"] == slam.SCAN and not params["use_sim_time"]
+    assert tf["translation_xyz_m"] == [-.225, 0., .430] and tf["rpy_rad"] == [0., 0., 0.]
+    assert slam.mount_command(tf)[-1] == "__node:=sie_ld19_mount_v2_candidate_tf"
+    assert (tmp_path / "robot_geometry_footprint_v2.json").read_bytes() == (
+        CONFIG / "robot_geometry_footprint_v2.json").read_bytes()
+
+
+@pytest.mark.parametrize("owner", ["/sie_ld19_mount_v2_candidate_tf", "/sie_step754_ld19_candidate_tf"])
+def test_v2_mapper_rejects_old_static_tf_authority(tmp_path, owner):
+    rclpy = pytest.importorskip("rclpy")
+    from tools.diagnostics import step75_5a_slam as slam
+
+    rclpy.init(args=[])
+    mount = slam.load_mount(ROOT, tmp_path, mount_v2=True)
+    check = slam.Check(slam.MOUNT_V2_MAP, mount, tmp_path, None, native_tf_audit=True)
+    try:
+        assert check.manual.free_route
+        assert check.scan_topic == slam.SCAN and slam.FILTERED_SCAN in check.inventory()
+        gid = "ab" * 16
+        check.tf_endpoints["/tf_static"][gid] = owner
+        check.attribute_tf("/tf_static", slam.MOUNT_EDGE, 1, gid)
+        if owner == slam.STATIC:
+            assert check.failure.startswith("UNEXPECTED_TF_AUTHORITY:")
+        else:
+            assert not check.failure and check.edge_owners[slam.MOUNT_EDGE] == {owner}
+    finally:
+        check.destroy_node()
+        rclpy.try_shutdown()
+
+
 @pytest.mark.parametrize("changed", [
     {"rearward_m": .025}, {"window_height_m": .222}, {"pitch_deg": 2},
     {"outside_objects_excluded_in_clear_radius": False}, {"installed_envelope_within_v1_polygon": False},

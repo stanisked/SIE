@@ -1555,8 +1555,10 @@ evidence. The revised diagnostic candidate uses an axle-frame
 translation of `[-0.225, 0, 0.430]` m and nominal zero RPY. Its 0.465 m
 scan plane limits low-obstacle visibility. The old LD19 TF and
 camera–LiDAR extrinsics are mount-incompatible. Preserve camera-only
-calibration and qualify the new raw scan and isolated static TF before
-separate mapper integration.
+calibration. The operator accepted the completed v2 raw sweep for the
+practical MVP. Its static TF, launcher shutdown and serial release were
+verified from the copied evidence. Isolated motor-off v2 mapping is
+prepared and awaits the operator run.
 [Revised geometry and operator qualification](docs/diagnostics/robot_geometry_footprint_v2.md)
 
 **FACT / operator report.** The Step 72 replay on 2026-11-26 reported 53/53

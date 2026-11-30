@@ -23,6 +23,7 @@ from lifecycle_msgs.msg import State, Transition
 from lifecycle_msgs.srv import ChangeState, GetState
 from nav_msgs.msg import OccupancyGrid, Odometry
 import rclpy
+from rclpy.signals import SignalHandlerOptions
 from rclpy.action.graph import get_action_names_and_types
 from rclpy.node import Node
 from rclpy.qos import DurabilityPolicy, QoSProfile, QoSCompatibility, qos_check_compatible, qos_profile_sensor_data
@@ -54,7 +55,8 @@ TF_AUTHORITIES = {"/tf": {ODOM_EDGE: CHECK, MAP_EDGE: MAPPER}, "/tf_static": {MO
 NS = 1_000_000_000
 # Broad domain/clock guard for a bounded smoke test, independent of acquisition age.
 MAX_HEADER_OFFSET_NS = 2 * NS
-LIVE_MODES = ("live", "manual", "global-plan", "self-body-filter", "self-body-attribution")
+MOUNT_V2_MAP = "ld19-mount-v2-map"
+LIVE_MODES = ("live", "manual", "global-plan", "self-body-filter", "self-body-attribution", MOUNT_V2_MAP)
 # Jazzy DDS can discover the endpoint GID before linking it to a ROS node.
 DDS_UNRESOLVED = {"_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_", "_CREATED_BY_BARE_DDS_APP_"}
 
@@ -113,7 +115,29 @@ def run_text(command, *, cwd=None):
     return subprocess.check_output(command, cwd=cwd, text=True, timeout=5).strip()
 
 
-def config(source, evidence, *, scan_topic=SCAN):
+def load_mount(source, evidence, *, mount_v2=False):
+    profile = source / "ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v1.json"
+    prior = profile.read_bytes()
+    geometry = json.loads(prior)
+    if mount_v2:
+        if __package__:
+            from .step75_4v2.qualification import PROFILE, validate_profile
+        else:
+            from step75_4v2.qualification import PROFILE, validate_profile
+        candidate = (ROOT / profile.relative_to(source).with_name(PROFILE)).read_bytes()
+        tf = validate_profile(json.loads(candidate), geometry, prior)
+        (evidence / PROFILE).write_bytes(candidate)
+        return tf
+    if (geometry["status"] != "ROBOT_GEOMETRY_AND_FOOTPRINT_MOTOR_OFF_QUALIFIED"
+            or geometry["navigation_admitted"] or geometry["powered_motion_authorized"]):
+        raise ValueError("GEOMETRY_PROFILE_NOT_QUALIFIED_FOR_MOTOR_OFF")
+    tf = geometry["ld19_mount"]["candidate_static_tf"]
+    if (tf["parent_frame_id"], tf["child_frame_id"]) != MOUNT_EDGE:
+        raise ValueError("UNEXPECTED_GEOMETRY_FRAMES")
+    return tf
+
+
+def config(source, evidence, *, scan_topic=SCAN, mount_v2=False):
     package = get_package_share_path("slam_toolbox")
     default_path = package / "config/mapper_params_online_async.yaml"
     baseline = yaml.safe_load(default_path.read_text())
@@ -129,14 +153,7 @@ def config(source, evidence, *, scan_topic=SCAN):
     interval = parameters["map_update_interval"]
     if not math.isfinite(interval) or not 0 < interval <= 30:
         raise ValueError("UNSUPPORTED_MAPPER_UPDATE_INTERVAL")
-    profile = source / "ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v1.json"
-    geometry = json.loads(profile.read_text())
-    if (geometry["status"] != "ROBOT_GEOMETRY_AND_FOOTPRINT_MOTOR_OFF_QUALIFIED"
-            or geometry["navigation_admitted"] or geometry["powered_motion_authorized"]):
-        raise ValueError("GEOMETRY_PROFILE_NOT_QUALIFIED_FOR_MOTOR_OFF")
-    tf = geometry["ld19_mount"]["candidate_static_tf"]
-    if (tf["parent_frame_id"], tf["child_frame_id"]) != MOUNT_EDGE:
-        raise ValueError("UNEXPECTED_GEOMETRY_FRAMES")
+    tf = load_mount(source, evidence, mount_v2=mount_v2)
     deb = subprocess.run(
         ["dpkg-query", "-W", "-f=${Version}", f"ros-{os.environ['ROS_DISTRO']}-slam-toolbox"],
         capture_output=True, text=True, timeout=5,
@@ -204,6 +221,10 @@ class Processes:
         return {name: {"signals": [], "exit_code": exit_code, "drain_requested": True}}, exit_code == 0
 
 
+def static_owner(mount):
+    return "/" + (mount or {}).get("proposed_diagnostic_authority_node", STATIC.lstrip("/"))
+
+
 class Check(Node):
     def __init__(self, mode, mount, evidence, expected_boot, native_tf_audit=False):
         super().__init__(CHECK.lstrip("/"), parameter_overrides=[])
@@ -213,13 +234,13 @@ class Check(Node):
         self.self_body = None
         self.attribution = None
         self.scan_topic = FILTERED_SCAN if mode == "self-body-filter" else SCAN
-        if mode == "manual":
+        if mode in ("manual", MOUNT_V2_MAP):
             if __package__:
                 from .step75_5c_manual import ManualEvidence
             else:
                 from step75_5c_manual import ManualEvidence
 
-            self.manual = ManualEvidence(evidence)
+            self.manual = ManualEvidence(evidence, free_route=mode == MOUNT_V2_MAP)
         self.evidence = evidence
         self.expected_boot = expected_boot
         self.mount = mount
@@ -272,6 +293,8 @@ class Check(Node):
         topics = (SCAN, "/odom", WHEEL_TF, "/tf", "/tf_static", "/map", "/pose", "/clock", "/cmd_vel")
         if self.scan_topic != SCAN:
             topics += (self.scan_topic,)
+        elif self.mode == MOUNT_V2_MAP:
+            topics += (FILTERED_SCAN,)
         return {topic: [{
             "node": full_name(ep), "type": ep.topic_type,
             "gid": bytes(ep.endpoint_gid).hex(),
@@ -405,7 +428,8 @@ class Check(Node):
         return current
 
     def attribute_tf(self, topic, pair, stamp, gid):
-        expected = TF_AUTHORITIES.get(topic, {}).get(pair)
+        expected = (static_owner(self.mount) if (topic, pair) == ("/tf_static", MOUNT_EDGE)
+                    else TF_AUTHORITIES.get(topic, {}).get(pair))
         if expected is None:
             self.refuse(f"UNEXPECTED_TF_EDGE:{topic}:{pair}")
             return
@@ -727,7 +751,7 @@ def mount_command(mount):
     for option, value in zip(("x", "y", "z", "roll", "pitch", "yaw"), [*xyz, *rpy]):
         command.extend([f"--{option}", str(value)])
     return command + ["--frame-id", MOUNT_EDGE[0], "--child-frame-id", MOUNT_EDGE[1],
-                      "--ros-args", "-r", f"__node:={STATIC.lstrip('/')}"]
+                      "--ros-args", "-r", f"__node:={static_owner(mount).lstrip('/')}"]
 
 
 def live_uart_status(source, evidence_path, expected_boot=None):
@@ -884,7 +908,7 @@ def run(mode, source, check, processes, mapper_yaml, timeout, *, attribution_set
         **empty, SCAN: [LD19 if live else CHECK], "/odom": [WHEEL] if live else [],
         WHEEL_TF: ([WHEEL if live else CHECK] if has_wheel_tf else []),
         "/tf": [CHECK, MAPPER] if has_wheel_tf else [MAPPER],
-        "/tf_static": [STATIC], "/map": [MAPPER], "/pose": [MAPPER],
+        "/tf_static": [static_owner(check.mount)], "/map": [MAPPER], "/pose": [MAPPER],
     }
     if mode == "self-body-filter":
         mapping[check.scan_topic] = [CHECK]
@@ -927,8 +951,8 @@ def run(mode, source, check, processes, mapper_yaml, timeout, *, attribution_set
             from step75_5c_manual import run_operator_phases
 
         def pump(seconds, condition, timeout_reason):
-            deadline = time.monotonic() + seconds
-            while (remaining := deadline - time.monotonic()) > 0:
+            deadline = None if seconds is None else time.monotonic() + seconds
+            while (remaining := 1.0 if deadline is None else deadline - time.monotonic()) > 0:
                 if spin(check, processes, min(1.0, remaining), condition=condition, tick=tick):
                     check.check_graph(mapping)
                     return
@@ -1001,9 +1025,10 @@ def main():
     parser.add_argument("--attribution-reader", type=Path)
     args = parser.parse_args()
     live = args.mode in LIVE_MODES
-    if live:
+    mount_v2 = args.mode == MOUNT_V2_MAP
+    if live and not mount_v2:
         parser.error("Blocked for the revised LD19 mount: this live diagnostic embeds the historical v1 geometry")
-    if args.mode in {"manual", "global-plan", "self-body-attribution"} and not sys.stdin.isatty():
+    if mount_v2 and not sys.stdin.isatty():
         parser.error("This mode requires an interactive operator terminal")
     if os.environ.get("ROS_DISTRO") == "jazzy" and args.tf_audit_executable is None:
         parser.error("Jazzy requires --tf-audit-executable for message-level TF attribution")
@@ -1019,7 +1044,8 @@ def main():
 
     os.umask(0o077)
     args.evidence_root.mkdir(parents=True, exist_ok=True)
-    prefix = ("step75_6c_attribution_" if args.mode == "self-body-attribution" else
+    prefix = ("step75_ld19_mount_v2_map_" if mount_v2 else
+              "step75_6c_attribution_" if args.mode == "self-body-attribution" else
               "step75_6c_" if args.mode in {"global-plan", "self-body-filter"} else "step75_5a_")
     evidence = Path(tempfile.mkdtemp(prefix=prefix, dir=args.evidence_root.resolve()))
     source = args.source.resolve()
@@ -1037,6 +1063,12 @@ def main():
         "ld19_header_provenance": ("DRIVER_CONVERSION_HOST_ROS_TIME" if live else "SYNTHETIC_SYSTEM_TIME"),
         "navigation_admitted": False, "powered_motion_authorized": False, "expected_boot": args.expected_boot,
     }
+    if mount_v2:
+        def cancel(signum, _frame):
+            raise KeyboardInterrupt(signal.Signals(signum).name)
+
+        for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+            signal.signal(sig, cancel)
     try:
         for key in ("ROS_LOCALHOST_ONLY", "ROS_STATIC_PEERS", "ROS_DISCOVERY_SERVER", "ROS_NAMESPACE"):
             os.environ.pop(key, None)
@@ -1068,10 +1100,11 @@ def main():
             pinned_boot = status["boot_session_id"]
             summary["expected_boot"] = pinned_boot
         scan_topic = FILTERED_SCAN if args.mode == "self-body-filter" else SCAN
-        mapper_yaml, timeout, mount, summary["slam_toolbox"] = config(source, evidence, scan_topic=scan_topic)
+        mapper_yaml, timeout, mount, summary["slam_toolbox"] = config(
+            source, evidence, scan_topic=scan_topic, mount_v2=mount_v2)
         summary["mapper_scan_topic"] = scan_topic
         summary["mapper_tf_timeout_s"] = timeout
-        rclpy.init(args=[])
+        rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO if mount_v2 else None)
         check = Check(args.mode, mount, evidence, pinned_boot, bool(args.tf_audit_executable))
         if args.tf_audit_executable:
             binary = args.tf_audit_executable.resolve(strict=True)
@@ -1088,6 +1121,9 @@ def main():
     except (Exception, KeyboardInterrupt) as exc:
         refusal.append(f"{type(exc).__name__}:{exc}" if str(exc) else type(exc).__name__)
     finally:
+        if mount_v2:
+            for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                signal.signal(sig, signal.SIG_IGN)
         if check is not None:
             check.collect = False
             if check.self_body is not None:

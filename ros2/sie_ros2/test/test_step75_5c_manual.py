@@ -112,3 +112,41 @@ def test_operator_protocol_uses_fresh_stationary_endpoints_and_records_phases(tm
         manual.INITIAL, manual.FORWARD, manual.TURNS, manual.FINAL,
     ]
     assert evidence.complete
+
+
+def test_v2_operator_records_single_route_without_a_map_growth_requirement(tmp_path, monkeypatch):
+    evidence = manual.ManualEvidence(tmp_path, free_route=True)
+    check = Obj(manual=evidence, pose_stamps={10})
+    commands = iter(("GO\n", "DONE\n"))
+    monkeypatch.setattr(manual.select, "select", lambda *_: ([manual.sys.stdin], [], []))
+    monkeypatch.setattr(manual.sys, "stdin", Obj(readline=lambda: next(commands)))
+    monkeypatch.setattr(manual.time, "monotonic_ns", lambda: 5_000_000_000)
+    move = Obj(translation=vec(), rotation=pose().orientation)
+
+    def pump(seconds, condition, reason):
+        if reason == "MANUAL_STATIONARY_BASELINE_TIMEOUT":
+            grid(evidence, 10, [0, -1, -1])
+            evidence.scanned_map_pose(11, manual.INITIAL, move)
+            assert evidence.odometry(odom(12), 1_000_000_000) is None
+            assert evidence.odometry(odom(13), 5_000_000_000) is None
+        elif reason == "MANUAL_STATIONARY_FINISH_TIMEOUT":
+            assert evidence.odometry(odom(30, yaw=.5), 1_000_000_000) is None
+            assert evidence.odometry(odom(31, yaw=.5), 5_000_000_000) is None
+            grid(evidence, 32, [0, -1, -1])
+        else:
+            assert seconds is None
+            if evidence.phase == manual.FREE_ROUTE:
+                assert evidence.odometry(odom(20, yaw=.5, turn=.2), 5_000_000_000) is None
+                assert evidence.scanned_map_pose(20, manual.FREE_ROUTE, move) is None
+                assert evidence.mapper_pose(Obj(header=header(20, "map"),
+                                                pose=Obj(pose=pose(yaw=.5), covariance=[0.] * 36))) is None
+        assert condition()
+
+    manual.run_operator_phases(check, pump)
+    assert [event["phase"] for event in evidence.events] == [manual.INITIAL, manual.FREE_ROUTE, manual.FINAL]
+    reasons = []
+    report = evidence.write({20: {"phase": manual.FREE_ROUTE, "input_tf": "AVAILABLE", "map_tf": True}}, reasons)
+    assert reasons == []
+    assert report["manual_route_motion_samples"] == report["manual_verified_motion_slam_poses"] == 1
+    assert report["manual_known_cells_delta"] == 0
+    assert json.loads((tmp_path / "final_occupancy_grid.json").read_text())["data"] == [0, -1, -1]

@@ -698,7 +698,15 @@ during capture.
 target-free scans, zero near returns or persistent reflections, and
 both ports released in `step75_ld19_mount_v2.hGdH5e`. Preserve the
 original timeout-only `BLOCKED` result and reuse that baseline.
-Record a single operator-controlled raw target sweep for laptop visual
-review. Prepare the revised-transform SLAM Toolbox integration once
-that observation has been reviewed.
+The completed operator-controlled sweep was visually accepted across
+all 72 five-degree sectors. The checked laptop copy has 706 scans,
+321,469 valid endpoints and zero endpoints at or within 0.45 m.
+All 18 checksums passed. The launcher and static publisher exited 0,
+the ROS graph was empty and both serial devices were released.
 [Practical v2 operator command](../diagnostics/robot_geometry_footprint_v2.md#practical-mvp-raw-sweep)
+
+**NEXT.** The isolated v2 mapping mode reuses the Step 75.5 pipeline
+with raw LD19, its v2 static TF and continuous wheel odometry. One
+operator-controlled `GO`/`DONE` route records a final occupancy grid
+and scan-time evidence. Physical verification remains pending.
+[V2 mapping operator command](../diagnostics/robot_geometry_footprint_v2.md#isolated-motor-off-mapping)

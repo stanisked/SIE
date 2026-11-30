@@ -8,6 +8,7 @@ import time
 INITIAL = "initial_stationary"
 FORWARD = "manual_forward"
 TURNS = "manual_turns"
+FREE_ROUTE = "manual_route"
 FINAL = "final_stationary"
 MOVING = (FORWARD, TURNS)
 STATIONARY_WINDOW_NS = 2_000_000_000
@@ -37,8 +38,9 @@ def finite_pose(pose):
 
 
 class ManualEvidence:
-    def __init__(self, evidence):
+    def __init__(self, evidence, *, free_route=False):
         self.evidence = evidence
+        self.free_route = free_route
         self.phase = None
         self.odom = {}
         self.map_trajectory = {}
@@ -158,9 +160,12 @@ class ManualEvidence:
 
         forward = sum(row["phase"] == FORWARD and row["linear_m_s"][0] > 0 for row in self.odom.values())
         turning = sum(row["phase"] == TURNS and row["angular_rad_s"][2] != 0 for row in self.odom.values())
+        moving_phases = (FREE_ROUTE,) if self.free_route else MOVING
+        route_motion = sum(row["phase"] == FREE_ROUTE and any(row["linear_m_s"] + row["angular_rad_s"])
+                           for row in self.odom.values())
         localized = {
             row["stamp_ns"] for row in self.mapper_poses
-            if row["stamp_ns"] in self.map_trajectory and scans[row["stamp_ns"]]["phase"] in MOVING
+            if row["stamp_ns"] in self.map_trajectory and scans[row["stamp_ns"]]["phase"] in moving_phases
         }
         known_cells_delta = None
         if (self.initial_grid is not None and self.final_grid is not None
@@ -169,26 +174,29 @@ class ManualEvidence:
         if not self.complete and not refusal:
             refusal.append("MANUAL_PHASES_INCOMPLETE")
         if self.complete:
-            if not forward or not turning:
+            if self.free_route and not route_motion:
+                refusal.append("MANUAL_ROUTE_MOVEMENT_NOT_OBSERVED")
+            if not self.free_route and (not forward or not turning):
                 refusal.append("MANUAL_FORWARD_OR_TURN_EVIDENCE_MISSING")
             if not localized:
                 refusal.append("MANUAL_SCAN_STAMPED_LOCALIZATION_MISSING")
-            if known_cells_delta is None or known_cells_delta <= 0:
+            if not self.free_route and (known_cells_delta is None or known_cells_delta <= 0):
                 refusal.append("MANUAL_KNOWN_MAP_COVERAGE_INCREASE_NOT_OBSERVED")
         phase_lookups = {}
-        for phase in (INITIAL, FORWARD, TURNS, FINAL):
+        for phase in (INITIAL, *moving_phases, FINAL):
             records = [row for row in scans.values() if row["phase"] == phase]
             phase_lookups[phase] = {
                 "scans": len(records),
                 "scan_time_input_tf_available": sum(row["input_tf"] == "AVAILABLE" for row in records),
                 "scan_time_full_chain": sum(bool(row["map_tf"]) for row in records),
             }
-        if self.complete and any(phase_lookups[phase]["scan_time_full_chain"] == 0 for phase in MOVING):
+        if self.complete and any(phase_lookups[phase]["scan_time_full_chain"] == 0 for phase in moving_phases):
             refusal.append("MANUAL_MOTION_PHASE_SCAN_TIME_TF_MISSING")
         return {
             "manual_phases_complete": self.complete,
             "manual_forward_samples": forward,
             "manual_turning_samples": turning,
+            **({"manual_route_motion_samples": route_motion} if self.free_route else {}),
             "manual_odom_poses": len(self.odom),
             "manual_map_frame_poses": len(self.map_trajectory),
             "manual_verified_motion_slam_poses": len(localized),
@@ -216,17 +224,23 @@ def run_operator_phases(check, pump):
     pump(30, lambda: manual.stationary_ready(time.monotonic_ns()) and manual.baseline_map_ready()
          and bool(check.pose_stamps) and bool(manual.map_trajectory),
          "MANUAL_STATIONARY_BASELINE_TIMEOUT")
-    print("Type GO before manually rolling forward along the planned clear indoor segment.", flush=True)
-    pump(60, lambda: await_command("GO"), "MANUAL_GO_TIMEOUT")
+    print("Type GO before moving the cart by hand along the clear indoor route." if manual.free_route else
+          "Type GO before manually rolling forward along the planned clear indoor segment.", flush=True)
+    pump(None if manual.free_route else 60, lambda: await_command("GO"), "MANUAL_GO_TIMEOUT")
     if not manual.stationary_ready(time.monotonic_ns()):
         raise RuntimeError("MANUAL_STATIONARY_BASELINE_STALE")
     manual.initial_grid = manual.latest_grid
-    manual.enter(FORWARD, "GO")
-    print("Manually roll forward, then stop and type TURN.", flush=True)
-    pump(90, lambda: await_command("TURN"), "MANUAL_FORWARD_TIMEOUT")
-    manual.enter(TURNS, "TURN")
-    print("Manually make the planned slow turns, then stop and type DONE.", flush=True)
-    pump(90, lambda: await_command("DONE"), "MANUAL_TURNS_TIMEOUT")
+    if manual.free_route:
+        manual.enter(FREE_ROUTE, "GO")
+        print("Move the cart slowly by hand. Bring it to a full stop, then type DONE.", flush=True)
+        pump(None, lambda: await_command("DONE"), None)
+    else:
+        manual.enter(FORWARD, "GO")
+        print("Manually roll forward, then stop and type TURN.", flush=True)
+        pump(90, lambda: await_command("TURN"), "MANUAL_FORWARD_TIMEOUT")
+        manual.enter(TURNS, "TURN")
+        print("Manually make the planned slow turns, then stop and type DONE.", flush=True)
+        pump(90, lambda: await_command("DONE"), "MANUAL_TURNS_TIMEOUT")
     manual.enter(FINAL, "DONE")
     manual.finish_cutoff_ns = next(reversed(manual.odom), 0)
     print("Keep the cart stationary while the final map is captured.", flush=True)
