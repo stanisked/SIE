@@ -152,6 +152,14 @@ If a conflict cannot be resolved from repository evidence, stop and report the e
 
 The owner-approved [Fundamental Architecture Principles](PROJECT_CONTEXT.md#fundamental-architecture-principles) apply across SIE, including future development. Follow the distinction between Surface-Level Association and Entity-Level Association when evaluating complementary source evidence.
 
+**DECISION — `OWNER_APPROVED`, 2026-12-01.** The mandatory
+[NO RESTRICTIONS rule](PROJECT_CONTEXT.md#no-restrictions) applies to every
+implementation and code review. Explicitly check for artificial operational,
+architectural, functional, and experimental restrictions. Preserve essential
+physical safety mechanisms and require explicit owner approval before adding
+any restriction.
+[ARCH-014](docs/architecture/SIE_RULES.md#arch-014)
+
 The owner-approved [Knowledge Architecture Principles](PROJECT_CONTEXT.md#knowledge-architecture-principles) define Knowledge, distinguish its categories, and describe how SIE identifies and fills a knowledge gap within the existing evidence and authorization boundaries.
 
 The owner-approved [Responsible Autonomy and Decision Governance Principles](PROJECT_CONTEXT.md#responsible-autonomy-and-decision-governance-principles) define how safety, binding constraints, authorization, and human oversight govern autonomous decisions. Apply them within the existing ARCH-006 responsibilities and runtime safety boundaries.

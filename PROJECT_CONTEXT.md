@@ -1452,6 +1452,21 @@ safety retain their existing roles.
 [Responsible Autonomy and Decision Governance Principles](#responsible-autonomy-and-decision-governance-principles) ·
 [Task-Sufficient Accuracy over Component-Level Precision](#task-sufficient-accuracy-over-component-level-precision)
 
+## NO RESTRICTIONS
+
+**DECISION — `OWNER_APPROVED`, 2026-12-01.** This rule applies throughout
+SIE, including operations, architecture, functionality, and experiments.
+
+- Do not introduce artificial operational, architectural, functional, or
+  experimental restrictions.
+- Preserve essential physical safety mechanisms.
+- Obtain explicit project-owner approval before adding any restriction.
+
+Every implementation and code review must explicitly check and enforce
+this rule. The existing approved architecture, authorization boundaries,
+and physical safety requirements remain in force.
+[Normative rule ARCH-014](docs/architecture/SIE_RULES.md#arch-014)
+
 ## Fundamental Architecture Baseline
 
 **DECISION — `OWNER_APPROVED`, 2026-11-27.** The fundamental architecture
@@ -1466,6 +1481,7 @@ name is SIE, Spatial Intelligence Engine, pronounced SEE.
 - [Experience, Learning and Controlled Evolution](#experience-learning-and-controlled-evolution)
 - [Task-Sufficient Accuracy over Component-Level Precision](#task-sufficient-accuracy-over-component-level-precision)
 - [Hardware Independence and Capability-Aware Adaptation](#hardware-independence-and-capability-aware-adaptation)
+- [NO RESTRICTIONS](#no-restrictions)
 
 ## MVP Continuation Checkpoint
 
@@ -2158,6 +2174,7 @@ This remains a proposed operational MVP. The later separate supervised trial doe
 
 | Date | Change |
 | --- | --- |
+| 2026-12-01 | Recorded the owner-approved NO RESTRICTIONS rule and its mandatory enforcement in implementation and code review. |
 | 2026-11-29 | Replayed both verified LD19 captures, implemented a stationary provisional filter, and retained the residual occupied footprint cell and all prior failures. |
 | 2026-11-28 | Closed Step 75.5c manual motor-off mapping and recorded the Step 75.6 Nav2 architecture and dependency audit. |
 | 2026-11-28 | Closed Step 75.6a planner dependency qualification and recorded the Step 75.6b workstation planner smoke test on the verified map. |

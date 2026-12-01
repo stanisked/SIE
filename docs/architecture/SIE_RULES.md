@@ -377,6 +377,34 @@ MUST be traceable to originating observations through Evidence Graph.
 
 ---
 
+## ARCH-014
+
+### Title
+
+NO RESTRICTIONS
+
+### Status
+
+Approved by the project owner on 2026-12-01.
+
+### Level
+
+MUST
+
+### Requirement
+
+SIE MUST NOT introduce artificial operational, architectural, functional,
+or experimental restrictions. Essential physical safety mechanisms MUST
+be preserved. Any additional restriction MUST have explicit project-owner
+approval before introduction.
+
+Every implementation and code review MUST explicitly enforce this rule.
+Existing approved architecture, authorization boundaries, and physical
+safety requirements continue to apply.
+[Owner decision](../../PROJECT_CONTEXT.md#no-restrictions)
+
+---
+
 # 5. Data Model Rules
 
 Reference:

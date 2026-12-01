@@ -181,6 +181,11 @@ Implementation convenience is not sufficient reason to bypass this lifecycle or 
 
 ## Working rules
 
+- Explicitly enforce the owner-approved [NO RESTRICTIONS rule](PROJECT_CONTEXT.md#no-restrictions)
+  in every implementation and code review. Do not introduce artificial
+  operational, architectural, functional, or experimental restrictions.
+  Preserve essential physical safety mechanisms and require explicit
+  project-owner approval before adding any restriction.
 - Inspect the working tree and relevant files before editing.
 - Before proposing a Raspberry Pi or cart test, check the operator's stated
   available people, equipment and setup. Do not request a scene the operator

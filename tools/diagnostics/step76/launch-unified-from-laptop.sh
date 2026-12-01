@@ -30,4 +30,5 @@ ssh -t "$host" "set -e; cd '$stage';
   unset ROS_DISCOVERY_SERVER ROS_STATIC_PEERS ROS_LOCALHOST_ONLY;
   export ROS_DOMAIN_ID=199 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST;
   export SIE_STEP76_SOURCE_COMMIT='$commit' SIE_STEP76_ARCHIVE_SHA256='$digest';
-  PYTHONPATH=\$PWD/ros2/sie_ros2:\$PWD python3 -m tools.diagnostics.step76.qualify_unified --traction-power-disconnected"
+  PYTHONPATH=\"\$PWD/ros2/sie_ros2:\$PWD\${PYTHONPATH:+:\$PYTHONPATH}\" \
+    /usr/bin/python3 -m tools.diagnostics.step76.qualify_unified --traction-power-disconnected"
