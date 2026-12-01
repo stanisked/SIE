@@ -42,7 +42,7 @@
 #include "continuous_wheel_control.h"
 
 #if defined(SIE_STEP76_4_POWERED) && SIE_STEP76_4_POWERED
-constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_3_loaded_continuous";
+constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_4_continuous_traction";
 constexpr bool CONTINUOUS_DRIVE_OUTPUT_ENABLED = true;
 #else
 constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_1_disarmed_relocation";
@@ -218,6 +218,8 @@ constexpr int LEFT_RUN_PWM_AT_MAX = 135;
 // In-place turns have higher scrub resistance than straight travel.
 // Keep both wheels above this loaded sustain level only during turns.
 constexpr int TURN_SUSTAIN_PWM = 180;
+// The previous micro-turn controller used 165 for the leading side.
+constexpr int TURN_LEADING_PWM = 165;
 
 // Approximate rolling feed-forward at very low target speed.
 constexpr int RIGHT_RUN_PWM_MIN = 115;
@@ -253,7 +255,7 @@ constexpr ContinuousWheelControl::LoadedProfile LOADED_CONTINUOUS_PROFILE{
     {LEFT_M_PER_COUNT, LEFT_RUN_PWM_MIN, LEFT_RUN_PWM_AT_MAX},
     BREAKAWAY_START_PWM, SHADOW_TURN_BREAKAWAY_START_PWM, BREAKAWAY_MAX_PWM, BREAKAWAY_PWM_STEP,
     BREAKAWAY_STEP_MS, BREAKAWAY_TIMEOUT_MS, BREAKAWAY_DETECT_COUNTS,
-    TURN_SUSTAIN_PWM, MAX_PROFILE_SPEED_M_S, TURN_MAX_PROFILE_SPEED_M_S,
+    TURN_SUSTAIN_PWM, TURN_LEADING_PWM, MAX_PROFILE_SPEED_M_S, TURN_MAX_PROFILE_SPEED_M_S,
     KP_SPEED, KI_SPEED, INTEGRAL_LIMIT, OVERSPEED_COAST_MARGIN_M_S,
     SYNC_GAIN, MAX_SYNC_CORRECTION_M_S, SYNC_PWM_GAIN_PER_M, MAX_SYNC_PWM_BOOST,
     CONTROL_PERIOD_MS, CONTROL_PERIOD_MS * STALL_CYCLES_LIMIT,
@@ -5511,8 +5513,8 @@ void sendContinuousStatus()
   const uint64_t now = continuousNowMs();
   xSemaphoreGive(continuousMutex);
 
-  char body[768];
-  const int length = snprintf(
+  char body[1152];
+  int length = snprintf(
       body, sizeof(body),
       "{\"version\":1,\"boot_session_id\":\"%.16s\",\"mode\":\"%s\","
       "\"epoch\":%" PRIu32 ",\"last_sequence\":%" PRIu32 ",\"device_ms\":\"%" PRIu64 "\","
@@ -5537,6 +5539,25 @@ void sendContinuousStatus()
   if (length < 0 || length >= static_cast<int>(sizeof(body))) {
     sendJson(500, "{\"reason\":\"CONTINUOUS_STATUS_FORMAT_ERROR\"}");
     return;
+  }
+  if (controller.mode() == ContinuousWheelControl::Mode::FAULT) {
+    // Fault-only details: do not enlarge routine active status transactions.
+    const auto &fault = controller.faultSnapshot();
+    const auto &r = fault.right;
+    const auto &l = fault.left;
+    const size_t remaining = sizeof(body) - static_cast<size_t>(length - 1);
+    const int extra = snprintf(body + length - 1, remaining,
+        ",\"fault_wheel\":\"%s\",\"fault_device_ms\":\"%" PRIu64 "\",\"fault_right\":{\"traction\":\"%s\","
+        "\"recovering\":%s,\"last_drive_pwm\":%d,\"filtered_mps\":%.5f,\"no_progress_ms\":\"%" PRIu64 "\"},"
+        "\"fault_left\":{\"traction\":\"%s\",\"recovering\":%s,\"last_drive_pwm\":%d,"
+        "\"filtered_mps\":%.5f,\"no_progress_ms\":\"%" PRIu64 "\"}}",
+        controller.faultWheel(), fault.device_ms, r.traction, r.recovering ? "true" : "false", r.last_drive_pwm,
+        r.filtered_mps, r.no_progress_ms, l.traction, l.recovering ? "true" : "false",
+        l.last_drive_pwm, l.filtered_mps, l.no_progress_ms);
+    if (extra < 0 || static_cast<size_t>(extra) >= remaining) {
+      sendJson(500, "{\"reason\":\"CONTINUOUS_STATUS_FORMAT_ERROR\"}");
+      return;
+    }
   }
   sendJson(200, String(body));
 }

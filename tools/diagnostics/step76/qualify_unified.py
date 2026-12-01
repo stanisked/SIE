@@ -31,7 +31,7 @@ REVERSAL_PHASE = "nav2_wheel_reversal_stop"
 STOP_PHASE = "operator_stop_with_pending_target"
 MEASURED_PHASES = {FORWARD_PHASE, ROTATE_PHASE, REVERSAL_PHASE, STOP_PHASE}
 APPLICATION_SHA256 = "611ac341fab43bcea214bd6b7dcd103d61099a4565eb5206f7131f780e64ec1d"
-SUPERVISED_APPLICATION_SHA256 = "fd5659e125976d519dc11b8b7c7635c29a5a78e09289594489b8d36ecfe68ea3"
+SUPERVISED_APPLICATION_SHA256 = "73d88ea26b4d9296f9bda9ad8500a4ca77c43191c0c077322d09d797742dbea2"  # Bind the actual v16.4 build before the powered retry.
 PHYSICAL_WINDOWS = {
     "physical_forward": (1, 1),
     "physical_steering": (1, 1),
@@ -297,19 +297,39 @@ def summarize_supervised(events):
             dt = (later["sample_monotonic_us"] - earlier["sample_monotonic_us"]) / 1e6
             for index, key in enumerate(("right_total_signed_ticks", "left_total_signed_ticks")):
                 rates[index].append((later[key] - earlier[key]) / dt)
-        require(any(right * signs[0] > 0 and left * signs[1] > 0
-                    for right, left in zip(*rates)), f"ENCODER_RESPONSE_MISSING:{phase}")
-        require(any(row["event"] == "active_status_verified"
-                    and row["state"]["right_applied_pwm"] * signs[0] > 0
-                    and row["state"]["left_applied_pwm"] * signs[1] > 0 for row in rows),
-                f"DRIVE_OUTPUT_EVIDENCE_MISSING:{phase}")
+        # A modulating controller need not drive both wheels on the same
+        # 100 ms sample or sparse CSTATUS snapshot. Report each response.
+        keys = ("right_total_signed_ticks", "left_total_signed_ticks")
+        require(len(samples) >= 2, f"ENCODER_RESPONSE_MISSING:{phase}")
+        net = [samples[-1][key] - samples[0][key] for key in keys]
+        require(all(delta * sign > 0 for delta, sign in zip(net, signs)),
+                f"ENCODER_RESPONSE_MISSING:{phase}")
+        drive_seen = [any(row["event"] == "active_status_verified"
+                          and row["state"][f"{side}_applied_pwm"] * sign > 0 for row in rows)
+                      for side, sign in zip(("right", "left"), signs)]
         observations[phase] = {
             "accepted_wheel_targets_ticks_s": sorted({
                 tuple(r["targets"]) for r in rows if r["event"] == "target_delivered"
             }),
             "measured_ticks_s": [stats(rate, 1) for rate in rates],
+            "net_signed_ticks": net,
+            "per_wheel_drive_status_seen": drive_seen,
         }
     return observations
+
+
+def capture_fault_tail(owner):
+    """Raw read-only tail; never feed a latched sample back into accepted odometry."""
+    owner.phase = "fault_tail"
+    end = time.monotonic() + 1.2  # Existing firmware settle observation window.
+    count = 0
+    while time.monotonic() < end:
+        _, sample = owner.request("WHEEL_ENCODERS_V1")
+        require(sample.boot_session_id == owner.boot, "FAULT_TAIL_BOOT_CHANGED")
+        owner.emit("raw_fault_tail", sample=sample, attempt=owner.session.last_attempt)
+        count += 1
+        time.sleep(0.06)
+    return count
 
 
 def qualify(root, disconnected, *, supervised=False):
@@ -329,6 +349,8 @@ def qualify(root, disconnected, *, supervised=False):
     errors = (OSError, ValueError, RuntimeError, subprocess.SubprocessError, ImportError, KeyboardInterrupt)
     try:
         require(disconnected or supervised, "TRACTION_POWER_DISCONNECT_NOT_CONFIRMED")
+        require(not supervised or SUPERVISED_APPLICATION_SHA256 is not None,
+                "SUPERVISED_APPLICATION_SHA256_UNBOUND")
         require(not supervised or sys.stdin.isatty(), "SUPERVISED_TRIAL_REQUIRES_OPERATOR_TERMINAL")
         require(os.environ.get("ROS_DOMAIN_ID") == DOMAIN
                 and os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") == "LOCALHOST"
@@ -430,9 +452,18 @@ def qualify(root, disconnected, *, supervised=False):
             except errors:
                 owner.mark_fatal()
                 report["failure_phase"] = owner.phase
+                if owner.boot is not None:
+                    report["boot_session_id"] = owner.boot
                 if owner.claim_attempted:
                     owner.phase = "fault_cleanup"
                     report["cleanup_stop_observed"] = owner.cleanup()
+                    if supervised:
+                        print("FAULT: disconnect traction power now. No further drive commands.", flush=True)
+                        if report["cleanup_stop_observed"]:
+                            try:
+                                report["raw_fault_tail_samples"] = capture_fault_tail(owner)
+                            except errors as tail_error:
+                                report["raw_fault_tail_error"] = f"{type(tail_error).__name__}:{tail_error}"
                 raise
     except errors as exc:
         report["result"] = "FAIL" if owner is not None and owner.claim_attempted else "BLOCKED"

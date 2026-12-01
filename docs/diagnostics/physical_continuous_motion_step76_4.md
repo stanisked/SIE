@@ -193,3 +193,87 @@ ssh -t elwis@100.70.100.29 \
 `navigation_admitted=false`, `powered_motion_authorized=false` for the
 general system. The supervised test requires the separate authorization
 above. The v13 braking defect remains open.
+
+## v16.3 failure and v16.4 source candidate (2026-12-01)
+
+**FACT — v16.3 remains FAIL.** Original Pi evidence:
+`/home/elwis/.local/state/sie/evidence/step76_4_supervised.rf2b6qp9`.
+Manifest `cf7615db3bc1a187d2d3de9f7e25b09d6cfd5c2348059bb8e8ea234d4f6b9a97`.
+Source `f26589c2e52d71eb1f174a88ca6135c27676ee2f`. All 45 CVELs were
+accepted. The planned STOP/rearm succeeded in the journal. During pivot
++51/-51 ticks/s, the left encoder stopped advancing for 322 ms after
+25 reverse ticks, while the right advanced 17 ticks. Firmware latched
+`WHEEL_PROGRESS_MISSING`. Software-reported outputs were +180/-182 PWM
+at the last active status. Physical cause of the loss of progress and
+physical braking remain unverified. v13 remains OPEN.
+
+The review used the operator's pinned source archive and original evidence
+copies for both v16.2 and v16.3. Independently verified all six manifest
+entries, 652 UART frame CRCs/IDs, and reproduced all 227 encoder sample
+updates and 224 accepted odometry estimates exactly with the existing
+odometry code and matching configuration. No original FAIL is relabelled.
+
+**CANDIDATE — v16.4 continuous traction.** Adapt the already loaded legacy
+primitives without changing the historical bounded endpoints. Restore
+lag boost after sustain floor, retain bounded signed path lag across
+controller-requested Coast and recovery, use the historical leading-side
+165/180 pivot reduction scaled by relative requested path error, and
+apply turn load compensation to a one-wheel pivot. Running traction loss
+can reuse the existing 20 ms PWM ramp after a full 100 ms rate window
+without signed progress. A recovery keeps the original 300 ms no-progress
+bound, the 450 ms startup effort budget and 15 signed-tick proof; repeated
+nonzero CVELs cannot reset those timers. No blanket PWM increase. The
+235 ceiling, watchdog, direction-change stop/rearm and explicit STOP
+remain. Recovery effort is held when signed progress returns rather than
+raised for isolated empty 20 ms encoder bins. A true stall still latches
+FAULT and commands both wheels Brake. This is a proposed adaptation of
+measured primitives, not a physical validation of a recovery law.
+
+A fresh ordinary zero in an active powered session commands both wheels
+Brake without destroying source authority; a held neutral observes the
+existing powered settle bound. Zero during a planned reversal withdraws
+pending drive without arming for zero. Explicit STOP, source loss and
+FAULT cannot automatically resume. The qualified motor-off zero behavior
+is unchanged. Fault-only CSTATUS details retain fault wheel, device time,
+traction state, last drive request, filtered rate and time since progress.
+After cleanup confirms a Brake command, a raw read-only fault tail can be
+recorded without publishing invalid odometry. Operator power cutoff is
+immediate and takes priority over evidence collection. Per-wheel signed
+response is evaluated without requiring simultaneous drive in one sparse
+status snapshot. Physical acceptance still requires independent observation.
+
+**ARCH-014 review:** no new mission length, route, room, artificial speed
+floor or physical qualification stage. Current calibrated geometry,
+encoder scaling, transport rate envelope and core link scheduling are
+unchanged. No relaxation of STOP, watchdog, no-progress or physical
+protection. The source candidate's powered runner refuses an unbound
+application digest until an actual build is available; this is provenance
+for this build, not a navigation constraint. The old v16.3 build stays
+accepted for read-only telemetry but cannot be mistaken for v16.4 in a
+powered test.
+
+**OFFLINE VERIFICATION:** 123 targeted tests passed and one ROS-dependent
+test skipped (rclpy unavailable), with g++/UBSan native checks. New plant
+tests depend on drive mode and PWM, not on requested velocity directly;
+they model asymmetric start and an illustrative post-launch load requiring
+225 PWM. The unprofiled 160 PWM law models the v16.2 no-start failure;
+the original v16.3 core reproduces left loss in the archived pivot-only
+command sequence. The full archived v16.3 command replay in the idealized
+plant may fail earlier in the old controller (steering); it is not an
+exact reconstruction of mechanics or internal 20 ms samples. The v16.4
+model consumes the full recorded accepted-command sequence, recovers in
+both pivot directions in the illustrative load, faults within the old
+stall bound on an unrecoverable jam, and stops on STOP/watchdog. Replay
+uses real accepted host receipt times quantized to 20 ms, fresh synthetic
+leases/epochs and an idealized plant without inertia. The recorded raw
+samples are replayed separately through unchanged odometry. No new
+physical evidence, exact physical speed claims or brake claims follow.
+
+**UNRESOLVED:** actual loaded speed response, cause of physical reverse
+wheel dropout, long-running very-low-speed behavior, physical brake tail,
+fully busy live transport audit scheduling, live Nav2 actuation and
+below-plane obstacle protection. No Arduino ESP32 application build or
+live ROS run in the review container. Compile locally with the existing
+board/core/flags, bind the actual new application SHA-256, then resume
+this same supervised trial only after owner authorization. Do not flash
+or energize from an unbound source candidate.

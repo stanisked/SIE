@@ -163,3 +163,64 @@ def test_reversal_never_resumes_after_interruption(reason, monkeypatch):
     assert not fx.owner.offer(fx.velocity(0, .35))
     assert not fx.owner.transition and not fx.owner.armed
     assert fx.device.operations.count("CARM_V1") == 1
+
+
+def test_fresh_neutral_is_not_operator_stop(monkeypatch):
+    fx = Fixture(monkeypatch, supervised=True)
+    fx.warm()
+    assert fx.owner.rearm()
+    epoch = fx.owner.epoch
+    assert fx.owner.offer(fx.velocity(.08, 0))
+    fx.send()
+    fx.device.advance(.003)
+    assert fx.owner.offer(fx.velocity(0, 0))
+    fx.send()
+    assert fx.owner.armed and fx.owner.epoch == epoch
+    assert fx.device.targets == (0, 0)
+    assert fx.device.operations.count("STOP") == 0
+    fx.device.advance(.003)
+    assert fx.owner.offer(fx.velocity(.08, 0))
+    fx.send()
+    assert fx.device.targets[0] > 0 and fx.device.targets[1] > 0
+    assert fx.device.operations.count("CARM_V1") == 1
+    fx.owner.request_stop()
+    fx.owner.step()
+    assert not fx.owner.offer(fx.velocity(.08, 0))
+    assert fx.device.operations.count("STOP") == 1
+
+
+def test_neutral_during_reversal_never_arms_for_zero(monkeypatch):
+    fx = Fixture(monkeypatch, supervised=True)
+    start_reversal(fx)
+    for _ in range(45):
+        fx.device.advance(.02)
+        assert fx.owner.offer(fx.velocity(0, 0))
+        fx.owner.step()
+        assert not fx.owner.armed and fx.owner.pending is None
+    assert fx.owner.transition_ready_ns is not None
+    assert fx.device.operations.count("CARM_V1") == 1
+    fx.device.advance(.02)
+    assert fx.owner.offer(fx.velocity(0, .35))
+    for _ in range(25):
+        fx.owner.step()
+        fx.device.advance(.02)
+        if fx.owner.armed and fx.owner.sequence:
+            break
+    assert fx.owner.armed and fx.owner.last_targets[0] > 0 > fx.owner.last_targets[1]
+
+
+def test_fault_tail_is_read_only_without_odometry(monkeypatch):
+    fx = Fixture(monkeypatch, supervised=True)
+    fx.warm()
+    fx.owner.rearm()
+    fx.device.brake("WHEEL_PROGRESS_MISSING")
+    fx.device.mode = "FAULT"
+    fx.owner.mark_fatal()
+    monkeypatch.setattr(live, "time", SimpleNamespace(monotonic=lambda: fx.device.now / 1000,
+                                                     sleep=fx.device.advance, monotonic_ns=fx.now))
+    before = len(fx.published)
+    operations = len(fx.device.operations)
+    assert live.capture_fault_tail(fx.owner) > 0
+    assert len(fx.published) == before
+    assert set(fx.device.operations[operations:]) == {"WHEEL_ENCODERS_V1"}
+    assert fx.device.mode == "FAULT" and fx.owner.fatal

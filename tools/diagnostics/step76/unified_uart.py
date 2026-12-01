@@ -135,8 +135,18 @@ class UnifiedUart:
                 return False
             self.command_stamp = command.stamp_ros_ns
             if target == (0, 0):
-                self.set_stop_locked("NAV2_ZERO")
-                return True
+                if not self.supervised_drive:
+                    self.set_stop_locked("NAV2_ZERO")  # Keep the qualified motor-off protocol.
+                    return True
+                if self.transition:
+                    # Already stopping for a planned reversal. Zero withdraws
+                    # the pending drive, not the live source's authority. Do
+                    # not arm for zero or replay a pre-neutral target.
+                    self.transition_deadline = due
+                    self.pending = None
+                    return True
+                # Ordinary fresh zero is a CVEL with two Brake outputs, not
+                # an operator STOP. The lease and STOP priority remain active.
             if self.transition:
                 self.transition_deadline = due
                 issued_ns = command.receipt_monotonic_ns - (command.receipt_ros_ns - command.stamp_ros_ns)

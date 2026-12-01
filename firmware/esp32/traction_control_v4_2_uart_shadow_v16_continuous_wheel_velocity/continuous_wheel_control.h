@@ -31,6 +31,18 @@ class ContinuousWheelControl {
     WheelOutput left;
   };
 
+  struct FaultWheelSnapshot {
+    const char *traction = "IDLE";
+    bool recovering = false;
+    int last_drive_pwm = 0;
+    float filtered_mps = 0.f;
+    uint64_t no_progress_ms = 0;
+  };
+  struct FaultSnapshot {
+    uint64_t device_ms = 0;
+    FaultWheelSnapshot right, left;
+  };
+
   struct WheelCalibration {
     float meters_per_tick;
     int rolling_min_pwm;
@@ -43,6 +55,7 @@ class ContinuousWheelControl {
     uint32_t ramp_step_ms, start_timeout_ms;
     int32_t movement_proof_ticks;
     int turn_sustain_pwm;
+    int turn_leading_pwm;  // Historical leading-wheel pivot effort (165).
     float forward_reference_mps, turn_reference_mps;
     float kp, ki, integral_limit, coast_margin_mps;
     float sync_gain, maximum_sync_mps, sync_pwm_per_m;
@@ -58,6 +71,8 @@ class ContinuousWheelControl {
   uint64_t deadline() const { return deadline_; }
   const char *reason() const { return reason_; }
   const char *targetRefusal() const { return target_refusal_; }
+  const char *faultWheel() const { return fault_wheel_; }
+  const FaultSnapshot &faultSnapshot() const { return fault_snapshot_; }
   int32_t rightTarget() const { return right_.target; }
   int32_t leftTarget() const { return left_.target; }
   float rightRate() const { return right_.rate; }
@@ -124,8 +139,22 @@ class ContinuousWheelControl {
     }
     sequence_ = seq;
     deadline_ = deadline;
+    if (loaded_) {
+      const bool neutral = right == 0 && left == 0;
+      if (neutral && !neutral_active_) {
+        neutral_since_ms_ = now;
+        neutral_observing_ = drive_was_applied_;
+        neutral_quiet_ = 0;
+      }
+      if (!neutral) neutral_observing_ = false;
+      neutral_active_ = neutral;
+    }
     right_.set(right);
     left_.set(left);
+    if (right == 0 || left == 0) {
+      path_error_m_ = 0.f;
+      sync_tracking_ = false;
+    }
     // Zero cancels the last requested drive for that wheel immediately.
     if (right == 0) output_.right = {PinMode::BRAKE, 0};
     if (left == 0) output_.left = {PinMode::BRAKE, 0};
@@ -191,7 +220,18 @@ class ContinuousWheelControl {
         beginStop(now, "WHEEL_RATE_UNSAFE", true);
         return;
       }
-      if (loaded_) updateLoaded(now, elapsed_us, dt, dr, dl);
+      if (loaded_ && neutral_active_) {
+        // Ordinary neutral remains leased and can accept a new same-sign
+        // demand. While held, retain the previous powered-stop settle bound.
+        output_ = {{PinMode::BRAKE, 0}, {PinMode::BRAKE, 0}};
+        if (neutral_observing_) {
+          neutral_quiet_ = stationary ? (neutral_quiet_ < QUIET_SAMPLES ? neutral_quiet_ + 1U : neutral_quiet_) : 0U;
+          if (now - neutral_since_ms_ >= BRAKE_HOLD_MS && neutral_quiet_ >= QUIET_SAMPLES)
+            neutral_observing_ = false;
+          else if (now - neutral_since_ms_ >= SETTLE_TIMEOUT_MS)
+            beginStop(now, "STOP_SETTLE_TIMEOUT", true);
+        }
+      } else if (loaded_) updateLoaded(now, elapsed_us, dt, dr, dl);
       else {
         output_ = {right_.regulate(dt, dr), left_.regulate(dt, dl)};
         if (drive_was_applied_ && (right_.stalled() || left_.stalled())) {
@@ -237,6 +277,12 @@ class ContinuousWheelControl {
     int32_t window_ticks = 0;
     float loaded_rate_mps = 0.f;
     uint64_t last_progress_ms = 0;
+    int last_drive_pwm = 0;
+    bool recovering = false;
+    uint64_t recovery_ms = 0;
+    int32_t recovery_progress = 0;
+    int recovery_pwm = 0;
+    uint64_t recovery_ramp_ms = 0;
 
     bool reverses(int32_t value) const {
       return (value > 0 && direction < 0) || (value < 0 && direction > 0);
@@ -275,6 +321,9 @@ class ContinuousWheelControl {
       launch_progress = window_ticks = 0;
       window_us = 0;
       loaded_rate_mps = 0.f;
+      last_drive_pwm = 0;
+      recovering = false;
+      recovery_progress = recovery_pwm = 0;
     }
 
     float desiredMps(const WheelCalibration &cal) const {
@@ -282,6 +331,18 @@ class ContinuousWheelControl {
     }
 
     bool running() const { return traction == Traction::RUNNING; }
+
+    FaultWheelSnapshot snapshot(uint64_t now) const {
+      const char *state = "IDLE";
+      uint64_t no_progress = 0;
+      switch (traction) {
+        case Traction::IDLE: break;
+        case Traction::STARTING: state = "STARTING"; no_progress = now - launch_ms; break;
+        case Traction::RUNNING: state = "RUNNING"; no_progress = now - last_progress_ms; break;
+        case Traction::COASTING: state = "COASTING"; no_progress = now - last_progress_ms; break;
+      }
+      return {state, recovering, direction * last_drive_pwm, loaded_rate_mps, no_progress};
+    }
 
     WheelOutput regulateLoaded(uint64_t now, uint32_t elapsed_us, int32_t change, const WheelCalibration &cal,
                                const LoadedProfile &profile, bool turn, float correction, int boost,
@@ -316,36 +377,73 @@ class ContinuousWheelControl {
           const int start = turn ? profile.turn_start_pwm : profile.start_pwm;
           const int ramp = start + static_cast<int>(elapsed / profile.ramp_step_ms) * profile.ramp_step_pwm;
           const int pwm = ramp < profile.maximum_pwm ? ramp : profile.maximum_pwm;
+          last_drive_pwm = pwm;
           return {PinMode::DRIVE, direction * pwm};
         }
       }
 
-      // The legacy running floor is useful only when driving. Coast is
-      // intentionally honored in velocity mode when the wheel runs fast.
       const float desired = desiredMps(cal);
       const float target_mps = clamp(desired + correction, 0.f, desired + profile.maximum_sync_mps);
+      if (progress > 0) last_progress_ms = now;
+
+      // Recovery stays inside the existing running no-progress deadline.
+      // Signed motion must prove a real recovery; new CVELs and Coast cannot
+      // reset the attempt or postpone the deadline. The original launch budget
+      // also bounds the recovery if isolated encoder edges keep arriving.
+      if (recovering) {
+        recovery_progress += progress;
+        if (recovery_progress >= profile.movement_proof_ticks) {
+          recovering = false;
+          integral = 0.f;
+        } else if (now - recovery_ms >= profile.start_timeout_ms ||
+                   now - last_progress_ms >= profile.stall_timeout_ms) {
+          fault = "WHEEL_PROGRESS_MISSING";
+          return {PinMode::BRAKE, 0};
+        }
+      }
+      if (!recovering && traction == Traction::RUNNING &&
+          now - last_progress_ms >= profile.stall_timeout_ms) {
+        fault = "WHEEL_PROGRESS_MISSING";
+        return {PinMode::BRAKE, 0};
+      }
+      // An intentionally coasting wheel is not a stalled powered wheel.
+      // Overspeed always has priority over requesting more traction.
       if (target_mps == 0.f || loaded_rate_mps > target_mps + profile.coast_margin_mps) {
         if (speed_update) integral *= 0.8f;
         traction = Traction::COASTING;
         return {};
       }
-      if (traction == Traction::COASTING) {
+      if (traction == Traction::COASTING && !recovering) {
         if (loaded_rate_mps <= 0.f) {
-          // A controller-requested coast may stop the wheel on this cart.
-          // Use the ordinary elapsed-time-limited start, not a higher gain.
           resetTraction();
           launch_ms = now;
           integral = 0.f;
           traction = Traction::STARTING;
-          return {PinMode::DRIVE, direction * (turn ? profile.turn_start_pwm : profile.start_pwm)};
+          last_drive_pwm = turn ? profile.turn_start_pwm : profile.start_pwm;
+          return {PinMode::DRIVE, direction * last_drive_pwm};
         }
-        traction = Traction::RUNNING;
         last_progress_ms = now;
       }
-      if (progress > 0) last_progress_ms = now;
-      if (now - last_progress_ms >= profile.stall_timeout_ms) {
-        fault = "WHEEL_PROGRESS_MISSING";
-        return {PinMode::BRAKE, 0};
+      traction = Traction::RUNNING;
+      if (!recovering && loaded_rate_mps <= 0.f &&
+          now - last_progress_ms >= profile.rate_window_ms) {
+        recovering = true;
+        recovery_ms = recovery_ramp_ms = now;
+        recovery_progress = 0;
+        const int start = turn ? profile.turn_start_pwm : profile.start_pwm;
+        recovery_pwm = last_drive_pwm > start ? last_drive_pwm : start;
+      }
+      if (recovering) {
+        // Reuse the measured ramp. Hold effort while signed progress is
+        // returning; increase only when it is absent. Do not extend stall time.
+        if (now - last_progress_ms >= profile.rate_window_ms &&
+            now - recovery_ramp_ms >= profile.ramp_step_ms) {
+          const int next = recovery_pwm + profile.ramp_step_pwm;
+          recovery_pwm = next < profile.maximum_pwm ? next : profile.maximum_pwm;
+          recovery_ramp_ms = now;
+        }
+        last_drive_pwm = recovery_pwm;
+        return {PinMode::DRIVE, direction * last_drive_pwm};
       }
       const float error = target_mps - loaded_rate_mps;
       if (speed_update) {
@@ -354,17 +452,27 @@ class ContinuousWheelControl {
       const float reference = turn ? profile.turn_reference_mps : profile.forward_reference_mps;
       const float baseline = cal.rolling_min_pwm + (cal.loaded_sustain_pwm - cal.rolling_min_pwm) *
           clamp(target_mps / reference, 0.f, 1.f);
-      const int floor = turn ? profile.turn_sustain_pwm : cal.loaded_sustain_pwm;
-      const float demand = baseline + profile.kp * error + profile.ki * integral + boost;
-      const int pwm = static_cast<int>(clamp(demand, floor, profile.maximum_pwm) + 0.5f);
-      return {PinMode::DRIVE, direction * pwm};
+      float floor = turn ? profile.turn_sustain_pwm : cal.loaded_sustain_pwm;
+      if (turn && correction < 0.f && loaded_rate_mps > target_mps) {
+        // Historical 180 -> 165 leading-side reduction, scaled by the
+        // requested-path lag instead of a fixed two-count turn endpoint.
+        floor -= (profile.turn_sustain_pwm - profile.turn_leading_pwm) *
+            clamp(-correction / profile.maximum_sync_mps, 0.f, 1.f);
+      }
+      const float demand = baseline + profile.kp * error + profile.ki * integral;
+      // Preserve the legacy order: establish sustain first, then add lag
+      // compensation. Otherwise the floor silently absorbs the boost.
+      const float sustained = fmaxf(demand, floor);
+      last_drive_pwm = static_cast<int>(clamp(sustained + boost, 0.f, profile.maximum_pwm) + 0.5f);
+      return {PinMode::DRIVE, direction * last_drive_pwm};
     }
   };
 
   void updateLoaded(uint64_t now, uint32_t elapsed_us, float dt, int32_t dr, int32_t dl) {
     const auto &profile = *loaded_;
-    const bool turn = right_.target * left_.target < 0;
-    if (right_.running() && left_.running()) {
+    const bool turn = right_.target * left_.target <= 0 && (right_.target || left_.target);
+    if (right_.running() && left_.running()) sync_tracking_ = true;
+    if (sync_tracking_ && right_.target && left_.target) {
       // Compare lag along the commanded wheel paths, including unequal
       // steering requests and opposite wheel directions for a pivot.
       const float right_lag = right_.desiredMps(profile.right) * dt -
@@ -381,12 +489,15 @@ class ContinuousWheelControl {
                                    -profile.maximum_sync_mps, profile.maximum_sync_mps);
     const int boost = static_cast<int>(clamp(fabsf(path_error_m_) * profile.sync_pwm_per_m,
                                             0.f, profile.maximum_sync_pwm) + 0.5f);
-    const char *fault = nullptr;
+    const char *right_fault = nullptr, *left_fault = nullptr;
     output_.right = right_.regulateLoaded(now, elapsed_us, dr, profile.right, profile, turn,
-                                         correction, path_error_m_ > 0.f ? boost : 0, fault);
+                                         correction, path_error_m_ > 0.f ? boost : 0, right_fault);
     output_.left = left_.regulateLoaded(now, elapsed_us, dl, profile.left, profile, turn,
-                                       -correction, path_error_m_ < 0.f ? boost : 0, fault);
-    if (fault && drive_was_applied_) beginStop(now, fault, true);
+                                       -correction, path_error_m_ < 0.f ? boost : 0, left_fault);
+    if ((right_fault || left_fault) && drive_was_applied_) {
+      fault_wheel_ = right_fault && left_fault ? "BOTH" : right_fault ? "RIGHT" : "LEFT";
+      beginStop(now, right_fault ? right_fault : left_fault, true);
+    }
   }
 
   bool rejectTarget(const char *reason) {
@@ -427,6 +538,7 @@ class ContinuousWheelControl {
   }
 
   bool beginStop(uint64_t now, const char *reason, bool fault) {
+    if (fault) fault_snapshot_ = {now, right_.snapshot(now), left_.snapshot(now)};
     const bool rotated = advanceEpoch();
     const bool already_observing = observe_powered_stop_ &&
         (mode_ == Mode::BRAKING || mode_ == Mode::COAST_SETTLING);
@@ -439,6 +551,8 @@ class ContinuousWheelControl {
     right_.direction = left_.direction = 0;
     output_ = {{PinMode::BRAKE, 0}, {PinMode::BRAKE, 0}};
     path_error_m_ = 0.f;
+    sync_tracking_ = false;
+    neutral_active_ = neutral_observing_ = false;
     steady_ = 0;
     if (!already_observing) stopped_at_ = now;
     deadline_ = 0;
@@ -477,6 +591,12 @@ class ContinuousWheelControl {
   int64_t right_total_ = 0;
   int64_t left_total_ = 0;
   float path_error_m_ = 0.f;
+  bool sync_tracking_ = false;
+  const char *fault_wheel_ = "NONE";
+  FaultSnapshot fault_snapshot_;
+  bool neutral_active_ = false, neutral_observing_ = false;
+  uint64_t neutral_since_ms_ = 0;
+  unsigned neutral_quiet_ = 0;
   const char *reason_ = "UNCLAIMED";
   const char *target_refusal_ = nullptr;
 };

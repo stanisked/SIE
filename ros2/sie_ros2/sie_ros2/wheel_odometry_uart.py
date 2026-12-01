@@ -20,9 +20,10 @@ FIRMWARE_BUILD = "v4_2_uart_shadow_v15_cumulative_encoder_telemetry"
 V16_BUILD = "v4_2_uart_shadow_v16_continuous_wheel_velocity"
 V16_RELOCATION_BUILD = "v4_2_uart_shadow_v16_1_disarmed_relocation"
 V16_2_BUILD = "v4_2_uart_shadow_v16_2_supervised_continuous"
-V16_SUPERVISED_BUILD = "v4_2_uart_shadow_v16_3_loaded_continuous"
+V16_3_BUILD = "v4_2_uart_shadow_v16_3_loaded_continuous"
+V16_SUPERVISED_BUILD = "v4_2_uart_shadow_v16_4_continuous_traction"
 ENCODER_FIRMWARE_BUILDS = (
-    FIRMWARE_BUILD, V16_BUILD, V16_RELOCATION_BUILD, V16_2_BUILD, V16_SUPERVISED_BUILD,
+    FIRMWARE_BUILD, V16_BUILD, V16_RELOCATION_BUILD, V16_2_BUILD, V16_3_BUILD, V16_SUPERVISED_BUILD,
 )
 
 

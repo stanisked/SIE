@@ -372,6 +372,15 @@ void checkContinuousDispatch()
     assert(reply.find("\"mode\":\"BRAKING\"") != std::string::npos);
   }
   transact("WHEEL_ENCODERS_V1");
+  const std::string encoderReply = reply;
+  continuous.tick(nowMs, nullptr);
+  transact("CSTATUS_V1");
+  assert(reply.find("|200|") != std::string::npos);
+  assert(reply.find("\"mode\":\"FAULT\"") != std::string::npos);
+  assert(reply.find("\"fault_device_ms\"") != std::string::npos);
+  assert(reply.find("\"fault_right\":{") != std::string::npos);
+  assert(reply.find("\"fault_left\":{") != std::string::npos);
+  reply = encoderReply;
 }
 #endif
 

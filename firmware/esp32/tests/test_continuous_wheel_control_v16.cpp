@@ -10,7 +10,7 @@ using Pins = Drive::PinMode;
 // Mirrors the installed loaded profile wired from the sketch's legacy values.
 constexpr Drive::LoadedProfile loaded{
     {0.000990f, 115, 170}, {0.000994f, 95, 135},
-    180, 205, 235, 5, 20, 450, 15, 180, 0.140f, 0.090f,
+    180, 205, 235, 5, 20, 450, 15, 180, 165, 0.140f, 0.090f,
     100.f, 40.f, 0.2f, 0.025f, 1.5f, 0.025f, 4000.f, 60, 100, 300,
 };
 
