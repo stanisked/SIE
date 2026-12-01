@@ -1,6 +1,6 @@
 # SIE Project Context
 
-**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Deployed v16 passed Step 76.2 with traction power disconnected and continuous drive PWM inhibited. Step 76.3 passed on Pi with v16.1 and drive PWM inhibited. Step 76.4 failed on v16.2 with no observed translation. The v16.3 loaded-control correction is prepared for the same supervised trial. The original Local Costmap physical FAIL and the v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76.4 preparation](docs/diagnostics/physical_continuous_motion_step76_4.md)
+**CURRENT CHECKPOINT — 2026-12-01.** Step 76.3 unified UART/odometry is closed (motor-off PASS). Physical Step 76.4 retains two FAILs: v16.2 did not move; v16.3 lost left encoder progress during pivot. The v16.4 consolidated source patch is an offline-tested candidate only; local Arduino build, actual app SHA binding, source publication, upload and physical acceptance are not confirmed. Owner requests continuation without Codex. The next step is to reconcile the local checkout and apply/build the verified candidate if not already done. General navigation and powered-motion admission remain false; v13 braking remains open. The mission is autonomous mapping of the entire accessible apartment. [Current continuation](https://github.com/stanisked/SIE/blob/codex/siee-three-sensor-spatial-association-v1-20261126/docs/handoffs/SIEE_STEP76_4_CONTINUOUS_TRACTION_HANDOFF_20261201.md)
 
 **DECISION — 2026-11-27.** The owner closed the fundamental architecture discussion phase for the current MVP and approved the return to practical MVP development. The proposed next engineering step is [Step 73 — Entity-Centric Knowledge Integration for MVP](#step-73--entity-centric-knowledge-integration-for-mvp), starting from the [Step 72 operator-reported evidence](docs/handoffs/SIEE_THREE_SENSOR_SPATIAL_ASSOCIATION_HANDOFF_20261126.md#step-72--operator-reported-three-sensor-replay). The [Fundamental Architecture Baseline](#fundamental-architecture-baseline) indexes the approved principles.
 
@@ -2174,6 +2174,7 @@ This remains a proposed operational MVP. The later separate supervised trial doe
 
 | Date | Change |
 | --- | --- |
+| 2026-12-01 | Recorded both Step 76.4 failures, unbuilt v16.4 source candidate, no-Codex continuation and ESP32 app-only recovery procedure. |
 | 2026-12-01 | Recorded the owner-approved NO RESTRICTIONS rule and its mandatory enforcement in implementation and code review. |
 | 2026-11-29 | Replayed both verified LD19 captures, implemented a stationary provisional filter, and retained the residual occupied footprint cell and all prior failures. |
 | 2026-11-28 | Closed Step 75.5c manual motor-off mapping and recorded the Step 75.6 Nav2 architecture and dependency audit. |
@@ -2251,3 +2252,7 @@ Scan and grid review isolated the board-like surface from the aggregate
 cell changes. The costmap teardown correction passed the workstation
 synthetic verification and subsequently passed on Pi Jazzy.
 [Detailed analysis and verification command](docs/diagnostics/nav2_local_costmap_step75_6d.md#shutdown-correction-and-synthetic-jazzy-test)
+
+## 2026-12-01 — Step 76.4 consolidated traction continuation
+
+**FACT / CANDIDATE / OPEN.** Step 76.3 closed with 93 accepted commands, 86 odometry publications and three verified evidence files. Both physical Step 76.4 runs remain FAIL. The v16.3 journal confirms `WHEEL_PROGRESS_MISSING` during pivot, not a UART or odometry computation defect. Historical loaded traction knowledge must be reused. The v16.4 patch is available as a ChatGPT artifact, SHA-256 `5dfafd642b8d32d0b708a17c3cff73391acb88bc45cb917a0b73fc79327ba9f6`; it has not been published as executable source or built/flashed on the operator's laptop according to the available record. The owner requests work without Codex, one checkable step at a time. Preserve ARCH-014 NO RESTRICTIONS and essential physical safety. Read the [current handoff](https://github.com/stanisked/SIE/blob/codex/siee-three-sensor-spatial-association-v1-20261126/docs/handoffs/SIEE_STEP76_4_CONTINUOUS_TRACTION_HANDOFF_20261201.md) for evidence, exact recovery workflow and ESP32 app-only upload procedure. This documentation commit does not change any firmware, calibration, geometry, original evidence, Graphify AST or PR #13. Do not repeat closed experiments without regression evidence.

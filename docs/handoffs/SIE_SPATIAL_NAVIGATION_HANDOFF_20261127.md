@@ -881,3 +881,7 @@ STOP, cutoff procedure and stall/hardware guards. Resume the same
 Step 76.4 trial after separately authorized manual upload. The v13
 fault, physical stopping and navigation admission remain open.
 [Evidence, parameter provenance and resume procedure](../diagnostics/physical_continuous_motion_step76_4.md)
+
+## 2026-12-01 — Step 76.4 consolidated traction continuation
+
+**FACT / CANDIDATE / OPEN.** Step 76.3 closed with 93 accepted commands, 86 odometry publications and three verified evidence files. Both physical Step 76.4 runs remain FAIL. The v16.3 journal confirms `WHEEL_PROGRESS_MISSING` during pivot, not a UART or odometry computation defect. Historical loaded traction knowledge must be reused. The v16.4 patch is available as a ChatGPT artifact, SHA-256 `5dfafd642b8d32d0b708a17c3cff73391acb88bc45cb917a0b73fc79327ba9f6`; it has not been published as executable source or built/flashed on the operator's laptop according to the available record. The owner requests work without Codex, one checkable step at a time. Preserve ARCH-014 NO RESTRICTIONS and essential physical safety. Read the [current handoff](https://github.com/stanisked/SIE/blob/codex/siee-three-sensor-spatial-association-v1-20261126/docs/handoffs/SIEE_STEP76_4_CONTINUOUS_TRACTION_HANDOFF_20261201.md) for evidence, exact recovery workflow and ESP32 app-only upload procedure. This documentation commit does not change any firmware, calibration, geometry, original evidence, Graphify AST or PR #13. Do not repeat closed experiments without regression evidence.
