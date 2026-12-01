@@ -1,4 +1,4 @@
-"""Pi Jazzy qualification: live stationary v16 odometry and synthetic velocity demand."""
+"""Pi Jazzy qualification with live v16.1 odometry and synthetic velocity demand."""
 import argparse
 from contextlib import ExitStack
 from dataclasses import asdict, fields, is_dataclass
@@ -18,13 +18,17 @@ from sie_ros2.wheel_odometry import WheelGeometry
 from .execution import Velocity
 from .fixture import ODOMETRY_CONFIG
 from .motor_off_v16 import (
-    APPLICATION_SHA256, PORT, STATE_DIR, Session, record, require, sha256, validate_v16_status,
+    PORT, STATE_DIR, Session, record, require, sha256, validate_v16_status,
 )
 from .unified_uart import UnifiedUart
 
 DOMAIN = "199"
 FORWARD_PHASE = "concurrent_forward_steering"
 ROTATE_PHASE = "explicit_rearm_rotate"
+REVERSAL_PHASE = "nav2_wheel_reversal_stop"
+STOP_PHASE = "operator_stop_with_pending_target"
+MEASURED_PHASES = {FORWARD_PHASE, ROTATE_PHASE, REVERSAL_PHASE, STOP_PHASE}
+APPLICATION_SHA256 = "611ac341fab43bcea214bd6b7dcd103d61099a4565eb5206f7131f780e64ec1d"
 
 
 def drive_until(owner, spin, condition, duration_s, refusal):
@@ -36,6 +40,16 @@ def drive_until(owner, spin, condition, duration_s, refusal):
             return
         time.sleep(0.002)
     raise TimeoutError(refusal)
+
+
+def wait_for_quiet(owner, spin, *, arm=False):
+    """Keep reading and publishing while the cart is manually repositioned."""
+    while True:
+        spin()
+        owner.step()
+        if owner.quiet_feedback() and (not arm or owner.rearm()):
+            return
+        time.sleep(0.02)
 
 
 def settled(owner, spin):
@@ -50,8 +64,7 @@ def settled(owner, spin):
         require(state["right_target_ticks_s"] == state["left_target_ticks_s"] == 0,
                 "NONZERO_TARGET_WHILE_STOPPING")
         if state["mode"] == "STOPPED":
-            require(state["encoder_sample_valid"]
-                    and state["right_applied_mode"] == state["left_applied_mode"] == "COAST",
+            require(state["right_applied_mode"] == state["left_applied_mode"] == "COAST",
                     "SETTLE_INVALID")
             return True
         require(state["mode"] in {"BRAKING", "COAST_SETTLING"}, "SETTLE_UNEXPECTED_MODE")
@@ -102,33 +115,35 @@ def run_concurrent(owner, spin, ros_now, duration, scenario):
 
 def exercise(owner, spin, ros_now):
     boot = owner.initialize()
+    if owner.mode == "LEGACY":
+        wait_for_quiet(owner, spin)
+        owner.claim()
     settled(owner, spin)
-    drive_until(owner, spin, lambda: owner.feedback_ns is not None, 1.0, "NO_ODOMETRY_BASELINE")
+    owner.phase = "await_forward_arm"
+    wait_for_quiet(owner, spin, arm=True)
     owner.phase = FORWARD_PHASE
-    owner.rearm()
-    # Tiny stationary demands exercise the stream without tripping v16's
-    # legitimate no-progress guard while the output gate inhibits drive.
-    run_concurrent(owner, spin, ros_now, 5.0, lambda i: (0.0045, 0.009 if i % 2 else -0.009))
+    run_concurrent(owner, spin, ros_now, 5.0, lambda i: (0.15, 0.30 if i % 2 else -0.30))
 
     # Nav2 rotate-to-heading can reverse a wheel even with body reversing disabled.
-    owner.phase = "nav2_wheel_reversal_stop"
+    owner.phase = REVERSAL_PHASE
     require(owner.offer(velocity(ros_now, 0.0, 0.4)), "REVERSAL_FIXTURE_OFFER_REFUSED")
     drive_until(owner, spin, lambda: not owner.armed, 1.0, "REVERSAL_STOP_TIMEOUT")
     require(owner.stop_reason == "WHEEL_REVERSAL_REQUIRES_STOP_AND_REARM", "REVERSAL_GUARD_NOT_VERIFIED")
     settled(owner, spin)
     require(not owner.offer(velocity(ros_now, 0.0, 0.4)), "TARGET_RESUMED_WITHOUT_REARM")
 
+    owner.phase = "await_rotation_arm"
+    wait_for_quiet(owner, spin, arm=True)
     owner.phase = ROTATE_PHASE
-    owner.rearm()
-    run_concurrent(owner, spin, ros_now, 2.0, lambda _: (0.0, 0.035))
-    owner.phase = "operator_stop_with_pending_target"
-    require(owner.offer(velocity(ros_now, 0.0, 0.035)), "PRIORITY_STOP_FIXTURE_OFFER_REFUSED")
+    run_concurrent(owner, spin, ros_now, 2.0, lambda _: (0.0, 0.4))
+    owner.phase = STOP_PHASE
+    require(owner.offer(velocity(ros_now, 0.0, 0.4)), "PRIORITY_STOP_FIXTURE_OFFER_REFUSED")
     owner.request_stop()
     owner.step()
     require(not owner.armed and owner.stop_reason == "OPERATOR_STOP", "OPERATOR_STOP_PRIORITY_UNVERIFIED")
     settled(owner, spin)
     code, state = owner.request("STATUS")
-    validate_v16_status(code, state, boot)
+    validate_v16_status(code, state, boot, build=uart.V16_RELOCATION_BUILD)
     return boot
 
 
@@ -167,7 +182,7 @@ def summarize(events):
         }
     require(phases[FORWARD_PHASE]["target_sign_pairs"] == [(1, 1)]
             and phases[ROTATE_PHASE]["target_sign_pairs"] == [(1, -1)], "TARGET_SIGNS_NOT_QUALIFIED")
-    for phase in ("nav2_wheel_reversal_stop", "operator_stop_with_pending_target"):
+    for phase in (REVERSAL_PHASE, STOP_PHASE):
         require(any(row["phase"] == phase and row["event"] == "stop_observed" for row in events)
                 and not any(row["phase"] == phase and row["event"] == "target_delivered" for row in events),
                 "STOP_PREEMPTION_EVIDENCE_INCOMPLETE")
@@ -260,14 +275,12 @@ def qualify(root, disconnected):
                 row = {"event": event, "phase": owner.phase,
                        **{k: asdict(v) if is_dataclass(v) else v for k, v in details.items()}}
                 record(journal, row)
-                events.append(row)
+                if owner.phase in MEASURED_PHASES:
+                    events.append(row)
 
             def publish(estimate, stamp):
                 require(stamp is not None and time.monotonic_ns() - owner.session.last_attempt.received_ns
                         <= timing.max_age_ns, "ODOMETRY_PUBLICATION_STALE")
-                require((estimate.pose.x, estimate.pose.y, estimate.pose.yaw,
-                         estimate.linear_x, estimate.angular_z) == (0, 0, 0, 0, 0),
-                        "STATIONARY_ODOMETRY_CHANGED")
                 odometry, transform = ros_messages(estimate, stamp, covariance)
                 pub.publish(odometry)
                 tf.sendTransform(transform)
@@ -281,7 +294,7 @@ def qualify(root, disconnected):
                 report["boot_session_id"] = exercise(owner, spin, ros_now)
                 report.update(phases=summarize(events), final_epoch=owner.epoch,
                               final_mode=owner.mode, superseded_commands=owner.superseded,
-                              stationary_wheel_totals=owner.totals)
+                              final_wheel_totals=owner.totals, final_odometry_pose=asdict(owner.engine.pose))
                 report["result"] = "PASS"
             except errors:
                 owner.mark_fatal()

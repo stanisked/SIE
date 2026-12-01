@@ -251,9 +251,12 @@ def main():
             })
         summary["angular_coverage_evidence"] = "TALL_TARGET_RAW_SCAN"
         summary["optical_plane_height_independently_verified"] = False
-        _, status = verify_startup(args.source, args.evidence / "status_before.json")
-        boot = status["boot_session_id"]
-        summary["boot_session_id"] = boot
+        if args.sweep:
+            summary["esp32_status"] = "NOT_USED_RAW_LD19_ONLY"
+        else:
+            _, status = verify_startup(args.source, args.evidence / "status_before.json")
+            boot = status["boot_session_id"]
+            summary["boot_session_id"] = boot
         rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
         recorder = Recorder(mount, args.evidence)
         run(recorder, processes, survey, summary)

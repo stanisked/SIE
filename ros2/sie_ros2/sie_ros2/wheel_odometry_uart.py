@@ -17,6 +17,9 @@ from firmware.esp32.tools.wheel_encoder_telemetry_v1 import (
 from vision_core.tools.uart_http_transport import frame_crc
 
 FIRMWARE_BUILD = "v4_2_uart_shadow_v15_cumulative_encoder_telemetry"
+V16_BUILD = "v4_2_uart_shadow_v16_continuous_wheel_velocity"
+V16_RELOCATION_BUILD = "v4_2_uart_shadow_v16_1_disarmed_relocation"
+ENCODER_FIRMWARE_BUILDS = (FIRMWARE_BUILD, V16_BUILD, V16_RELOCATION_BUILD)
 
 
 @contextmanager
@@ -115,7 +118,7 @@ def decode_status(frame, request_id):
         body = json.loads(parts[3].decode("ascii"), object_pairs_hook=unique_object)
     except (ValueError, RecursionError) as exc:
         raise ValueError("STATUS_INVALID_JSON") from exc
-    if not isinstance(body, dict) or body.get("firmware_build_id") != FIRMWARE_BUILD:
+    if not isinstance(body, dict) or body.get("firmware_build_id") not in ENCODER_FIRMWARE_BUILDS:
         raise ValueError("FIRMWARE_BUILD_MISMATCH")
     identity = body.get("boot_session_id")
     if not isinstance(identity, str) or not BOOT_ID.fullmatch(identity):

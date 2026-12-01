@@ -31,7 +31,7 @@ def core(tmp_path_factory):
     return executable
 
 
-@pytest.mark.parametrize("case", ["signs", "stop", "watchdog", "faults", "telemetry"])
+@pytest.mark.parametrize("case", ["signs", "stop", "watchdog", "faults", "relocation", "telemetry"])
 def test_wheel_core(core, case):
     subprocess.run([core, case], check=True, timeout=5)
 

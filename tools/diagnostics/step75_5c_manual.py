@@ -79,11 +79,18 @@ class ManualEvidence:
         if not finite_pose(pose) or not all(map(math.isfinite, speed + turn_rate)):
             return "MANUAL_ODOMETRY_NONFINITE_OR_INVALID"
         if self.phase in (None, INITIAL, FINAL):
-            if self.stationary_pose is None:
+            moving = (speed != [0, 0, 0] or turn_rate != [0, 0, 0]
+                      or self.stationary_pose is not None and self.stationary_pose != pose)
+            if moving:
+                if not self.free_route:
+                    return "MANUAL_STATIONARY_PHASE_MOVEMENT"
+                self.stationary_pose = self.zero_since_ns = None
+                if self.phase == FINAL:
+                    self.finish_cutoff_ns = stamp
+                    self.final_grid = None
+            elif self.stationary_pose is None:
                 self.stationary_pose = pose
                 self.zero_since_ns = receipt_ns
-            if speed != [0, 0, 0] or turn_rate != [0, 0, 0] or self.stationary_pose != pose:
-                return "MANUAL_STATIONARY_PHASE_MOVEMENT"
         self.odom[stamp] = {
             "stamp_ns": stamp, "frame_id": "odom", "child_frame_id": "base_link",
             "phase": self.phase, "receipt_monotonic_ns": receipt_ns, **pose,
@@ -224,17 +231,17 @@ def run_operator_phases(check, pump):
     pump(30, lambda: manual.stationary_ready(time.monotonic_ns()) and manual.baseline_map_ready()
          and bool(check.pose_stamps) and bool(manual.map_trajectory),
          "MANUAL_STATIONARY_BASELINE_TIMEOUT")
-    print("Type GO before moving the cart by hand along the clear indoor route." if manual.free_route else
-          "Type GO before manually rolling forward along the planned clear indoor segment.", flush=True)
-    pump(None if manual.free_route else 60, lambda: await_command("GO"), "MANUAL_GO_TIMEOUT")
-    if not manual.stationary_ready(time.monotonic_ns()):
-        raise RuntimeError("MANUAL_STATIONARY_BASELINE_STALE")
-    manual.initial_grid = manual.latest_grid
     if manual.free_route:
-        manual.enter(FREE_ROUTE, "GO")
-        print("Move the cart slowly by hand. Bring it to a full stop, then type DONE.", flush=True)
+        manual.initial_grid = manual.latest_grid
+        manual.enter(FREE_ROUTE, "initial_map_ready")
+        print("Initial map recorded. Move the cart slowly by hand, then stop and type DONE.", flush=True)
         pump(None, lambda: await_command("DONE"), None)
     else:
+        print("Type GO before manually rolling forward along the planned clear indoor segment.", flush=True)
+        pump(60, lambda: await_command("GO"), "MANUAL_GO_TIMEOUT")
+        if not manual.stationary_ready(time.monotonic_ns()):
+            raise RuntimeError("MANUAL_STATIONARY_BASELINE_STALE")
+        manual.initial_grid = manual.latest_grid
         manual.enter(FORWARD, "GO")
         print("Manually roll forward, then stop and type TURN.", flush=True)
         pump(90, lambda: await_command("TURN"), "MANUAL_FORWARD_TIMEOUT")

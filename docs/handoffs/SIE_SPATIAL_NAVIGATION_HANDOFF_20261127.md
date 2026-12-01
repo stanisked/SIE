@@ -831,3 +831,17 @@ refuses those requests and requires an explicit rearm for a
 direction change after STOP and settling. Physical stopping and the
 v13 braking defect remain open. No navigation or powered motion is
 admitted. [Step 76.3 procedure](../diagnostics/unified_uart_step76_3.md)
+
+### 2026-12-01 — Disarmed relocation correction
+
+**FACT / DECISION.** After the historical Step 76.2 PASS, manual
+relocation exposed the original v16 `MOVEMENT_AFTER_SETTLE` latch.
+The v16.1 candidate keeps disarmed Coast telemetry and odometry
+continuous. It requires fresh quiet feedback at arm and retains
+powered-stop and stall observation after applied drive. The active
+Step 76.3 runner no longer assumes the cart pose or wheel totals stay
+zero or fixed. Raw LD19 sweeps use no ESP32 UART. The candidate must
+be installed manually before the one-command Pi retry, with traction
+power disconnected. Original evidence and the v13 braking defect
+remain open for their existing review scope.
+[Restriction audit and resume procedure](../diagnostics/unified_uart_step76_3.md#pi-procedure)

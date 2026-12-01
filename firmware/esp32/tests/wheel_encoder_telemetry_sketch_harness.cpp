@@ -314,6 +314,7 @@ void checkContinuousDispatch()
   transact("CSTATUS_V1");
   assert(reply.find("|200|") != std::string::npos);
   assert(reply.find("\"mode\":\"LEGACY\"") != std::string::npos);
+  assert(reply.find("\"arm_ready\":false") != std::string::npos);
 
   transact("CENTRY_V1|1123456789ABCDEF|1|350");
   assert(reply.find("BOOT_SESSION_MISMATCH") != std::string::npos);
@@ -334,6 +335,8 @@ void checkContinuousDispatch()
     WheelEncoderTotals sample{nowMs * 1000, {}, {}};
     continuous.tick(nowMs, &sample);
   }
+  transact("CSTATUS_V1");
+  assert(reply.find("\"arm_ready\":true") != std::string::npos);
   transact("CARM_V1|0123456789ABCDEF|2|830");
   assert(reply.find("|202|") != std::string::npos);
   transact("CVEL_V1|0123456789ABCDEF|3|830|1|200|-120");

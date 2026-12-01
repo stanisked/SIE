@@ -1126,10 +1126,16 @@ def main():
                                      cwd=source, timeout=5)
             if checked.returncode:
                 raise RuntimeError("PRODUCTION_SOURCE_OR_GEOMETRY_DIFFERS_FROM_STEP_75_4")
-            for path in (source, source / "ros2/sie_ros2"):
-                sys.path.insert(0, str(path))
+            wheel_runtime = Path(__file__).resolve().parents[2] / "ros2/sie_ros2"
+            wheel_uart = wheel_runtime / "sie_ros2/wheel_odometry_uart.py"
+            if not wheel_uart.is_file():
+                wheel_runtime = source / "ros2/sie_ros2"
+                wheel_uart = wheel_runtime / "sie_ros2/wheel_odometry_uart.py"
+            summary["wheel_uart_source_sha256"] = hashlib.sha256(wheel_uart.read_bytes()).hexdigest()
+            paths = [str(wheel_runtime), str(source / "ros2/sie_ros2"), str(source)]
+            sys.path[:0] = paths
             os.environ["PYTHONPATH"] = os.pathsep.join([
-                str(source / "ros2/sie_ros2"), str(source), os.environ.get("PYTHONPATH", ""),
+                *paths, os.environ.get("PYTHONPATH", ""),
             ])
             uart_check_enabled = True
             _, status = live_uart_status(source, evidence / "boot_status.json", pinned_boot)

@@ -1,6 +1,6 @@
 # SIE cart + Shadow: verified working baseline
 
-**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Deployed v16 passed Step 76.2 with traction power disconnected and continuous drive PWM inhibited. Step 76.3 prepares unified UART motion and odometry qualification. The original Local Costmap physical FAIL and the v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76.3 qualification](../diagnostics/unified_uart_step76_3.md)
+**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Deployed v16 passed Step 76.2 with traction power disconnected and continuous drive PWM inhibited. Step 76.3 is prepared with a v16.1 correction for manual relocation while disarmed. The original Local Costmap physical FAIL and the v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76.3 qualification](../diagnostics/unified_uart_step76_3.md)
 
 This is a short navigation map for the next engineering session. It records
 demonstrated results and their limits, with links to the detailed evidence.

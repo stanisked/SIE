@@ -41,8 +41,8 @@
 #include "wheel_encoder_telemetry.h"
 #include "continuous_wheel_control.h"
 
-constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_continuous_wheel_velocity";
-// Published v16 is a motor-off qualification build. No UART command changes this.
+constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_1_disarmed_relocation";
+// This is a motor-off qualification build. No UART command changes this.
 constexpr bool CONTINUOUS_DRIVE_OUTPUT_ENABLED = false;
 ContinuousWheelControl continuous;
 std::atomic<bool> continuousOwnsMotors{false};
@@ -704,6 +704,10 @@ void applyContinuousOutputs()
   lockMotorOutputs();
   writeContinuousWheel(ZK_D0, ZK_D1, output.right, continuousApplied.right);
   writeContinuousWheel(ZK_D2, ZK_D3, output.left, continuousApplied.left);
+  using PinMode = ContinuousWheelControl::PinMode;
+  if (continuousApplied.right.mode == PinMode::DRIVE || continuousApplied.left.mode == PinMode::DRIVE) {
+    continuous.noteDriveApplied();
+  }
   unlockMotorOutputs();
 }
 
@@ -5497,7 +5501,7 @@ void sendContinuousStatus()
       "\"deadline_ms\":\"%" PRIu64 "\",\"reason\":\"%s\","
       "\"continuous_drive_output_enabled\":%s,\"physical_stop_verified\":false,"
       "\"legacy_state\":\"%s\",\"bounded_fault_latched\":%s,\"steered_safety_latched\":%s,"
-      "\"encoder_sample_valid\":%s,\"encoder_sample_us\":\"%" PRId64 "\","
+      "\"encoder_sample_valid\":%s,\"arm_ready\":%s,\"encoder_sample_us\":\"%" PRId64 "\","
       "\"right_target_ticks_s\":%" PRId32 ",\"left_target_ticks_s\":%" PRId32 ","
       "\"right_measured_ticks_s\":%.3f,\"left_measured_ticks_s\":%.3f,"
       "\"right_requested_pwm\":%d,\"left_requested_pwm\":%d,"
@@ -5506,7 +5510,8 @@ void sendContinuousStatus()
       bootSessionId.c_str(), controller.modeName(), controller.epoch(), controller.sequence(), now,
       controller.deadline(), controller.reason(), CONTINUOUS_DRIVE_OUTPUT_ENABLED ? "true" : "false",
       stateName(), boundedFaultLatched ? "true" : "false", steeredSafetyLatched.load() ? "true" : "false",
-      controller.ratesCurrent(now) ? "true" : "false", controller.sampleTimeUs(),
+      controller.ratesCurrent(now) ? "true" : "false", controller.armReady(now) ? "true" : "false",
+      controller.sampleTimeUs(),
       controller.rightTarget(), controller.leftTarget(), controller.rightRate(), controller.leftRate(),
       controller.output().right.pwm, controller.output().left.pwm,
       continuousPinModeName(applied.right.mode), continuousPinModeName(applied.left.mode),

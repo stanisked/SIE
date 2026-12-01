@@ -67,8 +67,9 @@ Acceptance and STOP replies do not verify physical rest.
 Replace the separate odometry opener in continuous mode with one broker
 holding that lease and sharing decoded `WHEEL_ENCODERS_V1` samples
 with the existing continuity validator and odometry integration.
-The v15-only firmware identity guard is unchanged. A future v16
-broker must explicitly validate v16 and pin its boot ID. The owner
+In the original Step 76.1 checkpoint the read-only adapter pinned v15.
+A continuous UART owner must explicitly validate its v16 build and
+pin its boot ID. The owner
 serializes at most one outstanding transaction and keeps only the
 latest pending wheel target. It drops unsent targets when STOP is
 requested and prioritizes STOP over telemetry and regular writes.
@@ -157,3 +158,12 @@ exploration condition. [Earlier motion and braking plan](continuous_motion_step7
 The operator completed source review and verified the application hash.
 The separate [Step 76.2 runbook](esp32_v16_motor_off_step76_2.md) records
 the app-only upload procedure and the automated Pi qualification.
+
+## v16.1 disarmed relocation correction
+
+Use the revised candidate for Step 76.3. The original Step 76.2 binary,
+source checkpoint, evidence and recovery option remain available.
+v16.1 tracks wheel motion while disarmed and gates arming on fresh quiet
+feedback. Powered-stop observation begins only after an applied DRIVE
+request. The corrected image retains continuous drive PWM inhibition.
+[Audit, image digest and operator launcher](unified_uart_step76_3.md#disarmed-relocation-correction-and-restriction-audit)

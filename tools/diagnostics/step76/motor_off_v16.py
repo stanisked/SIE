@@ -14,7 +14,7 @@ from firmware.esp32.tools import wheel_encoder_telemetry_v1 as encoder
 from sie_ros2 import wheel_odometry_uart as uart
 from vision_core.tools import uart_http_transport
 
-BUILD = "v4_2_uart_shadow_v16_continuous_wheel_velocity"
+BUILD = uart.V16_BUILD
 APPLICATION_SHA256 = "96442275632077d9e8271d87e8769372979bb2c8fb8cec77c7c0fcc76a6c9498"
 PORT = Path("/dev/ttyAMA0")
 STATE_DIR = Path.home() / ".local/state/sie"
@@ -109,8 +109,8 @@ def decimal(body, name, maximum=encoder.U64_MAX):
     return int(value)
 
 
-def validate_v16_status(code, body, expected_boot=None):
-    require(code == 200 and body.get("firmware_build_id") == BUILD, "FIRMWARE_BUILD_MISMATCH")
+def validate_v16_status(code, body, expected_boot=None, *, build=BUILD):
+    require(code == 200 and body.get("firmware_build_id") == build, "FIRMWARE_BUILD_MISMATCH")
     boot = body.get("boot_session_id")
     require(isinstance(boot, str) and encoder.BOOT_ID.fullmatch(boot), "INVALID_BOOT_ID")
     require(expected_boot is None or boot == expected_boot, "BOOT_CHANGED")
@@ -123,7 +123,7 @@ def validate_v16_status(code, body, expected_boot=None):
     return boot
 
 
-def validate_v16_state(code, body, boot, previous_ms):
+def validate_v16_state(code, body, boot, previous_ms, *, stationary=False):
     require(code == 200 and integer(body, "version") == 1, "INVALID_CONTINUOUS_STATUS")
     require(body.get("boot_session_id") == boot, "BOOT_CHANGED")
     require(body.get("continuous_drive_output_enabled") is False, "DRIVE_OUTPUT_GATE_NOT_INHIBITED")
@@ -147,7 +147,7 @@ def validate_v16_state(code, body, boot, previous_ms):
             require(type(body.get(key)) is int and abs(body[key]) <= limit, f"INVALID_{key.upper()}")
         rate = body.get(f"{side}_measured_ticks_s")
         require(type(rate) in (float, int) and math.isfinite(rate), "INVALID_MEASURED_RATE")
-        if body["encoder_sample_valid"]:
+        if stationary and body["encoder_sample_valid"]:
             require(rate == 0, "WHEEL_MOVED")
     return body
 
@@ -176,7 +176,7 @@ class Qualification:
 
     def state(self):
         code, body = self.request("CSTATUS_V1")
-        status = validate_v16_state(code, body, self.boot, self.last_device_ms)
+        status = validate_v16_state(code, body, self.boot, self.last_device_ms, stationary=True)
         self.last_device_ms = decimal(status, "device_ms")
         return status
 

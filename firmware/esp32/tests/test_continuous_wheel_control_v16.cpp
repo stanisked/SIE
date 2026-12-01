@@ -11,6 +11,7 @@ struct Rig {
   Drive drive;
   uint64_t now = 100;
   WheelEncoderTotals sample{100000, {}, {}};
+  bool powered_output = false;
 
   void tick(uint32_t delay = 20, int32_t right = 0, int32_t left = 0, bool interlocks = true) {
     now += delay;
@@ -18,6 +19,8 @@ struct Rig {
     sample.right.ticks += right;
     sample.left.ticks += left;
     drive.tick(now, &sample, interlocks);
+    if (powered_output && (drive.output().right.mode == Pins::DRIVE ||
+                           drive.output().left.mode == Pins::DRIVE)) drive.noteDriveApplied();
   }
 
   void settle() {
@@ -176,6 +179,7 @@ void faults() {
   }
   {
     Rig rig;
+    rig.powered_output = true;
     rig.enter();
     rig.arm();
     rig.targets(300, 300);
@@ -187,22 +191,66 @@ void faults() {
   }
   {
     Rig rig;
+    rig.powered_output = true;
     rig.enter();
     rig.arm();
+    rig.targets(150, 100);
+    rig.tick(20, 2, 1);
     rig.drive.priorityStop(rig.now);
-    for (int i = 0; i < 60; ++i) rig.tick(20, 1, 1);
+    for (int i = 0; i < 60; ++i) {
+      if (i == 30) rig.drive.priorityStop(rig.now);
+      rig.tick(20, 1, 1);
+    }
     rig.checkBrake("STOP_SETTLE_TIMEOUT");
   }
   {
     Rig rig;
+    rig.powered_output = true;
     rig.enter();
     rig.arm();
+    rig.targets(150, 100);
+    rig.tick(20, 2, 1);
     rig.drive.priorityStop(rig.now);
     for (int i = 0; i < 20; ++i) rig.tick();
     assert(rig.drive.mode() == Mode::COAST_SETTLING);
     rig.tick(20, 1, 0);
     rig.checkBrake("MOVEMENT_AFTER_BRAKE_RELEASE");
   }
+}
+
+void disarmed_relocation() {
+  Rig rig;
+  rig.enter();
+  const auto epoch = rig.drive.epoch();
+  rig.tick(20, 4, -2);
+  assert(rig.drive.mode() == Mode::STOPPED && rig.drive.epoch() == epoch);
+  assert(rig.drive.rightRate() > 0 && rig.drive.leftRate() < 0);
+  assert(rig.drive.output().right.mode == Pins::COAST);
+  assert(!rig.drive.armReady(rig.now));
+  assert(!rig.drive.arm(rig.now, epoch, rig.now + 250));
+  for (int i = 0; i < 2; ++i) rig.tick();
+  assert(!rig.drive.armReady(rig.now));
+  rig.tick();
+  assert(rig.drive.armReady(rig.now));
+  // An implausibly large jump discards the rate anchor while still disarmed.
+  rig.tick(20, 129, 1);
+  assert(rig.drive.mode() == Mode::STOPPED && !rig.drive.ratesCurrent(rig.now));
+  rig.tick();
+  rig.tick();
+  rig.tick();
+  assert(rig.drive.armReady(rig.now));
+  rig.arm();
+  // Model sizeable requested PWM with no actually applied DRIVE.
+  for (int i = 0; i < 60; ++i) {
+    rig.targets(200, 150);
+    rig.tick();
+  }
+  assert(rig.drive.mode() == Mode::ARMED && rig.drive.output().right.pwm >= 90);
+  rig.drive.priorityStop(rig.now);
+  for (int i = 0; i < 80; ++i) rig.tick(20, 2, 2);
+  assert(rig.drive.mode() == Mode::STOPPED && !rig.drive.armReady(rig.now));
+  assert(rig.drive.output().right.mode == Pins::COAST);
+  assert(rig.sample.right.ticks == 293 && rig.sample.left.ticks == 159);
 }
 
 int64_t sampleClock() {
@@ -232,6 +280,7 @@ int main(int argc, char **argv) {
   else if (std::strcmp(test, "stop") == 0) priority_and_replay();
   else if (std::strcmp(test, "watchdog") == 0) watchdog_and_wrap();
   else if (std::strcmp(test, "faults") == 0) faults();
+  else if (std::strcmp(test, "relocation") == 0) disarmed_relocation();
   else if (std::strcmp(test, "telemetry") == 0) telemetry_sequence();
   else return 2;
 }

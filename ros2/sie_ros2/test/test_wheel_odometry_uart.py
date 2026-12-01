@@ -35,6 +35,12 @@ def test_status_identity_and_framing():
         uart.decode_status(frame("00000002", status()), "00000001")
 
 
+@pytest.mark.parametrize("build", [uart.V16_BUILD, uart.V16_RELOCATION_BUILD])
+def test_read_only_encoder_status_accepts_reviewed_v16_builds(build):
+    body = {**status(), "firmware_build_id": build}
+    assert uart.decode_status(frame("00000001", body), "00000001") == body
+
+
 def test_read_only_timeout_retains_written_bytes_and_does_not_retry():
     with ExitStack() as stack:
         source, target = socket.socketpair()

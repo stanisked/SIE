@@ -117,7 +117,7 @@ def test_operator_protocol_uses_fresh_stationary_endpoints_and_records_phases(tm
 def test_v2_operator_records_single_route_without_a_map_growth_requirement(tmp_path, monkeypatch):
     evidence = manual.ManualEvidence(tmp_path, free_route=True)
     check = Obj(manual=evidence, pose_stamps={10})
-    commands = iter(("GO\n", "DONE\n"))
+    commands = iter(("DONE\n",))
     monkeypatch.setattr(manual.select, "select", lambda *_: ([manual.sys.stdin], [], []))
     monkeypatch.setattr(manual.sys, "stdin", Obj(readline=lambda: next(commands)))
     monkeypatch.setattr(manual.time, "monotonic_ns", lambda: 5_000_000_000)
@@ -127,9 +127,13 @@ def test_v2_operator_records_single_route_without_a_map_growth_requirement(tmp_p
         if reason == "MANUAL_STATIONARY_BASELINE_TIMEOUT":
             grid(evidence, 10, [0, -1, -1])
             evidence.scanned_map_pose(11, manual.INITIAL, move)
+            assert evidence.odometry(odom(11, yaw=.2, turn=.2), 500_000_000) is None
             assert evidence.odometry(odom(12), 1_000_000_000) is None
             assert evidence.odometry(odom(13), 5_000_000_000) is None
         elif reason == "MANUAL_STATIONARY_FINISH_TIMEOUT":
+            grid(evidence, 21, [0, 0, 0])
+            assert evidence.odometry(odom(28, yaw=.4, turn=.1), 500_000_000) is None
+            assert evidence.final_grid is None and evidence.finish_cutoff_ns == 28
             assert evidence.odometry(odom(30, yaw=.5), 1_000_000_000) is None
             assert evidence.odometry(odom(31, yaw=.5), 5_000_000_000) is None
             grid(evidence, 32, [0, -1, -1])
@@ -144,6 +148,7 @@ def test_v2_operator_records_single_route_without_a_map_growth_requirement(tmp_p
 
     manual.run_operator_phases(check, pump)
     assert [event["phase"] for event in evidence.events] == [manual.INITIAL, manual.FREE_ROUTE, manual.FINAL]
+    assert evidence.events[1]["operator_action"] == "initial_map_ready"
     reasons = []
     report = evidence.write({20: {"phase": manual.FREE_ROUTE, "input_tf": "AVAILABLE", "map_tf": True}}, reasons)
     assert reasons == []

@@ -1,9 +1,10 @@
-"""One v16 UART owner for wheel targets and stationary odometry diagnostics."""
+"""One v16.1 UART owner for wheel targets and continuous odometry."""
 from dataclasses import dataclass
 from threading import Lock, get_ident
 from time import monotonic_ns
 
 from sie_ros2.wheel_odometry import WheelOdometry
+from sie_ros2.wheel_odometry_uart import V16_RELOCATION_BUILD
 
 from .execution import MAX_AGE_NS, Velocity, wheel_targets
 from .motor_off_v16 import (
@@ -68,6 +69,7 @@ class UnifiedUart:
         self.directions = (0, 0)
         self.clock = None
         self.feedback_ns = None
+        self.feedback_stationary = False
         self.last_audit_ns = None
         self.last_device_ms = None
         self.next_sample_ns = 0
@@ -142,6 +144,9 @@ class UnifiedUart:
     def status(self, *, enforce_epoch=True):
         code, result = self.request("CSTATUS_V1")
         state = validate_v16_state(code, result, self.boot, self.last_device_ms)
+        require(type(state.get("arm_ready")) is bool and
+                (not state["arm_ready"] or state["mode"] == "STOPPED" and state["encoder_sample_valid"]),
+                "ARM_READINESS_INVALID")
         self.last_device_ms = decimal(state, "device_ms")
         attempt = self.anchor(self.last_device_ms * MS, MS - 1)
         if enforce_epoch and self.epoch is not None:
@@ -157,19 +162,21 @@ class UnifiedUart:
 
     def initialize(self):
         code, result = self.request("STATUS")
-        self.boot = validate_v16_status(code, result)
+        self.boot = validate_v16_status(code, result, build=V16_RELOCATION_BUILD)
         state = self.status()
         self.epoch = state["epoch"]
-        require(self.mode in {"LEGACY", "STOPPED"}, "CONTROLLER_NOT_IDLE_AT_START")
-        if self.mode == "LEGACY":
-            self.claim_attempted = True
-            deadline, _, _ = self.clock.deadline(self.now(), self.now() + LEASE_MS * MS)
-            self.accepted("CENTRY_V1", self.boot, self.epoch, deadline)
-            self.epoch += 1
-        else:
-            require(state["encoder_sample_valid"] and state["reason"] != "", "STOPPED_FEEDBACK_INVALID")
-            self.claim_attempted = True
+        require(self.mode in {"LEGACY", "BRAKING", "COAST_SETTLING", "STOPPED"},
+                "CONTROLLER_NOT_DISARMED_AT_START")
+        self.claim_attempted = self.mode != "LEGACY"
         return self.boot
+
+    def claim(self):
+        require(self.mode == "LEGACY" and self.quiet_feedback(), "CLAIM_REQUIRES_FRESH_QUIET_FEEDBACK")
+        self.claim_attempted = True
+        now = self.now()
+        deadline, _, _ = self.clock.deadline(now, now + LEASE_MS * MS)
+        self.accepted("CENTRY_V1", self.boot, self.epoch, deadline)
+        self.epoch += 1
 
     def update_odom(self):
         _, sample = self.request("WHEEL_ENCODERS_V1")
@@ -182,13 +189,16 @@ class UnifiedUart:
         require(update.reason in {"BASELINE", "VALID"}, f"ENCODER_ODOMETRY_{update.reason}")
         self.anchor(sample.sample_monotonic_us * 1000)
         counts = sample.right_total_signed_ticks, sample.left_total_signed_ticks
-        if self.totals is None:
-            self.totals = counts
-        require(counts == self.totals, "WHEELS_NOT_STATIONARY")
+        self.feedback_stationary = counts == self.totals
+        self.totals = counts
         require(not self.armed or sample.controller_state == "DRIVING", "CONTROLLER_ARM_STATE_LOST")
         if update.estimate is not None:
             self.feedback_ns = attempt.received_ns
             self.publish(update.estimate, attempt.ros_receipt_ns)
+
+    def quiet_feedback(self):
+        return (self.feedback_ns is not None and 0 <= self.now() - self.feedback_ns < MAX_AGE_NS
+                and self.feedback_stationary)
 
     def rearm(self):
         """Explicit owner action. Never invoked by an offer or a transport retry."""
@@ -196,16 +206,23 @@ class UnifiedUart:
             require(not self.fatal and not self.armed and self.stop_pending is None, "REARM_REFUSED_LOCALLY")
             generation = self.stop_generation
         state = self.status()
-        require(state["mode"] == "STOPPED" and state["encoder_sample_valid"]
+        require(state["mode"] == "STOPPED"
                 and state["right_target_ticks_s"] == state["left_target_ticks_s"] == 0,
-                "REARM_REQUIRES_SETTLED_STOP")
+                "REARM_REQUIRES_DISARMED_COAST")
         now = self.now()
-        require(self.feedback_ns is not None and now - self.feedback_ns < MAX_AGE_NS,
-                "REARM_REQUIRES_FRESH_ODOMETRY")
+        if not state["arm_ready"] or not self.quiet_feedback():
+            return False
         with self.lock:
             require(generation == self.stop_generation, "REARM_PREEMPTED_BY_STOP")
             deadline, _, _ = self.clock.deadline(now, now + LEASE_MS * MS)
-        self.accepted("CARM_V1", self.boot, self.epoch, deadline)
+        code, reply = self.request("CARM_V1", self.boot, self.epoch, deadline)
+        if code == 409 and reply.get("reason") == "CONTINUOUS_GUARD_REFUSED":
+            # A wheel can begin rolling between CSTATUS and CARM. Only a
+            # same-epoch disarmed readiness change permits another explicit attempt.
+            retry_state = self.status()
+            if retry_state["mode"] == "STOPPED" and not retry_state["arm_ready"]:
+                return False
+        require(code == 202 and reply.get("accepted") is True, "CARM_V1_REFUSED")
         with self.lock:
             self.epoch += 1
             self.armed = True  # If STOP arrived during ARM, it remains pending and wins the next slot.
@@ -215,6 +232,7 @@ class UnifiedUart:
             self.source_deadline = self.armed_at + MAX_AGE_NS
             self.directions = self.last_targets = (0, 0)
             self.pending = None
+        return True
 
     def send_stop(self, reason, *, validate_epoch=True):
         self.emit("stop_selected", reason=reason, monotonic_ns=self.now())
@@ -275,11 +293,7 @@ class UnifiedUart:
                 elif now - self.last_audit_ns >= AUDIT_MAX_AGE_NS:
                     self.set_stop_locked("CONTINUOUS_STATUS_AUDIT_STALE")
             stop, command, audit = self.stop_pending, None, False
-            if stop:
-                self.stop_pending = None
-                self.armed = False
-                self.pending = None
-            elif self.armed and self.pending:
+            if not stop and self.armed and self.pending:
                 target = self.pending[2]
                 if any(rate * direction < 0 for rate, direction in zip(target, self.directions)):
                     stop = "WHEEL_REVERSAL_REQUIRES_STOP_AND_REARM"

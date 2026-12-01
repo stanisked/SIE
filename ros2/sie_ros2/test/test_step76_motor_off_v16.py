@@ -20,6 +20,10 @@ class Device:
         self.stop_at = 0
         self.targets = (0, 0)
         self.samples = 30
+        self.totals = (15, 19)
+        self.measured = (0.0, 0.0)
+        self.arm_ready = True
+        self.build = rig.BUILD
         self.defect = defect
         self.operations = []
         self.after = None
@@ -45,7 +49,7 @@ class Device:
         refused = 409, {"accepted": False, "reason": "CONTINUOUS_GUARD_REFUSED"}
         accepted = 202, {"accepted": True}
         if op == "STATUS":
-            return 200, dict(firmware_build_id="v15" if self.defect == "wrong_build" else rig.BUILD,
+            return 200, dict(firmware_build_id="v15" if self.defect == "wrong_build" else self.build,
                              boot_session_id=self.BOOT, state="READY", fault=None, active_command_id=None,
                              right_pwm=0, left_pwm=0, bounded_fault_latched=False,
                              steered_safety_latched=False, remote_stop_pending=False)
@@ -55,7 +59,7 @@ class Device:
                              boot_session_id=("F" * 16 if self.defect == "reboot" and self.samples > 40
                                               else self.BOOT),
                              sample_sequence=str(self.samples), sample_monotonic_us=str(int(self.now * 1000)),
-                             right_total_signed_ticks="15", left_total_signed_ticks="19",
+                             right_total_signed_ticks=str(self.totals[0]), left_total_signed_ticks=str(self.totals[1]),
                              controller_state={"ARMED": "DRIVING", "BRAKING": "BRAKING",
                                                "COAST_SETTLING": "COASTING"}.get(self.mode, "READY"),
                              fault_latched=False, steered_safety_latched=False,
@@ -66,6 +70,7 @@ class Device:
             right, left = self.targets
             return 200, dict(version=1, boot_session_id=self.BOOT, legacy_state="READY", mode=self.mode,
                              reason=self.reason, epoch=self.epoch, last_sequence=self.sequence,
+                             arm_ready=self.mode == "STOPPED" and self.arm_ready,
                              device_ms=str(int(self.now)), deadline_ms=str(self.deadline),
                              encoder_sample_valid=self.mode != "LEGACY", encoder_sample_us=str(int(self.now * 1000)),
                              continuous_drive_output_enabled=self.defect == "gate_enabled",
@@ -74,7 +79,7 @@ class Device:
                              left_requested_pwm=left // 2, right_applied_pwm=4 if drive else 0, left_applied_pwm=0,
                              right_applied_mode="DRIVE" if drive else "BRAKE" if brake else "COAST",
                              left_applied_mode="BRAKE" if brake else "COAST",
-                             right_measured_ticks_s=0.0, left_measured_ticks_s=0.0)
+                             right_measured_ticks_s=self.measured[0], left_measured_ticks_s=self.measured[1])
         if op == "STOP":
             if self.defect == "ignored_stop" and self.mode == "ARMED":
                 return 202, {"accepted": True, "stopped": False, "basis": "CONTINUOUS_STOP_REQUEST"}
@@ -94,7 +99,7 @@ class Device:
         if op == "CENTRY_V1" and self.mode == "LEGACY":
             self.brake("ENTERED_CONTINUOUS_MODE")
             return accepted
-        if op == "CARM_V1" and self.mode == "STOPPED":
+        if op == "CARM_V1" and self.mode == "STOPPED" and self.arm_ready:
             self.mode = "ARMED"
             self.reason = "ARMED"
             self.epoch += 1

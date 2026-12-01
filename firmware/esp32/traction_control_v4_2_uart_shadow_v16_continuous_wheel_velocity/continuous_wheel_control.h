@@ -14,6 +14,7 @@ class ContinuousWheelControl {
   static constexpr uint32_t MAX_SAMPLE_US = 100000;
   static constexpr uint32_t BRAKE_HOLD_MS = 400;
   static constexpr uint32_t SETTLE_TIMEOUT_MS = 1200;
+  static constexpr unsigned QUIET_SAMPLES = 3;
   static constexpr int32_t MAX_TARGET_TICKS_S = 300;
   static constexpr int MAX_PWM = 160;
 
@@ -40,6 +41,10 @@ class ContinuousWheelControl {
   float rightRate() const { return right_.rate; }
   float leftRate() const { return left_.rate; }
   bool ratesCurrent(uint64_t now) const { return recentSample(now); }
+  bool armReady(uint64_t now) const {
+    return mode_ == Mode::STOPPED && steady_ >= QUIET_SAMPLES && recentSample(now);
+  }
+  void noteDriveApplied() { drive_was_applied_ = true; }
   int64_t sampleTimeUs() const { return sample_us_; }
   const Output &output() const { return output_; }
 
@@ -66,8 +71,7 @@ class ContinuousWheelControl {
   }
 
   bool arm(uint64_t now, uint32_t epoch, uint64_t deadline) {
-    if (mode_ != Mode::STOPPED || !eligible_ || !recentSample(now) ||
-        !validEpoch(epoch) || !fresh(now, deadline)) return false;
+    if (!armReady(now) || !validEpoch(epoch) || !fresh(now, deadline)) return false;
     // Keep a fresh, settled anchor but discard controller history.
     if (!advanceEpoch()) {
       beginStop(now, "EPOCH_EXHAUSTED", true);
@@ -75,7 +79,7 @@ class ContinuousWheelControl {
     }
     mode_ = Mode::ARMED;
     deadline_ = deadline;
-    eligible_ = false;
+    steady_ = 0;
     reason_ = "ARMED";
     return true;
   }
@@ -140,7 +144,12 @@ class ContinuousWheelControl {
     int32_t dr, dl;
     if (!delta(sample->right.ticks, right_total_, dr) || !delta(sample->left.ticks, left_total_, dl)) {
       rates_valid_ = false;
-      beginStop(now, "ENCODER_DELTA_OUT_OF_RANGE", true);
+      if (mode_ == Mode::ARMED || observe_powered_stop_) {
+        beginStop(now, "ENCODER_DELTA_OUT_OF_RANGE", true);
+      } else {
+        anchor(*sample);
+        steady_ = 0;
+      }
       return;
     }
     const float dt = static_cast<float>(sample->monotonicUs - sample_us_) * 0.000001f;
@@ -157,29 +166,29 @@ class ContinuousWheelControl {
         return;
       }
       output_ = {right_.regulate(dt, dr), left_.regulate(dt, dl)};
-      if (right_.stalled() || left_.stalled()) beginStop(now, "WHEEL_PROGRESS_MISSING", true);
+      if (drive_was_applied_ && (right_.stalled() || left_.stalled())) {
+        beginStop(now, "WHEEL_PROGRESS_MISSING", true);
+      }
       return;
     }
 
-    if (mode_ == Mode::STOPPED) {
-      eligible_ = stationary;
-      if (!stationary) beginStop(now, "MOVEMENT_AFTER_SETTLE", true);
-      return;
-    }
+    // Disarmed rolling updates rates and prevents rearm without requesting Brake.
+    steady_ = stationary ? (steady_ < QUIET_SAMPLES ? steady_ + 1U : steady_) : 0U;
+    if (mode_ == Mode::STOPPED) return;
 
-    steady_ = stationary ? steady_ + 1U : 0U;
-    if (now - stopped_at_ >= SETTLE_TIMEOUT_MS) {
+    if (observe_powered_stop_ && now - stopped_at_ >= SETTLE_TIMEOUT_MS) {
       beginStop(now, "STOP_SETTLE_TIMEOUT", true);
-    } else if (mode_ == Mode::BRAKING && now - stopped_at_ >= BRAKE_HOLD_MS && steady_ >= 3U) {
+    } else if (mode_ == Mode::BRAKING && now - stopped_at_ >= BRAKE_HOLD_MS &&
+               (!observe_powered_stop_ || steady_ >= QUIET_SAMPLES)) {
       mode_ = Mode::COAST_SETTLING;
       output_ = {};
       steady_ = 0;
     } else if (mode_ == Mode::COAST_SETTLING) {
-      if (!stationary) {
+      if (observe_powered_stop_ && !stationary) {
         beginStop(now, "MOVEMENT_AFTER_BRAKE_RELEASE", true);
-      } else if (steady_ >= 3U) {
+      } else if (steady_ >= QUIET_SAMPLES || !observe_powered_stop_) {
         mode_ = Mode::STOPPED;
-        eligible_ = true;
+        observe_powered_stop_ = false;
       }
     }
   }
@@ -256,15 +265,18 @@ class ContinuousWheelControl {
 
   bool beginStop(uint64_t now, const char *reason, bool fault) {
     const bool rotated = advanceEpoch();
+    const bool already_observing = observe_powered_stop_ &&
+        (mode_ == Mode::BRAKING || mode_ == Mode::COAST_SETTLING);
+    observe_powered_stop_ = already_observing || drive_was_applied_;
+    drive_was_applied_ = false;
     mode_ = fault || !rotated ? Mode::FAULT : Mode::BRAKING;
     reason_ = rotated ? reason : "EPOCH_EXHAUSTED";
     right_.set(0);
     left_.set(0);
     right_.direction = left_.direction = 0;
     output_ = {{PinMode::BRAKE, 0}, {PinMode::BRAKE, 0}};
-    eligible_ = false;
     steady_ = 0;
-    stopped_at_ = now;
+    if (!already_observing) stopped_at_ = now;
     deadline_ = 0;
     return rotated;
   }
@@ -294,7 +306,8 @@ class ContinuousWheelControl {
   unsigned steady_ = 0;
   bool have_anchor_ = false;
   bool rates_valid_ = false;
-  bool eligible_ = false;
+  bool drive_was_applied_ = false;
+  bool observe_powered_stop_ = false;
   int64_t sample_us_ = 0;
   int64_t right_total_ = 0;
   int64_t left_total_ = 0;

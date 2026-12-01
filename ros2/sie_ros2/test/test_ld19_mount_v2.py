@@ -210,7 +210,8 @@ def test_survey_cancellation_on_a_real_pseudo_terminal(tmp_path, cancel):
             child.wait(timeout=3)
 
 
-def test_capture_ctrl_c_reaps_static_and_preserves_cancellation_evidence(tmp_path, monkeypatch):
+@pytest.mark.parametrize("sweep", [False, True])
+def test_capture_ctrl_c_reaps_static_and_preserves_cancellation_evidence(tmp_path, monkeypatch, sweep):
     pytest.importorskip("rclpy")
     from step75_4v2 import capture
 
@@ -221,7 +222,8 @@ def test_capture_ctrl_c_reaps_static_and_preserves_cancellation_evidence(tmp_pat
     monkeypatch.setenv("ROS_AUTOMATIC_DISCOVERY_RANGE", "LOCALHOST")
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     monkeypatch.setattr(sys, "argv", ["capture", str(ROOT), str(tmp_path),
-                                     str(CONFIG / "robot_geometry_footprint_v2.json"), str(survey)])
+                                     str(CONFIG / "robot_geometry_footprint_v2.json"),
+                                     "--sweep" if sweep else str(survey)])
     boot_checks = []
 
     def status(_source, _evidence, expected=None):
@@ -255,9 +257,13 @@ def test_capture_ctrl_c_reaps_static_and_preserves_cancellation_evidence(tmp_pat
     report = json.loads((tmp_path / "qualification.json").read_text())
     assert report["result"] == "CANCELLED"
     assert report["shutdown"]["static"]["signals"] == ["SIGINT"]
-    assert report["horizontal_alignment_evidence"]["uncertainty_deg"] is None
     assert report["optical_plane_height_independently_verified"] is False
-    assert boot_checks == [None, "76543210FEDCBA98"]
+    if sweep:
+        assert report["esp32_status"] == "NOT_USED_RAW_LD19_ONLY"
+        assert not boot_checks
+    else:
+        assert report["horizontal_alignment_evidence"]["uncertainty_deg"] is None
+        assert boot_checks == [None, "76543210FEDCBA98"]
     assert "qualification.json" in (tmp_path / "SHA256SUMS.txt").read_text()
 
 

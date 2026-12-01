@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Prepared for a separately authorized, stationary motor-off Step 75.5b run.
+# Isolated diagnostic launcher for motor-off navigation inputs.
 set -eo pipefail
 umask 077
 mode="${1:-}"
@@ -30,10 +30,10 @@ test -z "$(git -C "$source_checkout" status --porcelain)"
 source /opt/ros/jazzy/setup.bash
 test "$ROS_DISTRO" = jazzy
 export PYTHONDONTWRITEBYTECODE=1
-export PYTHONPATH="$source_checkout/ros2/sie_ros2:$source_checkout${PYTHONPATH:+:$PYTHONPATH}"
-printf 'Prerequisites: traction power physically disconnected, cart stationary at startup, motion runners stopped.\n'
+export PYTHONPATH="$stage/ros2/sie_ros2:$source_checkout/ros2/sie_ros2:$source_checkout${PYTHONPATH:+:$PYTHONPATH}"
+printf 'Prerequisites: traction power physically disconnected and motion runners stopped.\n'
 
-if systemctl is-active --quiet serial-getty@ttyAMA0.service; then
+if [[ "$mode" != ld19-mount-sweep ]] && systemctl is-active --quiet serial-getty@ttyAMA0.service; then
   printf 'ESP32 UART serial getty is active\n' >&2
   exit 1
 fi
@@ -100,15 +100,19 @@ if ! timeout 8s python3 "$stage/tools/diagnostics/step75_5b_graph_probe.py" | te
 fi
 port=/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
 test -c "$port" && test -r "$port" && test -w "$port"
-test "$(readlink -e "$port")" != "$(readlink -e /dev/ttyAMA0)"
-python3 - "$port" <<'PY'
+devices=("$port")
+if [[ "$mode" != ld19-mount-sweep ]]; then
+  test "$(readlink -e "$port")" != "$(readlink -e /dev/ttyAMA0)"
+  devices+=(/dev/ttyAMA0)
+fi
+python3 - "${devices[@]}" <<'PY'
 from pathlib import Path
 import sys
 
 from sie_ros2.wheel_odometry_uart import owners
 
-for port in [Path("/dev/ttyAMA0"), Path(sys.argv[1])]:
-    pids = owners(port.resolve(strict=True))
+for port in sys.argv[1:]:
+    pids = owners(Path(port).resolve(strict=True))
     if pids:
         raise SystemExit(f"DEVICE_OWNED:{port}:{sorted(pids)}")
 PY
@@ -188,13 +192,13 @@ cleanup() {
     code=1
   fi
   if [[ "$mode" != status ]]; then
-    if ! python3 - "$port" > "$stage/device-owners-after-shutdown.json" <<'PY_DEVICE'
+    if ! python3 - "${devices[@]}" > "$stage/device-owners-after-shutdown.json" <<'PY_DEVICE'
 from pathlib import Path
 import json
 import sys
 from sie_ros2.wheel_odometry_uart import owners
 
-devices = {name: sorted(owners(Path(name).resolve(strict=True))) for name in ("/dev/ttyAMA0", sys.argv[1])}
+devices = {name: sorted(owners(Path(name).resolve(strict=True))) for name in sys.argv[1:]}
 print(json.dumps(devices, indent=2))
 sys.exit(any(devices.values()))
 PY_DEVICE

@@ -89,8 +89,8 @@ The overview shows every valid endpoint. Missing returns remain
 UNKNOWN in the preserved raw journal. A `RECORDED` result means the
 operator stopped the recording and the recorder completed; use the
 plot for visual review. Ctrl+C cancels and retains partial Pi evidence.
-The earlier sector diagnostic below remains available for historical
-or separately requested checks.
+The raw sweep uses only the LD19 serial device. The earlier sector
+diagnostic remains available for historical or separately requested checks.
 
 **FACT — completed sweep.** The operator accepted visual coverage in
 all 72 five-degree sectors. The verified laptop copy of
@@ -124,9 +124,11 @@ the LD19 scan plane. From the updated laptop checkout, run:
 bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh ld19-mount-v2-map
 ```
 
-Type `GO` and roll the cart slowly by hand along the route. Stop
-fully, then type `DONE`. The recorder saves a map after the final
-stationary interval. It records scan-time TF coverage, wheel and
+When the initial map is ready, roll the cart slowly by hand along the
+route. Stop fully, then type `DONE`. The recorder saves a map after the
+final stationary interval. Moving before the baseline or during final
+settling restarts the quiet interval and preserves the odometry.
+The recorder saves scan-time TF coverage, wheel and
 map-frame trajectories, scan-stamped mapper poses and the initial
 and final occupancy grids. Map growth is recorded for review.
 The session requires actual wheel movement and a matching mapper pose

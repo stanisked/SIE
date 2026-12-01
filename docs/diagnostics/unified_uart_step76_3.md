@@ -1,8 +1,9 @@
 # Step 76.3 — Unified UART motion and odometry
 
 **DECISION — motor-off diagnostic.** Step 76.2 qualified the deployed
-v16 application under traction power disconnection. Step 76.3 uses the
-same image with continuous drive PWM inhibited. Physical braking
+original v16 application under traction power disconnection. Step 76.3
+uses the v16.1 disarmed-relocation correction with continuous drive PWM
+inhibited. Physical braking
 remains unqualified, and the v13 braking defect remains open.
 [Step 76.2 evidence and source verification](esp32_v16_motor_off_step76_2.md#step-762-closure)
 
@@ -75,65 +76,55 @@ before admitting unrestricted Nav2 tracking.
 
 ## Pi procedure
 
-Use the deployed v16. Keep traction motor power physically disconnected,
-both wheels stationary and other Pi UART clients stopped. Run from the
-published Step 76.3 checkout on the laptop. The launcher assumes the
-existing Pi Jazzy installation and interactive SSH. It sends a
-hash-verified archive of the tracked source, then runs the qualification
-in local ROS domain 199. The command starts no live Nav2, LiDAR or
-camera process. It requires no upload or reset.
+Use v16.1 build `v4_2_uart_shadow_v16_1_disarmed_relocation`. Its
+application SHA-256 is
+`611ac341fab43bcea214bd6b7dcd103d61099a4565eb5206f7131f780e64ec1d`.
+It was built with Arduino CLI 1.6.0, ESP32 Arduino Core 3.3.12 and
+board `esp32:esp32:esp32`. The app uses 524,647 bytes of program
+storage and 72,712 bytes of global memory.
+The original deployed v16 cannot clear its latched fault through the
+runner. The correction requires one separately authorized manual app-only
+upload. Use the existing [upload procedure](esp32_v16_motor_off_step76_2.md#1-operator-upload-after-separate-authorization)
+with these two exact replacement assignments. Keep the original v16 and
+v15 images and prior evidence.
 
 ```bash
-(
-  set -euo pipefail
-  cd "$HOME/Documents/Codex/2026-11-29/sie-spatial-intelligence-engine-29-11/work/SIE"
-  commit=$(git rev-parse HEAD)
-  archive=$(mktemp /tmp/sie-step76-3.XXXXXX.tar.gz)
-  git archive --format=tar.gz --output="$archive" "$commit" -- \
-    tools/diagnostics/step76/{execution,fixture,motor_off_v16,unified_uart,qualify_unified}.py \
-    ros2/sie_ros2/config/wheel_odometry_v1.yaml \
-    ros2/sie_ros2/sie_ros2/{wheel_odometry,wheel_odometry_node,wheel_odometry_uart}.py \
-    firmware/esp32/tools/wheel_encoder_telemetry_v1.py \
-    vision_core/tools/uart_http_transport.py
-  digest=$(sha256sum "$archive")
-  digest=${digest%% *}
-  stage=$(ssh elwis@100.70.100.29 \
-    'umask 077; root="$HOME/.local/state/sie/deployments"; mkdir -p "$root" && mktemp -d "$root/step76_3_v16.XXXXXX"')
-  [[ "$stage" =~ ^/home/elwis/\.local/state/sie/deployments/step76_3_v16\.[[:alnum:]]{6}$ ]]
-  scp -- "$archive" "elwis@100.70.100.29:$stage/runner.tar.gz"
-  ssh -t elwis@100.70.100.29 "set -e; cd '$stage';
-    echo '$digest  runner.tar.gz' | sha256sum -c --strict;
-    tar -xzf runner.tar.gz;
-    . /opt/ros/jazzy/setup.bash;
-    unset ROS_DISCOVERY_SERVER ROS_STATIC_PEERS ROS_LOCALHOST_ONLY;
-    export ROS_DOMAIN_ID=199 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST;
-    export SIE_STEP76_SOURCE_COMMIT='$commit' SIE_STEP76_ARCHIVE_SHA256='$digest';
-    PYTHONPATH=\$PWD/ros2/sie_ros2:\$PWD python3 -m tools.diagnostics.step76.qualify_unified --traction-power-disconnected"
-)
+bin="$HOME/Documents/Codex/2026-11-29/sie-spatial-intelligence-engine-29-11/outputs/step76_3_v16_1/$bin_name"
+expected=611ac341fab43bcea214bd6b7dcd103d61099a4565eb5206f7131f780e64ec1d
 ```
 
-The fixture starts with an encoder baseline, explicitly arms, and sends
-small synthetic forward/steering requests for five seconds at a 15 Hz
-offer rate. The tiny targets keep the requested PWM below the normal
-stall guard while the output is inhibited and the wheels are stationary.
-It challenges the resulting positive wheel directions with a Nav2-shaped
-rotate request and verifies STOP before transmission. After verified
-settling and explicit rearm it sends small opposite-signed rotation
-targets for two seconds. It queues a target and verifies that STOP wins
-the next slot. The final state is STOPPED with the drive gate inhibited.
-Host timing, actual command and telemetry rates, UART attempts, ESP32
-sample times, epoch checks and odometry publications are recorded. The
-fixture obtains the current boot ID automatically and never accepts a
-boot transition within a run. UART timeout/loss and stale input
-regressions are exercised with offline simulation.
+With traction power physically disconnected and other Pi UART clients
+stopped, run this from the published checkout on the laptop.
 
-**FACT — offline serial-airtime model.** At modeled 115200 baud the
-forward/steering phase accepted 73 commands and 49 encoder samples,
-with 14.55 command acknowledgements/s and 9.79 encoder samples/s.
-Median request-to-acknowledgement was 8.25 ms and median telemetry
-turnaround was 34.29 ms. The rotation phase accepted 30 commands and
-20 samples. The model omits Pi scheduling and actual device
-processing time. Target timing remains for the operator run.
+```bash
+bash tools/diagnostics/step76/launch-unified-from-laptop.sh --traction-power-disconnected
+```
+
+The launcher stages a checksum-verified source archive over the existing
+interactive SSH connection. The Pi runs in local Jazzy domain 199 and
+uses the installed v16.1 image. The launcher accesses no camera or LD19
+and starts no Nav2 process.
+
+Manual relocation while disarmed is allowed before the test and while
+the runner is waiting to arm. The runner continues to publish encoder
+odometry through relocation and waits for fresh quiet feedback before each
+explicit arm. Keep the cart still during the armed synthetic demand
+windows so timing evidence reflects the UART loop. The fixture sends
+forward/steering requests for five seconds at a 15 Hz offer rate and
+challenges the resulting positive wheel directions with a Nav2-shaped
+rotate request. After STOP and explicit rearm it sends opposite-signed
+rotation requests for two seconds, then verifies STOP priority with a
+target pending. The final state is disarmed with the drive gate inhibited.
+The fixture obtains the current boot ID automatically and refuses a boot
+transition within a run. It records actual command and telemetry rates,
+host timing, ESP32 sample times, epoch checks and odometry publications.
+Offline simulation covers UART timeout/loss and stale input.
+
+**FACT — earlier software timing model.** The original Step 76.3
+serial-airtime model, before the relocation correction, accepted 73
+forward/steering commands and 49 encoder samples at modeled 115200 baud.
+The model excluded Pi scheduling and actual device processing time.
+Target timing for this revised candidate remains to be measured.
 
 Evidence is under `~/.local/state/sie/evidence/step76_3_unified_uart.*`.
 Verify the printed directory and manifest digest from the laptop.
@@ -145,6 +136,34 @@ ssh -t elwis@100.70.100.29 \
 ```
 
 **OPEN.** Pi concurrency timing and physical braking remain unverified
-until operator evidence is returned. The test does not enable Nav2
-motion execution. `navigation_admitted=false` and
+until operator evidence is returned. The test uses synthetic requests with
+continuous drive PWM inhibited. `navigation_admitted=false` and
 `powered_motion_authorized=false`.
+
+## Disarmed relocation correction and restriction audit
+
+**FACT — operator report.** The cart was manually relocated after
+Step 76.2, and the original v16 reported `MOVEMENT_AFTER_SETTLE`.
+The old controller treated the first nonzero delta after Coast settling
+as a latched fault. The archived Step 76.2 PASS describes its stationary
+trial. Existing qualification, upload and failure evidence remain
+unchanged.
+
+**DECISION — owner, 2026-12-01.** Apply stationary conditions at the
+point where a quiet encoder baseline is functionally required. Passive
+odometry and sensor collection permit relocation. Report physical
+traction disconnection for motor-off command testing and retain the
+existing hardware and authorization boundaries.
+
+| Area | Removed restriction or retained purpose |
+| --- | --- |
+| Continuous firmware, disarmed | Removed `MOVEMENT_AFTER_SETTLE`. Rolling in Coast updates rates and invalidates only arm readiness. An out-of-range disarmed delta discards the controller rate anchor and restarts the quiet window. The signed cumulative counters continue. Three fresh quiet hardware samples are required to arm so the wheel controller starts from a known stationary state. |
+| Continuous firmware, STOP and stall | Removed motion-only settle and no-progress faults in the no-drive path. A motor-off STOP still sends Brake, invalidates the epoch and returns to disarmed Coast. Movement during the transition delays eligibility to arm. After a DRIVE command at the output writer, bounded stopping, renewed-motion detection and stall protection remain active. Repeated STOP cannot extend the protected stop deadline. Overflow, timing, interlocks, signed rate/reversal guards, leases and watchdog remain. |
+| Unified Python and ROS | Removed zero measured-rate, fixed cumulative totals and zero-pose requirements from the shared owner and publication path. Initialization can read a moving disarmed cart. It waits for fresh quiet feedback before claiming a fresh LEGACY boot or requesting arm. A readiness race returns to observation. A UART error or boot change still latches the host session. The standalone read-only wheel adapter accepts the known v15, original v16 and v16.1 encoder firmware builds while retaining CRC, boot, continuity and authority checks. |
+| Pi launchers and sensors | Removed the blanket stationary startup notice on the navigation-input launcher. The raw LD19 sweep no longer interrogates the ESP32 or requires its port to be free, because the sweep opens only the LD19. Its scan, TF, LD19 ownership and shutdown checks remain. Wheel-dependent launches use the staged read-only adapter for the deployed firmware and preserve the pinned geometry, configuration and source provenance. The Step 76.3 launcher uses a single noninteractive motor-off opt-in and obtains boot identity itself. |
+| Manual map collection | Removed the free-route `GO` prompt and duplicate post-prompt stationary gate. A valid initial map and quiet pose open the route automatically. Movement during the initial or final phase restarts the quiet window while odometry continues. `DONE` still marks the operator's endpoint and the recorder requires a fresh final map and quiet pose. The older segmented trial retains its historical phase commands. |
+| Nav2 and configuration | No active apartment route-length cap was found. The 5 s and 2 s diagnostic windows bound evidence capture. The existing target cap protects the current v16 controller, the progress timeout terminates failed tracking, and collision checks, unknown-space constraints and single TF authority remain. No controller, map, wheel geometry or odometry parameter changed. |
+| Historical fixtures and bounded traction | Stationary-only evidence criteria remain in the original Step 76.2 test and earlier stationary qualification fixtures. They define what those trials measured. The separate legacy bounded-motion commands retain their short-segment limits, authorization and braking safeguards. They are outside apartment navigation. |
+
+Physical structure and calibration are unchanged. The v13 braking defect
+remains open. The correction retains motor-off verification scope.

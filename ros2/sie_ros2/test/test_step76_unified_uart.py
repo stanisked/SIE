@@ -20,6 +20,7 @@ from test_step76_motor_off_v16 import Device
 class Fixture:
     def __init__(self, monkeypatch):
         self.device = Device()
+        self.device.build = wire.uart.V16_RELOCATION_BUILD
         self.device.mode = "STOPPED"
         self.device.reason = "STOP_REQUESTED"
         self.device.epoch = 8
@@ -94,6 +95,75 @@ def test_full_shared_wire_and_stationary_odometry(monkeypatch):
     rows = [json.loads(row) for row in fx.journal.getvalue().splitlines()]
     assert len({row["request_id"] for row in rows}) == len(rows)
     assert fx.device.mode == "STOPPED" and fx.owner.mode == "STOPPED"
+
+
+def test_disarmed_relocation_publishes_pose_and_allows_explicit_rearm(monkeypatch):
+    fx = Fixture(monkeypatch)
+    fx.warm()
+    epoch = fx.owner.epoch
+    before = len(fx.published)
+    fx.device.totals = (24, 28)
+    fx.device.measured = (45.0, 45.0)
+    fx.device.arm_ready = False
+    fx.device.advance(.10)
+    fx.owner.step()
+    assert len(fx.published) == before + 1
+    assert fx.published[-1][0].pose.x > 0
+    assert fx.published[-1][0].linear_x > 0
+    assert fx.owner.epoch == epoch and not fx.owner.fatal
+    assert fx.owner.rearm() is False
+    assert "CARM_V1" not in fx.device.operations
+    fx.device.measured = (0.0, 0.0)
+    fx.device.arm_ready = True
+    fx.device.advance(.10)
+    fx.owner.step()
+    assert fx.published[-1][0].pose.x > 0 and fx.published[-1][0].linear_x == 0
+    assert fx.owner.rearm() is True
+    assert fx.owner.epoch == epoch + 1
+
+
+def test_fresh_boot_initialization_reads_moving_cart_before_claim(monkeypatch):
+    fx = Fixture(monkeypatch)
+    fx.device.mode = "LEGACY"
+    fx.device.epoch = 1
+    fx.owner.initialize()
+    fx.owner.step()
+    fx.device.totals = (23, 28)
+    fx.device.advance(.10)
+    fx.owner.step()
+    assert fx.published[-1][0].linear_x > 0
+    with pytest.raises(ValueError, match="CLAIM_REQUIRES_FRESH_QUIET_FEEDBACK"):
+        fx.owner.claim()
+    assert "CENTRY_V1" not in fx.device.operations
+    fx.device.advance(.10)
+    fx.owner.step()
+    fx.owner.claim()
+    assert fx.device.mode == "BRAKING"
+
+
+def test_relocation_between_readiness_and_arm_returns_to_wait(monkeypatch):
+    fx = Fixture(monkeypatch)
+    fx.warm()
+    old_reply = fx.device.replies
+
+    def movement_during_arm(op, args):
+        if op == "CARM_V1":
+            fx.device.arm_ready = False
+        return old_reply(op, args)
+
+    fx.device.replies = movement_during_arm
+    assert fx.owner.rearm() is False
+    assert not fx.owner.armed and not fx.owner.fatal
+    assert fx.owner.epoch == 8
+    assert fx.device.operations[-2:] == ["CARM_V1", "CSTATUS_V1"]
+
+
+def test_original_v16_cannot_enter_revised_qualification(monkeypatch):
+    fx = Fixture(monkeypatch)
+    fx.device.build = wire.BUILD
+    with pytest.raises(ValueError, match="FIRMWARE_BUILD_MISMATCH"):
+        fx.owner.initialize()
+    assert fx.device.operations == ["STATUS"]
 
 
 def test_latest_pending_and_preempting_stop(monkeypatch):

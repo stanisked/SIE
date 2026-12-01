@@ -17,6 +17,7 @@ here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(git -C "$here" rev-parse --show-toplevel)"
 head="$(git -C "$repo" rev-parse HEAD)"
 audit=tools/diagnostics/step75_5a_tf_audit
+wheel_runtime=(ros2/sie_ros2/sie_ros2/{__init__,wheel_odometry,wheel_odometry_node,wheel_odometry_uart}.py)
 planning=()
 if [[ "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ]]; then
   planning=(ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v2.json
@@ -53,14 +54,14 @@ fi
 git -C "$repo" diff --exit-code "$head" -- "$audit" tools/diagnostics/step75_5a_slam.py \
   tools/diagnostics/step75_5b_graph_probe.py tools/diagnostics/step75_5b_startup.py \
   tools/diagnostics/step75_5c_manual.py \
-  ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml "${planning[@]}"
+  ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml "${wheel_runtime[@]}" "${planning[@]}"
 stage="$(mktemp -d)"
 trap 'rm -rf -- "$stage"' EXIT
 git -C "$repo" archive --format=tar.gz -o "$stage/bundle.tar.gz" "$head" -- \
   "$audit/CMakeLists.txt" "$audit/tf_receipts.cpp" "$audit/live-on-pi.sh" \
   tools/diagnostics/step75_5a_slam.py tools/diagnostics/step75_5b_graph_probe.py \
   tools/diagnostics/step75_5b_startup.py tools/diagnostics/step75_5c_manual.py \
-  ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml "${planning[@]}"
+  ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml "${wheel_runtime[@]}" "${planning[@]}"
 read -r digest _ < <(sha256sum "$stage/bundle.tar.gz")
 host=elwis@100.70.100.29
 remote_name=".sie_step75_5b_${mode}_$(date +%s)_$$.tar.gz"
