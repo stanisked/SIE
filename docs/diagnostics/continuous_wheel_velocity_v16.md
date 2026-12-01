@@ -151,3 +151,9 @@ power disconnected and existing UART clients stopped:
 The mobile MVP remains autonomous exploration and unified mapping of all
 accessible rooms. Keep below-plane obstacle coverage as an open powered
 exploration condition. [Earlier motion and braking plan](continuous_motion_step76.md)
+
+## Step 76.2 operator procedure
+
+The operator completed source review and verified the application hash.
+The separate [Step 76.2 runbook](esp32_v16_motor_off_step76_2.md) records
+the app-only upload procedure and the automated Pi qualification.

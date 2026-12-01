@@ -165,38 +165,43 @@ class ReadOnlyUart:
         return Attempt(operation, request_id, frame.hex())
 
     def exchange(self, attempt):
-        fd = self.fd
-        deadline = time.monotonic() + self.timeout_s
         if attempt.request_id != f"{self.index:08X}" or attempt.started_ns is not None:
             raise ValueError("INVALID_REQUEST_ID")
         request = self.request_bytes(attempt.operation, attempt.request_id)
         if request.hex() != attempt.request_hex:
             raise ValueError("INVALID_REQUEST_BYTES")
-        sent = 0
-        response = bytearray()
-        try:
-            if select.select([fd], [], [], 0)[0]:
-                response.extend(os.read(fd, MAX_FRAME_BYTES + 3))
-                raise ValueError("UNSOLICITED_UART_DATA")
-            while sent < len(request):
-                wait_io(fd, deadline, read=False)
-                if sent == 0:
-                    attempt.started_ns = time.monotonic_ns()
-                sent += os.write(fd, request[sent:])
-            while len(response) < MAX_FRAME_BYTES + 3:
-                wait_io(fd, deadline, read=True)
-                chunk = os.read(fd, MAX_FRAME_BYTES + 3 - len(response))
-                if not chunk:
-                    raise ValueError("UART_EOF")
-                response.extend(chunk)
-                if b"\n" in response:
-                    attempt.received_ns = time.monotonic_ns()
-                    attempt.ros_receipt_ns = self.ros_now_ns()
-                    frame = bytes(response)
-                    if attempt.operation == "STATUS":
-                        return decode_status(frame, attempt.request_id)
-                    return decode_reply(frame, attempt.request_id)
-            raise ValueError("UART_RESPONSE_TOO_LONG")
-        finally:
-            attempt.written_hex = request[:sent].hex()
-            attempt.response_hex = response.hex()
+        frame = exchange_frame(self.fd, self.timeout_s, request, attempt, self.ros_now_ns)
+        if attempt.operation == "STATUS":
+            return decode_status(frame, attempt.request_id)
+        return decode_reply(frame, attempt.request_id)
+
+
+def exchange_frame(fd, timeout_s, request, attempt, receipt_clock=None):
+    """Transfer one already authorized frame and retain partial wire evidence."""
+    deadline = time.monotonic() + timeout_s
+    sent = 0
+    response = bytearray()
+    try:
+        if select.select([fd], [], [], 0)[0]:
+            response.extend(os.read(fd, MAX_FRAME_BYTES + 3))
+            raise ValueError("UNSOLICITED_UART_DATA")
+        while sent < len(request):
+            wait_io(fd, deadline, read=False)
+            if sent == 0:
+                attempt.started_ns = time.monotonic_ns()
+            sent += os.write(fd, request[sent:])
+        while len(response) < MAX_FRAME_BYTES + 3:
+            wait_io(fd, deadline, read=True)
+            chunk = os.read(fd, MAX_FRAME_BYTES + 3 - len(response))
+            if not chunk:
+                raise ValueError("UART_EOF")
+            response.extend(chunk)
+            if b"\n" in response:
+                attempt.received_ns = time.monotonic_ns()
+                if receipt_clock is not None:
+                    attempt.ros_receipt_ns = receipt_clock()
+                return bytes(response)
+        raise ValueError("UART_RESPONSE_TOO_LONG")
+    finally:
+        attempt.written_hex = request[:sent].hex()
+        attempt.response_hex = response.hex()
