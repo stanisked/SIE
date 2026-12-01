@@ -797,3 +797,18 @@ bias cannot provide streamed signed wheel-speed control. The v13
 braking defect and below-plane obstacle coverage remain open. No
 hardware start, flash or powered motion follows from this update.
 [Step 76 command and braking plan](../diagnostics/continuous_motion_step76.md)
+
+### 2026-12-01 — Step 76 mock closure and Step 76.1 candidate
+
+**FACT / DECISION.** Step 76 motor-off mock qualification passed
+with 31/31 operator-verified checksums, stationary live encoder
+feedback and no refusals. Final graph empty, both serial devices
+released. Physical stopping remains unqualified.
+[Step 76 evidence](../diagnostics/continuous_motion_step76.md#2026-12-01--step-76-motor-off-mock-qualification-closure)
+
+**NEXT.** Independently review the v16 source, application digest,
+exclusive UART owner design and motor-off qualification procedure.
+The compiled continuous drive output is inhibited; v15 remains
+deployed. The v13 braking fault remains open and no flash or powered
+test is authorized by this source checkpoint.
+[Step 76.1 runbook](../diagnostics/continuous_wheel_velocity_v16.md)

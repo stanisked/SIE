@@ -1,6 +1,6 @@
 # SIE project instructions for Codex
 
-**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Step 75.6e closed with a Pi Jazzy synthetic FollowPath pass and stationary motor-off live readiness. Step 76 prepares mock continuous execution. The original Local Costmap physical FAIL and the open v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76 diagnostic](docs/diagnostics/continuous_motion_step76.md)
+**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Step 76 motor-off mock qualification passed on Pi Jazzy. Step 76.1 prepares an independently reviewable v16 candidate with continuous drive output inhibited. The original Local Costmap physical FAIL and the open v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76.1 candidate](docs/diagnostics/continuous_wheel_velocity_v16.md)
 
 **DECISION — 2026-11-26:** The owner froze `STEREO_LIDAR_LOCAL_SPATIAL_CORRESPONDENCE_DIAGNOSTIC_COMPLETE`. Step 71 adds source-bound AR0234 semantics to the existing OV9281–LD19 diagnostic. Preserve the calibrated artifacts, existing diagnostic policies and disabled admission flags. [Step 70 local correspondence freeze](docs/diagnostics/stereo_lidar_local_correspondence_v1.md#step-70-freeze-2026-11-26).
 

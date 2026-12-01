@@ -1,6 +1,6 @@
 # SIE cart + Shadow: verified working baseline
 
-**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Step 75.6e closed with a Pi Jazzy synthetic FollowPath pass and stationary motor-off live readiness. Step 76 prepares mock continuous execution. The original Local Costmap physical FAIL and the open v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76 diagnostic](../diagnostics/continuous_motion_step76.md)
+**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Step 76 motor-off mock qualification passed on Pi Jazzy. Step 76.1 prepares an independently reviewable v16 candidate with continuous drive output inhibited. The original Local Costmap physical FAIL and the open v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76.1 candidate](../diagnostics/continuous_wheel_velocity_v16.md)
 
 This is a short navigation map for the next engineering session. It records
 demonstrated results and their limits, with links to the detailed evidence.

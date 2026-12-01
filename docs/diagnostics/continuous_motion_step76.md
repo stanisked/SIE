@@ -161,3 +161,25 @@ space and unverified short-obstacle coverage cannot admit autonomous
 motion. The owner-approved mission remains autonomous exploration and
 unified mapping of the entire accessible apartment.
 `navigation_admitted=false` and `powered_motion_authorized=false`.
+
+## 2026-12-01 — Step 76 motor-off mock qualification closure
+
+**DECISION — close the mock qualification.** Pi Jazzy domain 196
+reported PASS with no refusals. The operator verified all 31
+manifest entries. The reported diagnostic source hash matched
+implementation `1acb715cb215f53e1685e15658e45aa95d633305`.
+
+Evidence: `/home/elwis/.local/state/sie/evidence/step76_mock_live_l69ct0g_`.
+Manifest SHA-256
+`0fb9c6eaf949612a7df1174fa8c4570596e1721a49e2294e5ea1f7f7b9f43e6a`.
+The recorded Nav2 zero replayed correctly. The synthetic request
+yielded R/L 0.258/0.142 m/s with stationary encoder feedback.
+Mock command expiry, encoder expiry and link loss latched STOP.
+Controller, static TF and wheel odometry exited on SIGINT with
+status 0, the TF observer drained, the final graph was empty
+and both serial devices were released. Scan-time input TF succeeded
+for 33/40 scans, with six timeouts and one unresolved scan.
+This result covers motor-off mock integration with stationary
+live encoder feedback. Physical stopping remains unqualified.
+
+[Step 76.1 v16 motor-off firmware candidate](continuous_wheel_velocity_v16.md)

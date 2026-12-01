@@ -9,12 +9,16 @@
 #include <thread>
 
 #include "wheel_encoder_telemetry.h"
+#ifdef SIE_TEST_V16
+#include "continuous_wheel_control.h"
+#endif
 
 class String : public std::string {
  public:
   using std::string::string;
   String(const std::string &text) : std::string(text) {}
   explicit String(int code) : std::string(std::to_string(code)) {}
+  bool startsWith(const char *text) const { return find(text) == 0; }
   int lastIndexOf(char c) const { return static_cast<int>(rfind(c)); }
   String substring(size_t begin, size_t end = npos) const
   {
@@ -90,7 +94,34 @@ void sendJson(int status, const String &body)
   sendUartReply(status, body);
 }
 void handleFaultDiagnostics() { sendJson(200, "{\"legacy\":\"fault\"}"); }
-void handleStop() { sendJson(202, "{\"legacy\":\"stop\"}"); }
+#ifdef SIE_TEST_V16
+enum class MotionState { READY };
+MotionState motionState = MotionState::READY;
+ContinuousWheelControl continuous;
+std::atomic<bool> continuousOwnsMotors{false};
+ContinuousWheelControl::Output continuousApplied;
+constexpr bool CONTINUOUS_DRIVE_OUTPUT_ENABLED = false;
+constexpr int continuousMutex = 0, portMAX_DELAY = 0;
+bool stopRequested = false, activeBoundedMotion = false, shadowTurnActive = false;
+bool legacyBusy = false;
+int rightPwm = 0, leftPwm = 0;
+String faultReason;
+uint32_t nowMs = 100;
+uint64_t continuousNowMs() { return nowMs; }
+void xSemaphoreTake(int, int) {}
+void xSemaphoreGive(int) {}
+void applyContinuousOutputs() {}
+bool motionOrSquareIsBusy() { return legacyBusy; }
+bool continuousIndependentGuardsClear() { return !steeredSafetyLatched.load(); }
+#endif
+
+void handleStop()
+{
+#ifdef SIE_TEST_V16
+  continuous.priorityStop(nowMs);
+#endif
+  sendJson(202, "{\"legacy\":\"stop\"}");
+}
 
 #include "wheel_encoder_sketch.inc"
 
@@ -272,6 +303,61 @@ void checkDispatch()
   assert(readSample().sequence == before.sequence + 4);
 }
 
+#ifdef SIE_TEST_V16
+void checkContinuousDispatch()
+{
+  const auto transact = [](const String &op) {
+    reply.clear();
+    handleUartFrame(framedRequest(String("@1|00000020|") + op));
+    assert(!uartRequestActive);
+  };
+  transact("CSTATUS_V1");
+  assert(reply.find("|200|") != std::string::npos);
+  assert(reply.find("\"mode\":\"LEGACY\"") != std::string::npos);
+
+  transact("CENTRY_V1|1123456789ABCDEF|1|350");
+  assert(reply.find("BOOT_SESSION_MISMATCH") != std::string::npos);
+  legacyBusy = true;
+  transact("CENTRY_V1|0123456789ABCDEF|1|350");
+  assert(reply.find("CONTINUOUS_GUARD_REFUSED") != std::string::npos);
+  legacyBusy = false;
+  transact("CENTRY_V1|0123456789ABCDEF|1|350");
+  assert(reply.find("|202|") != std::string::npos && continuousOwnsMotors.load());
+
+  transact("MOVE|0123456789ABCDEF|bounded-test|0.02");
+  assert(reply.find("CONTINUOUS_OWNS_MOTORS") != std::string::npos);
+  transact("STEER|0123456789ABCDEF|bounded-test|1|5");
+  assert(reply.find("CONTINUOUS_OWNS_MOTORS") != std::string::npos);
+
+  for (int i = 0; i < 24; ++i) {
+    nowMs += 20;
+    WheelEncoderTotals sample{nowMs * 1000, {}, {}};
+    continuous.tick(nowMs, &sample);
+  }
+  transact("CARM_V1|0123456789ABCDEF|2|830");
+  assert(reply.find("|202|") != std::string::npos);
+  transact("CVEL_V1|0123456789ABCDEF|3|830|1|200|-120");
+  assert(reply.find("|202|") != std::string::npos);
+  transact("CVEL_V1|0123456789ABCDEF|3|830|1|20|10");
+  assert(reply.find("|409|") != std::string::npos);
+  transact("CVEL_V1|0123456789ABCDEF|3|830|2|301|-120");
+  assert(reply.find("INVALID_CONTINUOUS_ARGUMENTS") != std::string::npos);
+  transact("CSTATUS_V1");
+  assert(reply.find("\"right_target_ticks_s\":200") != std::string::npos);
+  assert(reply.find("\"left_target_ticks_s\":-120") != std::string::npos);
+  assert(reply.find("\"continuous_drive_output_enabled\":false") != std::string::npos);
+
+  reply.clear();
+  handleUartFrame("@1|00000001|STOP|0000");
+  assert(reply.empty() && continuous.mode() == ContinuousWheelControl::Mode::ARMED);
+  transact("STOP");
+  assert(continuous.mode() == ContinuousWheelControl::Mode::BRAKING);
+  transact("CVEL_V1|0123456789ABCDEF|3|830|2|200|-120");
+  assert(reply.find("|409|") != std::string::npos);
+  transact("WHEEL_ENCODERS_V1");
+}
+#endif
+
 int main(int argc, char **argv)
 {
   assert(argc == 2);
@@ -281,6 +367,9 @@ int main(int argc, char **argv)
   else if (mode == "contended") checkContendedSnapshot();
   else if (mode == "boundaries") checkBoundaries();
   else if (mode == "dispatch") checkDispatch();
+#ifdef SIE_TEST_V16
+  else if (mode == "v16-dispatch") checkContinuousDispatch();
+#endif
   else std::abort();
   std::cout << reply;
 }
