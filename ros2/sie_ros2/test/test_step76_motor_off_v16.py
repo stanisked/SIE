@@ -56,7 +56,8 @@ class Device:
                                               else self.BOOT),
                              sample_sequence=str(self.samples), sample_monotonic_us=str(int(self.now * 1000)),
                              right_total_signed_ticks="15", left_total_signed_ticks="19",
-                             controller_state="DRIVING" if self.mode == "ARMED" else "READY",
+                             controller_state={"ARMED": "DRIVING", "BRAKING": "BRAKING",
+                                               "COAST_SETTLING": "COASTING"}.get(self.mode, "READY"),
                              fault_latched=False, steered_safety_latched=False,
                              right_counter_overflow=False, left_counter_overflow=False, sequence_exhausted=False)
         if op == "CSTATUS_V1":
@@ -108,7 +109,7 @@ class Device:
                 return accepted
         return refused
 
-    def exchange(self, fd, timeout, request, attempt):
+    def exchange(self, fd, timeout, request, attempt, receipt_clock=None):
         assert timeout == 0.25
         core, crc = request.removesuffix(b"\n").rsplit(b"|", 1)
         assert rig.uart.frame_crc(core) == crc
@@ -123,6 +124,8 @@ class Device:
         response = core + b"|" + rig.uart.frame_crc(core) + b"\n"
         self.advance(10 * len(response) / 115200)
         attempt.received_ns = int(self.now * 1_000_000)
+        if receipt_clock is not None:
+            attempt.ros_receipt_ns = receipt_clock()
         attempt.response_hex = response.hex()
         if self.after is not None:
             self.after(op)

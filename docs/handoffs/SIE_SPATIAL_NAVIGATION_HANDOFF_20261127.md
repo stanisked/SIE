@@ -812,3 +812,22 @@ The compiled continuous drive output is inhibited; v15 remains
 deployed. The v13 braking fault remains open and no flash or powered
 test is authorized by this source checkpoint.
 [Step 76.1 runbook](../diagnostics/continuous_wheel_velocity_v16.md)
+
+### 2026-12-01 — Step 76.2 closure and Step 76.3 unified UART
+
+**FACT / DECISION.** Deployed v16 passed the motor-off Step 76.2
+qualification on boot `00DA504EF4BA275C` with 24/24 valid consecutive
+samples and final STOPPED at epoch 8. The operator verified all three
+qualification evidence files. All four source hashes matched the
+published Step 76.2 commit, and the seven laptop upload evidence files
+verified independently. The v15 recovery image remains available under
+its recorded digest. [Step 76.2 evidence](../diagnostics/esp32_v16_motor_off_step76_2.md#step-762-closure)
+
+**NEXT.** Run the isolated Jazzy unified-owner qualification with
+stationary encoder feedback and the continuous drive gate inhibited.
+The archived Nav2 controller output had no observed wheel reversals;
+five targets were outside the v16 tick-rate limit. The UART owner
+refuses those requests and requires an explicit rearm for a
+direction change after STOP and settling. Physical stopping and the
+v13 braking defect remain open. No navigation or powered motion is
+admitted. [Step 76.3 procedure](../diagnostics/unified_uart_step76_3.md)

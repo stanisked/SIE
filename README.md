@@ -1,6 +1,6 @@
 # SIE — Spatial Intelligence Engine
 
-**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Step 76 motor-off mock qualification passed on Pi Jazzy. Step 76.1 prepares an independently reviewable v16 candidate with continuous drive output inhibited. The original Local Costmap physical FAIL and the open v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76.1 candidate](docs/diagnostics/continuous_wheel_velocity_v16.md)
+**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Deployed v16 passed Step 76.2 with traction power disconnected and continuous drive PWM inhibited. Step 76.3 prepares unified UART motion and odometry qualification. The original Local Costmap physical FAIL and the v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76.3 qualification](docs/diagnostics/unified_uart_step76_3.md)
 
 **DECISION — 2026-11-26:** The owner froze `STEREO_LIDAR_LOCAL_SPATIAL_CORRESPONDENCE_DIAGNOSTIC_COMPLETE`. Step 71 adds source-bound AR0234 semantics to the existing OV9281–LD19 diagnostic. Preserve the calibrated artifacts, existing diagnostic policies and disabled admission flags. [Step 70 local correspondence freeze](docs/diagnostics/stereo_lidar_local_correspondence_v1.md#step-70-freeze-2026-11-26).
 

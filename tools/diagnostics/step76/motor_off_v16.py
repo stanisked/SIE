@@ -58,10 +58,12 @@ def decode_reply(frame, request_id):
 
 
 class Session:
-    def __init__(self, fd, journal):
+    def __init__(self, fd, journal, *, ros_now_ns=None):
         self.fd = fd
         self.journal = journal
+        self.ros_now_ns = ros_now_ns
         self.index = 0
+        self.last_attempt = None
 
     def request(self, phase, operation, *args):
         require(operation in ARG_COUNTS and len(args) == ARG_COUNTS[operation], "INVALID_OPERATION")
@@ -73,10 +75,14 @@ class Session:
         wire = (encoder.encode_request(request_id) if operation == "WHEEL_ENCODERS_V1"
                 else core + b"|" + uart.frame_crc(core) + b"\n")
         attempt = uart.Attempt(operation, request_id, wire.hex())
+        self.last_attempt = attempt
         result = None
         error = None
         try:
-            frame = uart.exchange_frame(self.fd, TIMEOUT_S, wire, attempt)
+            if self.ros_now_ns is None:
+                frame = uart.exchange_frame(self.fd, TIMEOUT_S, wire, attempt)
+            else:
+                frame = uart.exchange_frame(self.fd, TIMEOUT_S, wire, attempt, self.ros_now_ns)
             result = ((200, encoder.decode_reply(frame, request_id))
                       if operation == "WHEEL_ENCODERS_V1" else decode_reply(frame, request_id))
             return result
@@ -103,6 +109,49 @@ def decimal(body, name, maximum=encoder.U64_MAX):
     return int(value)
 
 
+def validate_v16_status(code, body, expected_boot=None):
+    require(code == 200 and body.get("firmware_build_id") == BUILD, "FIRMWARE_BUILD_MISMATCH")
+    boot = body.get("boot_session_id")
+    require(isinstance(boot, str) and encoder.BOOT_ID.fullmatch(boot), "INVALID_BOOT_ID")
+    require(expected_boot is None or boot == expected_boot, "BOOT_CHANGED")
+    require(body.get("state") == "READY", "LEGACY_NOT_READY")
+    require(all(key in body and body[key] is None for key in ("fault", "active_command_id")),
+            "ACTIVE_LEGACY_COMMAND_OR_FAULT")
+    require(all(body.get(key) is False for key in ("bounded_fault_latched", "steered_safety_latched",
+                                                   "remote_stop_pending")), "LEGACY_SAFETY_LATCH")
+    require(integer(body, "right_pwm") == integer(body, "left_pwm") == 0, "LEGACY_PWM_NONZERO")
+    return boot
+
+
+def validate_v16_state(code, body, boot, previous_ms):
+    require(code == 200 and integer(body, "version") == 1, "INVALID_CONTINUOUS_STATUS")
+    require(body.get("boot_session_id") == boot, "BOOT_CHANGED")
+    require(body.get("continuous_drive_output_enabled") is False, "DRIVE_OUTPUT_GATE_NOT_INHIBITED")
+    require(body.get("physical_stop_verified") is False, "UNEXPECTED_PHYSICAL_STOP_CLAIM")
+    require(body.get("legacy_state") == "READY" and body.get("bounded_fault_latched") is False
+            and body.get("steered_safety_latched") is False, "LEGACY_STATE_OR_LATCH_CHANGED")
+    require(body.get("mode") in {"LEGACY", "BRAKING", "COAST_SETTLING", "STOPPED", "ARMED"},
+            "CONTINUOUS_FAULT_OR_INVALID_MODE")
+    require(type(body.get("encoder_sample_valid")) is bool and isinstance(body.get("reason"), str),
+            "INVALID_CONTINUOUS_STATUS")
+    for field in ("epoch", "last_sequence"):
+        integer(body, field, (1 << 32) - 2)
+    device_ms = decimal(body, "device_ms")
+    require(previous_ms is None or device_ms >= previous_ms, "DEVICE_CLOCK_REVERSED")
+    decimal(body, "deadline_ms")
+    decimal(body, "encoder_sample_us", encoder.I64_MAX)
+    for side in ("right", "left"):
+        require(body.get(f"{side}_applied_mode") in {"BRAKE", "COAST"}
+                and integer(body, f"{side}_applied_pwm") == 0, "APPLIED_DRIVE_OUTPUT")
+        for key, limit in ((f"{side}_target_ticks_s", 300), (f"{side}_requested_pwm", 160)):
+            require(type(body.get(key)) is int and abs(body[key]) <= limit, f"INVALID_{key.upper()}")
+        rate = body.get(f"{side}_measured_ticks_s")
+        require(type(rate) in (float, int) and math.isfinite(rate), "INVALID_MEASURED_RATE")
+        if body["encoder_sample_valid"]:
+            require(rate == 0, "WHEEL_MOVED")
+    return body
+
+
 class Qualification:
     def __init__(self, session, samples, report, *, sleep=time.sleep, clock=time.monotonic):
         self.session = session
@@ -123,47 +172,13 @@ class Qualification:
 
     def verify_legacy_status(self):
         code, body = self.request("STATUS")
-        require(code == 200 and body.get("firmware_build_id") == BUILD, "FIRMWARE_BUILD_MISMATCH")
-        boot = body.get("boot_session_id")
-        require(isinstance(boot, str) and encoder.BOOT_ID.fullmatch(boot), "INVALID_BOOT_ID")
-        require(self.boot is None or boot == self.boot, "BOOT_CHANGED")
-        require(body.get("state") == "READY", "LEGACY_NOT_READY")
-        require(all(key in body and body[key] is None for key in ("fault", "active_command_id")),
-                "ACTIVE_LEGACY_COMMAND_OR_FAULT")
-        require(all(body.get(key) is False for key in ("bounded_fault_latched", "steered_safety_latched",
-                                                       "remote_stop_pending")), "LEGACY_SAFETY_LATCH")
-        require(integer(body, "right_pwm") == integer(body, "left_pwm") == 0, "LEGACY_PWM_NONZERO")
-        self.boot = self.report["boot_session_id"] = boot
+        self.boot = self.report["boot_session_id"] = validate_v16_status(code, body, self.boot)
 
     def state(self):
         code, body = self.request("CSTATUS_V1")
-        require(code == 200 and integer(body, "version") == 1, "INVALID_CONTINUOUS_STATUS")
-        require(body.get("boot_session_id") == self.boot, "BOOT_CHANGED")
-        require(body.get("continuous_drive_output_enabled") is False, "DRIVE_OUTPUT_GATE_NOT_INHIBITED")
-        require(body.get("physical_stop_verified") is False, "UNEXPECTED_PHYSICAL_STOP_CLAIM")
-        require(body.get("legacy_state") == "READY" and body.get("bounded_fault_latched") is False
-                and body.get("steered_safety_latched") is False, "LEGACY_STATE_OR_LATCH_CHANGED")
-        require(body.get("mode") in {"LEGACY", "BRAKING", "COAST_SETTLING", "STOPPED", "ARMED"},
-                "CONTINUOUS_FAULT_OR_INVALID_MODE")
-        require(type(body.get("encoder_sample_valid")) is bool and isinstance(body.get("reason"), str),
-                "INVALID_CONTINUOUS_STATUS")
-        for field in ("epoch", "last_sequence"):
-            integer(body, field, (1 << 32) - 2)
-        device_ms = decimal(body, "device_ms")
-        require(self.last_device_ms is None or device_ms >= self.last_device_ms, "DEVICE_CLOCK_REVERSED")
-        self.last_device_ms = device_ms
-        decimal(body, "deadline_ms")
-        decimal(body, "encoder_sample_us", encoder.I64_MAX)
-        for side in ("right", "left"):
-            require(body.get(f"{side}_applied_mode") in {"BRAKE", "COAST"}
-                    and integer(body, f"{side}_applied_pwm") == 0, "APPLIED_DRIVE_OUTPUT")
-            for key, limit in ((f"{side}_target_ticks_s", 300), (f"{side}_requested_pwm", 160)):
-                require(type(body.get(key)) is int and abs(body[key]) <= limit, f"INVALID_{key.upper()}")
-            rate = body.get(f"{side}_measured_ticks_s")
-            require(type(rate) in (float, int) and math.isfinite(rate), "INVALID_MEASURED_RATE")
-            if body["encoder_sample_valid"]:
-                require(rate == 0, "WHEEL_MOVED")
-        return body
+        status = validate_v16_state(code, body, self.boot, self.last_device_ms)
+        self.last_device_ms = decimal(status, "device_ms")
+        return status
 
     def sample(self, expected_state=None):
         _, sample = self.request("WHEEL_ENCODERS_V1")

@@ -1,0 +1,327 @@
+"""One v16 UART owner for wheel targets and stationary odometry diagnostics."""
+from dataclasses import dataclass
+from threading import Lock, get_ident
+from time import monotonic_ns
+
+from sie_ros2.wheel_odometry import WheelOdometry
+
+from .execution import MAX_AGE_NS, Velocity, wheel_targets
+from .motor_off_v16 import (
+    LEASE_MS, decimal, require, validate_v16_state, validate_v16_status,
+)
+
+MS = 1_000_000
+CLOCK_MARGIN_NS = 2 * MS
+MIN_WIRE_BUDGET_MS = 20
+TARGET_LIMIT = 300
+READ_GUARD_MS = 80
+AUDIT_INTERVAL_NS = 450 * MS
+AUDIT_MAX_AGE_NS = 1_000 * MS
+
+
+@dataclass(frozen=True)
+class ClockBracket:
+    # Device sample was taken during this transaction, at host time in [sent, received].
+    device_ns: int
+    sent_ns: int
+    received_ns: int
+    resolution_ns: int = 0
+
+    def bounds(self, host_ns):
+        low = self.device_ns + host_ns - self.received_ns - CLOCK_MARGIN_NS
+        high = self.device_ns + host_ns - self.sent_ns + CLOCK_MARGIN_NS + self.resolution_ns
+        return low // MS, -(-high // MS)
+
+    def deadline(self, now, valid_until):
+        require(self.sent_ns <= self.received_ns <= now
+                and now - self.received_ns < MAX_AGE_NS, "DEVICE_CLOCK_ANCHOR_STALE")
+        low, high = self.bounds(now)
+        expires, _ = self.bounds(valid_until)
+        deadline = min(low + LEASE_MS, expires)
+        require(deadline - high >= MIN_WIRE_BUDGET_MS, "NO_CAUSAL_DEVICE_DEADLINE")
+        return deadline, low, high
+
+
+class UnifiedUart:
+    """Only the owner thread exchanges UART frames. Producers can offer velocity or STOP."""
+
+    def __init__(self, session, geometry, *, acquisition_hz, max_interval_us, timing_check,
+                 emit, publish, now=monotonic_ns):
+        self.session = session
+        self.engine = WheelOdometry(geometry, max_interval_us=max_interval_us)
+        self.period_ns = round(1_000_000_000 / acquisition_hz)
+        self.timing_check = timing_check
+        self.emit = emit
+        self.publish = publish
+        self.now = now
+        self.owner = get_ident()
+        self.lock = Lock()
+        self.boot = None
+        self.mode = None
+        self.epoch = None
+        self.claim_attempted = False
+        self.armed = False
+        self.armed_at = 0
+        self.sequence = 0
+        self.device_deadline = 0
+        self.last_targets = (0, 0)
+        self.directions = (0, 0)
+        self.clock = None
+        self.feedback_ns = None
+        self.last_audit_ns = None
+        self.last_device_ms = None
+        self.next_sample_ns = 0
+        self.command_stamp = 0
+        self.pending = None
+        self.stop_pending = None
+        self.stop_generation = 0
+        self.fatal = False
+        self.superseded = 0
+        self.source_deadline = 0
+        self.stop_reason = None
+        self.phase = "preflight"
+        self.totals = None
+
+    def request(self, operation, *args):
+        require(get_ident() == self.owner, "UART_OWNER_THREAD_REQUIRED")
+        try:
+            return self.session.request(self.phase, operation, *args)
+        except (ValueError, OSError, RuntimeError, KeyboardInterrupt):
+            self.mark_fatal()
+            raise
+
+    def set_stop_locked(self, reason):
+        self.stop_generation += 1
+        self.pending = None
+        if self.stop_pending is None or reason == "OPERATOR_STOP":
+            self.stop_pending = reason
+
+    def request_stop(self, reason="OPERATOR_STOP"):
+        with self.lock:
+            self.set_stop_locked(reason)
+
+    def offer(self, command: Velocity):
+        """Keep one untransmitted command. Pre-arm and disarmed offers cannot be replayed."""
+        with self.lock:
+            if not self.armed or self.stop_pending or self.fatal:
+                return False
+            try:
+                due = command.deadline()
+                require(command.receipt_monotonic_ns >= self.armed_at
+                        and command.receipt_monotonic_ns <= self.now(), "COMMAND_RECEIPT_INVALID")
+                require(command.stamp_ros_ns > self.command_stamp, "COMMAND_OUT_OF_ORDER")
+                rates = wheel_targets(self.engine.geometry, command.linear_x, command.angular_z)
+                target = round(rates.right_ticks_s), round(rates.left_ticks_s)
+                require(max(abs(rates.right_ticks_s), abs(rates.left_ticks_s)) <= TARGET_LIMIT,
+                        "WHEEL_TARGET_LIMIT")
+            except (ValueError, OverflowError) as exc:
+                self.set_stop_locked(str(exc))
+                return False
+            self.command_stamp = command.stamp_ros_ns
+            if target == (0, 0):
+                self.set_stop_locked("NAV2_ZERO")
+                return True
+            if self.pending is not None:
+                self.superseded += 1
+            self.pending = command, due, target
+            return True
+
+    def anchor(self, device_ns, resolution_ns=0):
+        attempt = self.session.last_attempt
+        require(attempt.started_ns is not None and attempt.received_ns is not None
+                and 0 <= attempt.received_ns - attempt.started_ns <= MAX_AGE_NS,
+                "UART_CLOCK_BRACKET_INVALID")
+        bracket = ClockBracket(device_ns, attempt.started_ns, attempt.received_ns, resolution_ns)
+        if self.clock is not None and attempt.received_ns - self.clock.received_ns < MAX_AGE_NS:
+            old_low, old_high = self.clock.bounds(attempt.received_ns)
+            low, high = bracket.bounds(attempt.received_ns)
+            require(old_low <= high and low <= old_high, "DEVICE_CLOCK_BRACKETS_DISJOINT")
+        self.clock = bracket
+        return attempt
+
+    def status(self, *, enforce_epoch=True):
+        code, result = self.request("CSTATUS_V1")
+        state = validate_v16_state(code, result, self.boot, self.last_device_ms)
+        self.last_device_ms = decimal(state, "device_ms")
+        attempt = self.anchor(self.last_device_ms * MS, MS - 1)
+        if enforce_epoch and self.epoch is not None:
+            require(state["epoch"] == self.epoch, "CONTINUOUS_EPOCH_CHANGED")
+        self.mode = state["mode"]
+        self.last_audit_ns = attempt.received_ns
+        return state
+
+    def accepted(self, operation, *args):
+        code, body = self.request(operation, *args)
+        require(code == 202 and body.get("accepted") is True, f"{operation}_REFUSED")
+        return body
+
+    def initialize(self):
+        code, result = self.request("STATUS")
+        self.boot = validate_v16_status(code, result)
+        state = self.status()
+        self.epoch = state["epoch"]
+        require(self.mode in {"LEGACY", "STOPPED"}, "CONTROLLER_NOT_IDLE_AT_START")
+        if self.mode == "LEGACY":
+            self.claim_attempted = True
+            deadline, _, _ = self.clock.deadline(self.now(), self.now() + LEASE_MS * MS)
+            self.accepted("CENTRY_V1", self.boot, self.epoch, deadline)
+            self.epoch += 1
+        else:
+            require(state["encoder_sample_valid"] and state["reason"] != "", "STOPPED_FEEDBACK_INVALID")
+            self.claim_attempted = True
+        return self.boot
+
+    def update_odom(self):
+        _, sample = self.request("WHEEL_ENCODERS_V1")
+        attempt = self.session.last_attempt
+        self.next_sample_ns = attempt.started_ns + self.period_ns
+        require(sample.boot_session_id == self.boot, "BOOT_CHANGED")
+        timing = self.timing_check(attempt, self.now())
+        update = self.engine.observe(sample, verified_boot=self.boot, timing_refusal=timing)
+        self.emit("sample", attempt=attempt, sample=sample, update=update)
+        require(update.reason in {"BASELINE", "VALID"}, f"ENCODER_ODOMETRY_{update.reason}")
+        self.anchor(sample.sample_monotonic_us * 1000)
+        counts = sample.right_total_signed_ticks, sample.left_total_signed_ticks
+        if self.totals is None:
+            self.totals = counts
+        require(counts == self.totals, "WHEELS_NOT_STATIONARY")
+        require(not self.armed or sample.controller_state == "DRIVING", "CONTROLLER_ARM_STATE_LOST")
+        if update.estimate is not None:
+            self.feedback_ns = attempt.received_ns
+            self.publish(update.estimate, attempt.ros_receipt_ns)
+
+    def rearm(self):
+        """Explicit owner action. Never invoked by an offer or a transport retry."""
+        with self.lock:
+            require(not self.fatal and not self.armed and self.stop_pending is None, "REARM_REFUSED_LOCALLY")
+            generation = self.stop_generation
+        state = self.status()
+        require(state["mode"] == "STOPPED" and state["encoder_sample_valid"]
+                and state["right_target_ticks_s"] == state["left_target_ticks_s"] == 0,
+                "REARM_REQUIRES_SETTLED_STOP")
+        now = self.now()
+        require(self.feedback_ns is not None and now - self.feedback_ns < MAX_AGE_NS,
+                "REARM_REQUIRES_FRESH_ODOMETRY")
+        with self.lock:
+            require(generation == self.stop_generation, "REARM_PREEMPTED_BY_STOP")
+            deadline, _, _ = self.clock.deadline(now, now + LEASE_MS * MS)
+        self.accepted("CARM_V1", self.boot, self.epoch, deadline)
+        with self.lock:
+            self.epoch += 1
+            self.armed = True  # If STOP arrived during ARM, it remains pending and wins the next slot.
+            self.armed_at = self.now()
+            self.sequence = 0
+            self.device_deadline = deadline
+            self.source_deadline = self.armed_at + MAX_AGE_NS
+            self.directions = self.last_targets = (0, 0)
+            self.pending = None
+
+    def send_stop(self, reason, *, validate_epoch=True):
+        self.emit("stop_selected", reason=reason, monotonic_ns=self.now())
+        response = self.accepted("STOP")
+        require(response.get("basis") == "CONTINUOUS_STOP_REQUEST" and response.get("stopped") is False,
+                "CONTINUOUS_STOP_ACK_INVALID")
+        with self.lock:
+            self.armed = False
+            self.pending = None
+        if validate_epoch:
+            self.epoch += 1
+        state = self.status(enforce_epoch=validate_epoch)
+        require(state["mode"] == "BRAKING" and state["reason"] == "STOP_REQUESTED"
+                and state["right_applied_mode"] == state["left_applied_mode"] == "BRAKE"
+                and state["right_target_ticks_s"] == state["left_target_ticks_s"] == 0
+                and state["right_requested_pwm"] == state["left_requested_pwm"] == 0
+                and state["last_sequence"] == 0
+                and decimal(state, "deadline_ms") == 0, "STOP_STATE_NOT_CONFIRMED")
+        self.epoch = state["epoch"]
+        self.stop_reason = reason
+        self.emit("stop_observed", reason=reason, state=state)
+
+    def mark_fatal(self):
+        with self.lock:
+            self.fatal = True
+            self.armed = False
+            self.pending = None
+        self.engine.interrupt("UNIFIED_UART_TERMINAL_FAILURE")
+
+    def cleanup(self):
+        if not self.claim_attempted:
+            return False
+        # A partial or late UART response can spoil the first STOP. Retry STOP only.
+        for _ in range(2):
+            try:
+                self.send_stop("FAULT_CLEANUP", validate_epoch=False)
+                return True
+            except (ValueError, OSError, RuntimeError, KeyboardInterrupt) as exc:
+                self.emit("cleanup_error", error=f"{type(exc).__name__}:{exc}")
+        return False
+
+    def step(self):
+        try:
+            self.service()
+        except (ValueError, OSError, RuntimeError, KeyboardInterrupt):
+            self.mark_fatal()
+            raise
+
+    def service(self):
+        now = self.now()
+        with self.lock:
+            require(not self.fatal, "RESUME_AFTER_LINK_OR_VALIDATION_FAILURE_FORBIDDEN")
+            if self.armed and not self.stop_pending:
+                if self.feedback_ns is None or now - self.feedback_ns >= MAX_AGE_NS:
+                    self.set_stop_locked("ENCODER_ODOMETRY_STALE")
+                elif now >= self.source_deadline or self.clock.bounds(now)[1] >= self.device_deadline:
+                    self.set_stop_locked("COMMAND_LEASE_STALE")
+                elif now - self.last_audit_ns >= AUDIT_MAX_AGE_NS:
+                    self.set_stop_locked("CONTINUOUS_STATUS_AUDIT_STALE")
+            stop, command, audit = self.stop_pending, None, False
+            if stop:
+                self.stop_pending = None
+                self.armed = False
+                self.pending = None
+            elif self.armed and self.pending:
+                target = self.pending[2]
+                if any(rate * direction < 0 for rate, direction in zip(target, self.directions)):
+                    stop = "WHEEL_REVERSAL_REQUIRES_STOP_AND_REARM"
+                elif now < self.next_sample_ns:
+                    command, self.pending = self.pending, None
+            if stop:
+                self.stop_pending = None
+                self.armed = False
+                self.pending = None
+            if not stop and not command and now < self.next_sample_ns and self.armed:
+                audit = (self.sequence > 0 and now - self.last_audit_ns >= AUDIT_INTERVAL_NS
+                         and self.clock.bounds(now)[1] + READ_GUARD_MS < self.device_deadline)
+        # Selection is linearized above. STOP takes the next slot after a frame
+        # already selected or in flight; only the ESP32 watchdog covers silence.
+        if stop:
+            self.send_stop(stop)
+        elif command:
+            velocity, valid_until, targets = command
+            try:
+                deadline, lower, upper = self.clock.deadline(self.now(), valid_until)
+            except ValueError as exc:
+                self.send_stop(str(exc))
+                return
+            seq = self.sequence + 1
+            require(seq < (1 << 32) - 1, "WHEEL_TARGET_SEQUENCE_EXHAUSTED")
+            self.accepted("CVEL_V1", self.boot, self.epoch, deadline, seq, *targets)
+            self.sequence = seq
+            self.device_deadline = deadline
+            self.source_deadline = valid_until
+            self.last_targets = targets
+            self.directions = tuple(rate if rate else old for rate, old in zip(targets, self.directions))
+            attempt = self.session.last_attempt
+            self.emit("target_delivered", attempt=attempt, epoch=self.epoch, sequence=seq, targets=targets,
+                      source=velocity, source_deadline_ns=valid_until, device_deadline_ms=deadline,
+                      device_lower_ms=lower, device_upper_ms=upper)
+        elif now >= self.next_sample_ns:
+            self.update_odom()
+        elif audit:
+            state = self.status()
+            require(state["mode"] == "ARMED" and state["last_sequence"] == self.sequence
+                    and decimal(state, "deadline_ms") == self.device_deadline
+                    and state["encoder_sample_valid"]
+                    and (state["right_target_ticks_s"], state["left_target_ticks_s"]) == self.last_targets,
+                    "ACTIVE_TARGET_STATUS_MISMATCH")
+            self.emit("active_status_verified", state=state)

@@ -66,7 +66,7 @@ target.
   udevadm info --query=property --name="$device" > programming_device.log
   printf '%s -> %s\n' "$port" "$device" >> programming_device.log
   [[ "$(realpath -e -- "$port")" == "$device" ]]
-  if fuser -- "$device" > programming_owners.log 2>&1; then
+  if fuser "$device" > programming_owners.log 2>&1; then
     echo "Programming port is occupied." >&2
     exit 2
   else
@@ -158,7 +158,7 @@ and finalize evidence.
   stopped state was verified. Continuous ownership persists for the
   boot. A repeat starting in LEGACY requires separate reset authorization.
 
-The private evidence directory under `~/.local/state/sie/evidence/`
+The private Step 76.2 evidence directory under `~/.local/state/sie/`
 contains `qualification.json`, `uart_attempts.jsonl`,
 `encoder_samples.jsonl` and `SHA256SUMS.txt`. The console reports the
 evidence path, manifest digest, and result. Verify it from the laptop
@@ -166,7 +166,7 @@ after substituting the exact directory the runner printed.
 
 ```bash
 ssh -t elwis@100.70.100.29 \
-  'cd "$HOME/.local/state/sie/evidence/REPLACE_WITH_PRINTED_DIRECTORY_NAME" &&
+  'cd "$HOME/.local/state/sie/REPLACE_WITH_PRINTED_DIRECTORY_NAME" &&
    sha256sum -c --strict SHA256SUMS.txt && sha256sum SHA256SUMS.txt'
 ```
 
@@ -174,3 +174,37 @@ This procedure exercises firmware behavior with stationary encoder
 feedback and traction power disconnected. Powered tracking and physical
 stopping remain open. `navigation_admitted=false` and
 `powered_motion_authorized=false`.
+
+## Step 76.2 closure
+
+**DECISION — close as motor-off qualified.** The operator reported PASS,
+24/24 consecutive stationary encoder samples, no refusals, boot
+`00DA504EF4BA275C`, and final STOPPED at epoch 8. STOP priority,
+device-side watchdog, stale rejection and explicit rearm passed.
+Continuous drive PWM remained inhibited, and UART ownership was released.
+The Pi evidence remains at
+`/home/elwis/.local/state/sie/step76_2_v16_motor_off.us65i1fo`.
+The operator verified 3/3 manifest entries, with manifest SHA-256
+`01f5b21515ee45ff33b384505c89017dcef6cb9ef0c2ca73ccc94b503455174b`.
+
+**FACT — independent source comparison.** The operator-reported file
+hashes matched the exact published source at
+`be426d3de8622b85c98bb4dea06322a8c5d86dac`.
+
+| Source filename | SHA-256 |
+| --- | --- |
+| `motor_off_v16.py` | `01253bb5ce75b065d315b5060459f337e505029ecac8009e4ed21a8f4cb8dc5e` |
+| `wheel_odometry_uart.py` | `b792bfdc851b471396e5dfcdfa9364520b6f8413099c5ce726e2b4a6e311d546` |
+| `wheel_encoder_telemetry_v1.py` | `6728e49d6d3ef052b5a9b30c379e7e7e6ec2a78a1ca4427ebd063fe2a0fe1160` |
+| `uart_http_transport.py` | `8800beb8433a1f5896c7d775a16e3bd8b9e9dfdfc03be396b6614bbc872cce69` |
+
+**FACT — verified laptop upload archive.** At
+`/home/kestabor/.local/state/sie/evidence/step76_2_v16_upload.HOyGo0`
+all 7 entries checked successfully, upload exit was 0, and esptool
+verified the 524,608-byte app-only write at `0x10000`. The original
+archive remains in place. Its manifest SHA-256 is
+`509c45d7cde68ee12c0200845bee25173d76e29051885fbedf0627de616a438b`.
+The upload-related reset is recorded. Physical stopping remains
+unqualified and the v13 braking defect remains open.
+
+[Step 76.3 unified UART motor-off qualification](unified_uart_step76_3.md)

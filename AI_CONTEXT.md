@@ -1,6 +1,6 @@
 # AI_CONTEXT.md
 
-**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Step 76 motor-off mock qualification passed on Pi Jazzy. Step 76.1 prepares an independently reviewable v16 candidate with continuous drive output inhibited. The original Local Costmap physical FAIL and the open v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76.1 candidate](docs/diagnostics/continuous_wheel_velocity_v16.md)
+**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Deployed v16 passed Step 76.2 with traction power disconnected and continuous drive PWM inhibited. Step 76.3 prepares unified UART motion and odometry qualification. The original Local Costmap physical FAIL and the v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76.3 qualification](docs/diagnostics/unified_uart_step76_3.md)
 
 **DECISION — 2026-11-27.** The [Fundamental Architecture Baseline](PROJECT_CONTEXT.md#fundamental-architecture-baseline) is complete for the current MVP. The [MVP Continuation Checkpoint](PROJECT_CONTEXT.md#mvp-continuation-checkpoint) describes the project objective and the earlier Step 73 proposal. The [spatial navigation handoff](docs/handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#step-756-nav2-integration-preparation) records the current navigation checkpoint.
 
@@ -8,8 +8,8 @@
 
 **FACT / DECISION — sensor checkpoint, 2026-11-26:** The owner closed Live Three-Sensor Temporal Association as `TEMPORAL_ASSOCIATION_DIAGNOSTIC_COMPLETE`. A SHA-matched Pi journal copy verified 82/83 RGB–Stereo and 80/83 independent RGB–LD19 conversion-header matches, including 80/83 joint matches. All 82 accepted camera matches agreed with Vision Core selection. The two earlier primary files are unavailable locally. For the next stage and remaining clock, latency and spatial limits, read the [Step 57 evidence and limits](docs/handoffs/SIEE_TEMPORAL_ASSOCIATION_HANDOFF_20261125.md#step-57-diagnostic-baseline-freeze-2026-11-26) and [Spatial Association v1 handoff](docs/handoffs/SIEE_THREE_SENSOR_SPATIAL_ASSOCIATION_HANDOFF_20261126.md). All three admission flags remain false.
 
-**FACT / DECISION — hardware checkpoint.** ESP32 v15 is deployed with
-Step 75.3b closed as `WHEEL_ENCODER_TELEMETRY_QUALIFIED_MOTOR_OFF`. The
+**FACT / DECISION — historical v15 checkpoint.** Step 75.3b closed as
+`WHEEL_ENCODER_TELEMETRY_QUALIFIED_MOTOR_OFF` on ESP32 v15. The
 operator confirmed traction power disconnection and verified v13 evidence
 backups. Step 75.3c is closed as `ROS_WHEEL_ODOMETRY_MOTOR_OFF_QUALIFIED`
 after the operator-reported stationary Pi integration pass. Physical
