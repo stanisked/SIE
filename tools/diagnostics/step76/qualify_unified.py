@@ -1,14 +1,16 @@
-"""Pi Jazzy qualification with live v16.1 odometry and synthetic velocity demand."""
+"""Pi Jazzy qualification with live odometry and isolated velocity demand."""
 import argparse
 from contextlib import ExitStack
 from dataclasses import asdict, fields, is_dataclass
 import json
 import os
 from pathlib import Path
+import select
 import signal
 import statistics
 import subprocess
 from threading import Event, Thread
+import sys
 import tempfile
 import time
 
@@ -18,7 +20,7 @@ from sie_ros2.wheel_odometry import WheelGeometry
 from .execution import Velocity
 from .fixture import ODOMETRY_CONFIG
 from .motor_off_v16 import (
-    PORT, STATE_DIR, Session, record, require, sha256, validate_v16_status,
+    PORT, STATE_DIR, Session, decimal, record, require, sha256, validate_v16_status,
 )
 from .unified_uart import UnifiedUart
 
@@ -29,6 +31,13 @@ REVERSAL_PHASE = "nav2_wheel_reversal_stop"
 STOP_PHASE = "operator_stop_with_pending_target"
 MEASURED_PHASES = {FORWARD_PHASE, ROTATE_PHASE, REVERSAL_PHASE, STOP_PHASE}
 APPLICATION_SHA256 = "611ac341fab43bcea214bd6b7dcd103d61099a4565eb5206f7131f780e64ec1d"
+SUPERVISED_APPLICATION_SHA256 = "825814bdb563b83c2791cba59714c866741e4528fe8b214158506287c5a4c81d"
+PHYSICAL_WINDOWS = {
+    "physical_forward": (1, 1),
+    "physical_steering": (1, 1),
+    "physical_reversal": (1, -1),
+    "watchdog_drive": (1, 1),
+}
 
 
 def drive_until(owner, spin, condition, duration_s, refusal):
@@ -78,7 +87,7 @@ def velocity(ros_now, v, w):
     return Velocity(v, w, stamp, stamp, time.monotonic_ns())
 
 
-def run_concurrent(owner, spin, ros_now, duration, scenario):
+def run_concurrent(owner, spin, ros_now, duration, scenario, *, reversing=False):
     done = Event()
     errors = []
 
@@ -104,7 +113,8 @@ def run_concurrent(owner, spin, ros_now, duration, scenario):
     thread.start()
     try:
         def complete():
-            require(not errors and owner.armed, errors[0] if errors else "UNEXPECTED_AUTOMATIC_STOP")
+            require(not errors and (owner.armed or reversing and owner.transition),
+                    errors[0] if errors else "UNEXPECTED_AUTOMATIC_STOP")
             return time.monotonic() >= stop_at
         drive_until(owner, spin, complete, duration + 0.50, "CONCURRENT_DEMAND_TIMEOUT")
     finally:
@@ -144,6 +154,90 @@ def exercise(owner, spin, ros_now):
     settled(owner, spin)
     code, state = owner.request("STATUS")
     validate_v16_status(code, state, boot, build=uart.V16_RELOCATION_BUILD)
+    return boot
+
+
+def operator_prepare(owner, spin, case):
+    print(f"{case}: when the area is clear, the observer is ready and the traction cutoff is in reach, "
+          "press Enter to authorize this trial. Ctrl+C cancels.", flush=True)
+    while True:
+        spin()
+        owner.step()
+        if select.select([sys.stdin], [], [], 0.02)[0]:
+            require(sys.stdin.readline() == "\n", "OPERATOR_CANCELLED")
+            owner.emit("supervised_arm_requested", case=case, monotonic_ns=time.monotonic_ns())
+            return
+
+
+def observe_watchdog(owner, spin):
+    """Deliberately stop sending mutations while continuing encoder odometry."""
+    epoch, deadline = owner.epoch, owner.device_deadline
+    with owner.lock:
+        require(owner.armed and owner.sequence > 0 and not owner.stop_pending
+                and owner.last_targets != (0, 0), "WATCHDOG_TRIAL_NEEDS_LIVE_TARGET")
+        owner.armed = False
+        owner.pending = None
+    owner.phase = "watchdog_silence"
+    owner.emit("watchdog_refresh_withdrawn", deadline_device_ms=deadline, monotonic_ns=time.monotonic_ns())
+    print("WATCHDOG: target refresh stopped.", flush=True)
+    next_status = 0
+
+    def check():
+        nonlocal next_status
+        if time.monotonic() < next_status:
+            return False
+        state = owner.status(enforce_epoch=False)
+        next_status = time.monotonic() + 0.02
+        if state["mode"] == "ARMED":
+            require(state["epoch"] == epoch and decimal(state, "deadline_ms") == deadline,
+                    "WATCHDOG_ARM_EPOCH_OR_LEASE_CHANGED")
+            return False
+        require(state["epoch"] == epoch + 1 and state["reason"] == "COMMAND_WATCHDOG"
+                and decimal(state, "device_ms") >= deadline and decimal(state, "deadline_ms") == 0
+                and state["right_target_ticks_s"] == state["left_target_ticks_s"] == 0
+                and state["right_applied_mode"] == state["left_applied_mode"] == "BRAKE"
+                and state["last_sequence"] == 0, "WATCHDOG_BRAKE_NOT_OBSERVED")
+        owner.epoch = state["epoch"]
+        owner.emit("watchdog_brake_observed", state=state)
+        return True
+
+    drive_until(owner, spin, check, 1.0, "WATCHDOG_OBSERVATION_TIMEOUT")
+    settled(owner, spin)
+
+
+def exercise_supervised(owner, spin, ros_now):
+    boot = owner.initialize()
+    if owner.mode == "LEGACY":
+        wait_for_quiet(owner, spin)
+        owner.claim()
+    settled(owner, spin)
+    owner.phase = "await_supervised_arm"
+    operator_prepare(owner, spin, "Forward, steering and STOP")
+    wait_for_quiet(owner, spin, arm=True)
+    owner.phase = "physical_forward"
+    run_concurrent(owner, spin, ros_now, 1.2, lambda _: (0.08, 0.0))
+    owner.phase = "physical_steering"
+    run_concurrent(owner, spin, ros_now, 1.0, lambda _: (0.08, 0.24))
+    owner.phase = "physical_reversal"
+    run_concurrent(owner, spin, ros_now, 2.0, lambda _: (0.0, 0.35), reversing=True)
+    require(owner.armed and owner.last_targets[0] > 0 > owner.last_targets[1],
+            "PLANNED_REVERSAL_TARGET_MISSING")
+    owner.phase = "physical_stop"
+    print("STOP: priority STOP requested.", flush=True)
+    owner.request_stop()
+    owner.step()
+    require(owner.stop_reason == "OPERATOR_STOP", "OPERATOR_STOP_PRIORITY_UNVERIFIED")
+    settled(owner, spin)
+
+    owner.phase = "await_watchdog_arm"
+    operator_prepare(owner, spin, "Watchdog stop")
+    wait_for_quiet(owner, spin, arm=True)
+    owner.phase = "watchdog_drive"
+    run_concurrent(owner, spin, ros_now, 1.2, lambda _: (0.08, 0.0))
+    observe_watchdog(owner, spin)
+    code, state = owner.request("STATUS")
+    validate_v16_status(code, state, boot, build=owner.build)
+    print("Capture complete. Disconnect traction power.", flush=True)
     return boot
 
 
@@ -189,21 +283,53 @@ def summarize(events):
     return phases
 
 
-def qualify(root, disconnected):
+def summarize_supervised(events):
+    observations = {}
+    for phase, signs in PHYSICAL_WINDOWS.items():
+        rows = [r for r in events if r["phase"] == phase]
+        if phase == "physical_reversal":
+            rearm = next((i for i, row in enumerate(rows) if row["event"] == "reversal_rearmed"), None)
+            require(rearm is not None, "REVERSAL_REARM_EVIDENCE_MISSING")
+            rows = rows[rearm + 1:]
+        samples = [r["sample"] for r in rows if r["event"] == "sample"]
+        rates = [[], []]
+        for earlier, later in zip(samples, samples[1:]):
+            dt = (later["sample_monotonic_us"] - earlier["sample_monotonic_us"]) / 1e6
+            for index, key in enumerate(("right_total_signed_ticks", "left_total_signed_ticks")):
+                rates[index].append((later[key] - earlier[key]) / dt)
+        require(any(right * signs[0] > 0 and left * signs[1] > 0
+                    for right, left in zip(*rates)), f"ENCODER_RESPONSE_MISSING:{phase}")
+        require(any(row["event"] == "active_status_verified"
+                    and row["state"]["right_applied_pwm"] * signs[0] > 0
+                    and row["state"]["left_applied_pwm"] * signs[1] > 0 for row in rows),
+                f"DRIVE_OUTPUT_EVIDENCE_MISSING:{phase}")
+        observations[phase] = {
+            "accepted_wheel_targets_ticks_s": sorted({
+                tuple(r["targets"]) for r in rows if r["event"] == "target_delivered"
+            }),
+            "measured_ticks_s": [stats(rate, 1) for rate in rates],
+        }
+    return observations
+
+
+def qualify(root, disconnected, *, supervised=False):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    evidence = Path(tempfile.mkdtemp(prefix="step76_3_unified_uart.", dir=root))
+    prefix = "step76_4_supervised." if supervised else "step76_3_unified_uart."
+    evidence = Path(tempfile.mkdtemp(prefix=prefix, dir=root))
     report = {"result": "BLOCKED", "evidence": str(evidence), "refusals": [],
               "navigation_admitted": False, "powered_motion_authorized": False,
               "physical_stop_verified": False, "request_source": "SYNTHETIC_NAV2_SHAPED",
               "feedback_source": "LIVE_WHEEL_ENCODERS_V1",
-              "expected_application_sha256": APPLICATION_SHA256,
+              "expected_application_sha256": SUPERVISED_APPLICATION_SHA256 if supervised else APPLICATION_SHA256,
+              "supervised_physical_trial": supervised,
               "traction_power_disconnected_operator_attestation": disconnected,
               "odom_publications": 0}
     owner = None
     opened = False
     errors = (OSError, ValueError, RuntimeError, subprocess.SubprocessError, ImportError, KeyboardInterrupt)
     try:
-        require(disconnected, "TRACTION_POWER_DISCONNECT_NOT_CONFIRMED")
+        require(disconnected or supervised, "TRACTION_POWER_DISCONNECT_NOT_CONFIRMED")
+        require(not supervised or sys.stdin.isatty(), "SUPERVISED_TRIAL_REQUIRES_OPERATOR_TERMINAL")
         require(os.environ.get("ROS_DOMAIN_ID") == DOMAIN
                 and os.environ.get("ROS_AUTOMATIC_DISCOVERY_RANGE") == "LOCALHOST"
                 and not any(os.environ.get(key) for key in ("ROS_DISCOVERY_SERVER", "ROS_STATIC_PEERS",
@@ -231,7 +357,8 @@ def qualify(root, disconnected):
             stack.enter_context(uart.lease(STATE_DIR / "odom_base_link_authority.lock"))
             rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
             stack.callback(rclpy.try_shutdown)
-            node = rclpy.create_node("sie_unified_uart_motor_off", enable_rosout=False)
+            node_name = "sie_unified_uart_supervised" if supervised else "sie_unified_uart_motor_off"
+            node = rclpy.create_node(node_name, enable_rosout=False)
             stack.callback(node.destroy_node)
             topic_names = {"/odom", "/tf"}
             start = time.monotonic() + 1
@@ -275,7 +402,8 @@ def qualify(root, disconnected):
                 row = {"event": event, "phase": owner.phase,
                        **{k: asdict(v) if is_dataclass(v) else v for k, v in details.items()}}
                 record(journal, row)
-                if owner.phase in MEASURED_PHASES:
+                measured = PHYSICAL_WINDOWS if supervised else MEASURED_PHASES
+                if owner.phase in measured:
                     events.append(row)
 
             def publish(estimate, stamp):
@@ -289,13 +417,16 @@ def qualify(root, disconnected):
             owner = UnifiedUart(Session(fd, wire, ros_now_ns=ros_now), geometry,
                                 acquisition_hz=config["acquisition_hz"],
                                 max_interval_us=round(config["max_sample_interval_s"] * 1_000_000),
-                                timing_check=timing.check, emit=emit, publish=publish)
+                                timing_check=timing.check, emit=emit, publish=publish,
+                                supervised_drive=supervised)
             try:
-                report["boot_session_id"] = exercise(owner, spin, ros_now)
-                report.update(phases=summarize(events), final_epoch=owner.epoch,
+                run = exercise_supervised if supervised else exercise
+                summarize_run = summarize_supervised if supervised else summarize
+                report["boot_session_id"] = run(owner, spin, ros_now)
+                report.update(phases=summarize_run(events), final_epoch=owner.epoch,
                               final_mode=owner.mode, superseded_commands=owner.superseded,
                               final_wheel_totals=owner.totals, final_odometry_pose=asdict(owner.engine.pose))
-                report["result"] = "PASS"
+                report["result"] = "CAPTURE_COMPLETE" if supervised else "PASS"
             except errors:
                 owner.mark_fatal()
                 report["failure_phase"] = owner.phase
@@ -322,16 +453,19 @@ def qualify(root, disconnected):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--traction-power-disconnected", action="store_true")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--traction-power-disconnected", action="store_true")
+    mode.add_argument("--supervised-powered-test", action="store_true")
     args = parser.parse_args()
 
     def terminate(*_):
         raise KeyboardInterrupt("SIGTERM")
 
     signal.signal(signal.SIGTERM, terminate)
-    report = qualify(STATE_DIR / "evidence", args.traction_power_disconnected)
+    report = qualify(STATE_DIR / "evidence", args.traction_power_disconnected,
+                     supervised=args.supervised_powered_test)
     print(json.dumps(report, indent=2))
-    return {"PASS": 0, "FAIL": 1, "BLOCKED": 2}[report["result"]]
+    return {"PASS": 0, "CAPTURE_COMPLETE": 0, "FAIL": 1, "BLOCKED": 2}[report["result"]]
 
 
 if __name__ == "__main__":

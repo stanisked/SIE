@@ -845,3 +845,21 @@ be installed manually before the one-command Pi retry, with traction
 power disconnected. Original evidence and the v13 braking defect
 remain open for their existing review scope.
 [Restriction audit and resume procedure](../diagnostics/unified_uart_step76_3.md#pi-procedure)
+
+### 2026-12-01 — Step 76.3 closure and Step 76.4 preparation
+
+**FACT / DECISION.** Step 76.3 Pi motor-off qualification passed
+from `d7d5113562aaed2fa4d781f7555b60e590c6fccd`. The operator verified
+3/3 manifest entries, 93 accepted commands and 86 odometry publications.
+Measured command rates were 13.28–13.73 Hz and encoder rates were
+9.43–9.58 Hz. Final STOPPED at epoch 6 and UART released are accepted
+within the motor-off scope. The measured rates are sufficient for the
+MVP. [Step 76.3 closure](../diagnostics/unified_uart_step76_3.md#step-763-closure)
+
+**NEXT.** Step 76.4 prepares the separately built v16.2 supervised
+candidate. The owner scales saturated rates together and takes planned
+wheel reversals through Brake, quiet Coast and a new command epoch.
+The physical trial records explicit STOP, watchdog stopping and live
+odometry for independent review. The original v13 fault remains open.
+General navigation and powered motion remain unadmitted.
+[Physical-motion procedure](../diagnostics/physical_continuous_motion_step76_4.md)

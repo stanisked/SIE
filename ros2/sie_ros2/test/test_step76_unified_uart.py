@@ -18,9 +18,9 @@ from test_step76_motor_off_v16 import Device
 
 
 class Fixture:
-    def __init__(self, monkeypatch):
-        self.device = Device()
-        self.device.build = wire.uart.V16_RELOCATION_BUILD
+    def __init__(self, monkeypatch, *, device=None, supervised=False):
+        self.device = device if device is not None else Device()
+        self.device.build = (wire.uart.V16_SUPERVISED_BUILD if supervised else wire.uart.V16_RELOCATION_BUILD)
         self.device.mode = "STOPPED"
         self.device.reason = "STOP_REQUESTED"
         self.device.epoch = 8
@@ -31,7 +31,8 @@ class Fixture:
         self.owner = UnifiedUart(wire.Session(100, self.journal, ros_now_ns=self.ros), WheelGeometry(),
                                  acquisition_hz=10, max_interval_us=350000,
                                  timing_check=lambda *_: None, now=self.now,
-                                 emit=self.emit, publish=lambda estimate, stamp: self.published.append((estimate, stamp)))
+                                 emit=self.emit, publish=lambda estimate, stamp: self.published.append((estimate, stamp)),
+                                 supervised_drive=supervised)
 
     def emit(self, event, **items):
         self.events.append(dict(event=event, phase=self.owner.phase,
@@ -63,7 +64,7 @@ class Fixture:
 
     def fit(self):
         """Deterministic producer schedule while transfers advance the shared clock."""
-        def source(owner, spin, ros_now, duration, scenario):
+        def source(owner, spin, ros_now, duration, scenario, *, reversing=False):
             finish = self.device.now + duration * 1000
             next_offer = self.device.now
             i = 0
@@ -74,7 +75,7 @@ class Fixture:
                     i += 1
                     next_offer += 1000 / 15
                 owner.step()
-                assert owner.armed
+                assert owner.armed or reversing and owner.transition
                 self.device.advance(.002)
 
         return source

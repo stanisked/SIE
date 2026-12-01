@@ -4,7 +4,7 @@ from threading import Lock, get_ident
 from time import monotonic_ns
 
 from sie_ros2.wheel_odometry import WheelOdometry
-from sie_ros2.wheel_odometry_uart import V16_RELOCATION_BUILD
+from sie_ros2.wheel_odometry_uart import V16_RELOCATION_BUILD, V16_SUPERVISED_BUILD
 
 from .execution import MAX_AGE_NS, Velocity, wheel_targets
 from .motor_off_v16 import (
@@ -18,6 +18,15 @@ TARGET_LIMIT = 300
 READ_GUARD_MS = 80
 AUDIT_INTERVAL_NS = 450 * MS
 AUDIT_MAX_AGE_NS = 1_000 * MS
+REVERSAL_REASON = "WHEEL_REVERSAL_REQUIRES_STOP_AND_REARM"
+
+
+def firmware_targets(rates, *, scale_to_limit):
+    pair = rates.right_ticks_s, rates.left_ticks_s
+    peak = max(map(abs, pair))
+    require(scale_to_limit or peak <= TARGET_LIMIT, "WHEEL_TARGET_LIMIT")
+    scale = TARGET_LIMIT / peak if peak > TARGET_LIMIT else 1.0
+    return tuple(round(value * scale) for value in pair), scale
 
 
 @dataclass(frozen=True)
@@ -47,7 +56,7 @@ class UnifiedUart:
     """Only the owner thread exchanges UART frames. Producers can offer velocity or STOP."""
 
     def __init__(self, session, geometry, *, acquisition_hz, max_interval_us, timing_check,
-                 emit, publish, now=monotonic_ns):
+                 emit, publish, now=monotonic_ns, supervised_drive=False):
         self.session = session
         self.engine = WheelOdometry(geometry, max_interval_us=max_interval_us)
         self.period_ns = round(1_000_000_000 / acquisition_hz)
@@ -55,6 +64,8 @@ class UnifiedUart:
         self.emit = emit
         self.publish = publish
         self.now = now
+        self.supervised_drive = supervised_drive
+        self.build = V16_SUPERVISED_BUILD if supervised_drive else V16_RELOCATION_BUILD
         self.owner = get_ident()
         self.lock = Lock()
         self.boot = None
@@ -83,6 +94,10 @@ class UnifiedUart:
         self.stop_reason = None
         self.phase = "preflight"
         self.totals = None
+        self.transition = False
+        self.transition_deadline = 0
+        self.transition_ready_ns = None
+        self.transition_poll_ns = 0
 
     def request(self, operation, *args):
         require(get_ident() == self.owner, "UART_OWNER_THREAD_REQUIRED")
@@ -95,6 +110,7 @@ class UnifiedUart:
     def set_stop_locked(self, reason):
         self.stop_generation += 1
         self.pending = None
+        self.transition = False
         if self.stop_pending is None or reason == "OPERATOR_STOP":
             self.stop_pending = reason
 
@@ -103,9 +119,9 @@ class UnifiedUart:
             self.set_stop_locked(reason)
 
     def offer(self, command: Velocity):
-        """Keep one untransmitted command. Pre-arm and disarmed offers cannot be replayed."""
+        """Accept only the latest source command during authorized command handling."""
         with self.lock:
-            if not self.armed or self.stop_pending or self.fatal:
+            if not (self.armed or self.transition) or self.stop_pending or self.fatal:
                 return False
             try:
                 due = command.deadline()
@@ -113,9 +129,7 @@ class UnifiedUart:
                         and command.receipt_monotonic_ns <= self.now(), "COMMAND_RECEIPT_INVALID")
                 require(command.stamp_ros_ns > self.command_stamp, "COMMAND_OUT_OF_ORDER")
                 rates = wheel_targets(self.engine.geometry, command.linear_x, command.angular_z)
-                target = round(rates.right_ticks_s), round(rates.left_ticks_s)
-                require(max(abs(rates.right_ticks_s), abs(rates.left_ticks_s)) <= TARGET_LIMIT,
-                        "WHEEL_TARGET_LIMIT")
+                target, scale = firmware_targets(rates, scale_to_limit=self.supervised_drive)
             except (ValueError, OverflowError) as exc:
                 self.set_stop_locked(str(exc))
                 return False
@@ -123,9 +137,14 @@ class UnifiedUart:
             if target == (0, 0):
                 self.set_stop_locked("NAV2_ZERO")
                 return True
+            if self.transition:
+                self.transition_deadline = due
+                issued_ns = command.receipt_monotonic_ns - (command.receipt_ros_ns - command.stamp_ros_ns)
+                if self.transition_ready_ns is None or issued_ns <= self.transition_ready_ns:
+                    return True  # Source still active. This target cannot cross the stop.
             if self.pending is not None:
                 self.superseded += 1
-            self.pending = command, due, target
+            self.pending = command, due, target, scale
             return True
 
     def anchor(self, device_ns, resolution_ns=0):
@@ -143,7 +162,8 @@ class UnifiedUart:
 
     def status(self, *, enforce_epoch=True):
         code, result = self.request("CSTATUS_V1")
-        state = validate_v16_state(code, result, self.boot, self.last_device_ms)
+        state = validate_v16_state(code, result, self.boot, self.last_device_ms,
+                                   drive_enabled=self.supervised_drive)
         require(type(state.get("arm_ready")) is bool and
                 (not state["arm_ready"] or state["mode"] == "STOPPED" and state["encoder_sample_valid"]),
                 "ARM_READINESS_INVALID")
@@ -162,7 +182,7 @@ class UnifiedUart:
 
     def initialize(self):
         code, result = self.request("STATUS")
-        self.boot = validate_v16_status(code, result, build=V16_RELOCATION_BUILD)
+        self.boot = validate_v16_status(code, result, build=self.build)
         state = self.status()
         self.epoch = state["epoch"]
         require(self.mode in {"LEGACY", "BRAKING", "COAST_SETTLING", "STOPPED"},
@@ -200,12 +220,14 @@ class UnifiedUart:
         return (self.feedback_ns is not None and 0 <= self.now() - self.feedback_ns < MAX_AGE_NS
                 and self.feedback_stationary)
 
-    def rearm(self):
-        """Explicit owner action. Never invoked by an offer or a transport retry."""
+    def rearm(self, *, transition_state=None):
+        """Explicit firmware arm, including a planned reversal within a live session."""
         with self.lock:
+            if transition_state is not None and not self.transition:
+                return False
             require(not self.fatal and not self.armed and self.stop_pending is None, "REARM_REFUSED_LOCALLY")
             generation = self.stop_generation
-        state = self.status()
+        state = self.status() if transition_state is None else transition_state
         require(state["mode"] == "STOPPED"
                 and state["right_target_ticks_s"] == state["left_target_ticks_s"] == 0,
                 "REARM_REQUIRES_DISARMED_COAST")
@@ -213,14 +235,24 @@ class UnifiedUart:
         if not state["arm_ready"] or not self.quiet_feedback():
             return False
         with self.lock:
+            if transition_state is not None and generation != self.stop_generation:
+                return False
             require(generation == self.stop_generation, "REARM_PREEMPTED_BY_STOP")
-            deadline, _, _ = self.clock.deadline(now, now + LEASE_MS * MS)
+            valid_until = now + LEASE_MS * MS
+            if transition_state is not None:
+                if self.pending is None or now >= self.pending[1]:
+                    return False
+                valid_until = min(valid_until, self.pending[1])
+            deadline, _, _ = self.clock.deadline(now, valid_until)
         code, reply = self.request("CARM_V1", self.boot, self.epoch, deadline)
         if code == 409 and reply.get("reason") == "CONTINUOUS_GUARD_REFUSED":
             # A wheel can begin rolling between CSTATUS and CARM. Only a
             # same-epoch disarmed readiness change permits another explicit attempt.
             retry_state = self.status()
             if retry_state["mode"] == "STOPPED" and not retry_state["arm_ready"]:
+                with self.lock:
+                    self.transition_ready_ns = None
+                    self.pending = None
                 return False
         require(code == 202 and reply.get("accepted") is True, "CARM_V1_REFUSED")
         with self.lock:
@@ -231,8 +263,31 @@ class UnifiedUart:
             self.device_deadline = deadline
             self.source_deadline = self.armed_at + MAX_AGE_NS
             self.directions = self.last_targets = (0, 0)
-            self.pending = None
+            if transition_state is None or not self.transition:
+                self.pending = None
+            self.transition = False
         return True
+
+    def progress_reversal(self):
+        state = self.status()
+        self.transition_poll_ns = self.now() + self.period_ns
+        require(state["mode"] in {"BRAKING", "COAST_SETTLING", "STOPPED"}
+                and state["reason"] == "STOP_REQUESTED", "REVERSAL_STOP_STATE_LOST")
+        with self.lock:
+            if not self.transition:
+                return
+            if not state["arm_ready"] or not self.quiet_feedback():
+                self.transition_ready_ns = None
+                self.pending = None
+                return
+            if self.transition_ready_ns is None:
+                self.transition_ready_ns = self.now()
+                self.pending = None
+                return
+            if self.pending is None or self.now() >= self.pending[1]:
+                return
+        if self.rearm(transition_state=state):
+            self.emit("reversal_rearmed", epoch=self.epoch, monotonic_ns=self.now())
 
     def send_stop(self, reason, *, validate_epoch=True):
         self.emit("stop_selected", reason=reason, monotonic_ns=self.now())
@@ -260,6 +315,7 @@ class UnifiedUart:
             self.fatal = True
             self.armed = False
             self.pending = None
+            self.transition = False
         self.engine.interrupt("UNIFIED_UART_TERMINAL_FAILURE")
 
     def cleanup(self):
@@ -292,11 +348,20 @@ class UnifiedUart:
                     self.set_stop_locked("COMMAND_LEASE_STALE")
                 elif now - self.last_audit_ns >= AUDIT_MAX_AGE_NS:
                     self.set_stop_locked("CONTINUOUS_STATUS_AUDIT_STALE")
+            if self.transition and now >= self.transition_deadline:
+                self.transition = False
+                self.pending = None
+                self.stop_reason = "REVERSAL_SOURCE_EXPIRED"
             stop, command, audit = self.stop_pending, None, False
             if not stop and self.armed and self.pending:
                 target = self.pending[2]
                 if any(rate * direction < 0 for rate, direction in zip(target, self.directions)):
-                    stop = "WHEEL_REVERSAL_REQUIRES_STOP_AND_REARM"
+                    stop = REVERSAL_REASON
+                    if self.supervised_drive:
+                        self.transition = True
+                        self.transition_deadline = self.pending[1]
+                        self.transition_ready_ns = None
+                        self.transition_poll_ns = 0
                 elif now < self.next_sample_ns:
                     command, self.pending = self.pending, None
             if stop:
@@ -306,12 +371,13 @@ class UnifiedUart:
             if not stop and not command and now < self.next_sample_ns and self.armed:
                 audit = (self.sequence > 0 and now - self.last_audit_ns >= AUDIT_INTERVAL_NS
                          and self.clock.bounds(now)[1] + READ_GUARD_MS < self.device_deadline)
+            reversal_poll = self.transition and now >= self.transition_poll_ns
         # Selection is linearized above. STOP takes the next slot after a frame
         # already selected or in flight; only the ESP32 watchdog covers silence.
         if stop:
             self.send_stop(stop)
         elif command:
-            velocity, valid_until, targets = command
+            velocity, valid_until, targets, scale = command
             try:
                 deadline, lower, upper = self.clock.deadline(self.now(), valid_until)
             except ValueError as exc:
@@ -327,10 +393,12 @@ class UnifiedUart:
             self.directions = tuple(rate if rate else old for rate, old in zip(targets, self.directions))
             attempt = self.session.last_attempt
             self.emit("target_delivered", attempt=attempt, epoch=self.epoch, sequence=seq, targets=targets,
-                      source=velocity, source_deadline_ns=valid_until, device_deadline_ms=deadline,
+                      source=velocity, rate_scale=scale, source_deadline_ns=valid_until, device_deadline_ms=deadline,
                       device_lower_ms=lower, device_upper_ms=upper)
         elif now >= self.next_sample_ns:
             self.update_odom()
+        elif reversal_poll:
+            self.progress_reversal()
         elif audit:
             state = self.status()
             require(state["mode"] == "ARMED" and state["last_sequence"] == self.sequence

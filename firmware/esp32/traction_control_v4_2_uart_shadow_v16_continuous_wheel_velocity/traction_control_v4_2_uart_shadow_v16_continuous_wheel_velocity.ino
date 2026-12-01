@@ -41,9 +41,14 @@
 #include "wheel_encoder_telemetry.h"
 #include "continuous_wheel_control.h"
 
+#if defined(SIE_STEP76_4_POWERED)
+constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_2_supervised_continuous";
+constexpr bool CONTINUOUS_DRIVE_OUTPUT_ENABLED = true;
+#else
 constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_1_disarmed_relocation";
 // This is a motor-off qualification build. No UART command changes this.
 constexpr bool CONTINUOUS_DRIVE_OUTPUT_ENABLED = false;
+#endif
 ContinuousWheelControl continuous;
 std::atomic<bool> continuousOwnsMotors{false};
 SemaphoreHandle_t continuousMutex = nullptr;

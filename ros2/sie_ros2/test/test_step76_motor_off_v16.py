@@ -68,17 +68,20 @@ class Device:
             brake = self.mode == "BRAKING"
             drive = self.defect == "applied_drive" and any(self.targets)
             right, left = self.targets
+            powered = self.build == rig.uart.V16_SUPERVISED_BUILD
+            output_right = right // 2 if powered else 4 if drive else 0
+            output_left = left // 2 if powered else 0
             return 200, dict(version=1, boot_session_id=self.BOOT, legacy_state="READY", mode=self.mode,
                              reason=self.reason, epoch=self.epoch, last_sequence=self.sequence,
                              arm_ready=self.mode == "STOPPED" and self.arm_ready,
                              device_ms=str(int(self.now)), deadline_ms=str(self.deadline),
                              encoder_sample_valid=self.mode != "LEGACY", encoder_sample_us=str(int(self.now * 1000)),
-                             continuous_drive_output_enabled=self.defect == "gate_enabled",
+                             continuous_drive_output_enabled=powered or self.defect == "gate_enabled",
                              physical_stop_verified=False, bounded_fault_latched=False, steered_safety_latched=False,
                              right_target_ticks_s=right, left_target_ticks_s=left, right_requested_pwm=right // 2,
-                             left_requested_pwm=left // 2, right_applied_pwm=4 if drive else 0, left_applied_pwm=0,
-                             right_applied_mode="DRIVE" if drive else "BRAKE" if brake else "COAST",
-                             left_applied_mode="BRAKE" if brake else "COAST",
+                             left_requested_pwm=left // 2, right_applied_pwm=output_right, left_applied_pwm=output_left,
+                             right_applied_mode="DRIVE" if output_right else "BRAKE" if brake else "COAST",
+                             left_applied_mode="DRIVE" if output_left else "BRAKE" if brake else "COAST",
                              right_measured_ticks_s=self.measured[0], left_measured_ticks_s=self.measured[1])
         if op == "STOP":
             if self.defect == "ignored_stop" and self.mode == "ARMED":

@@ -2,10 +2,11 @@
 # Stage the reviewed Step 76.3 diagnostic. Firmware upload is separate.
 set -euo pipefail
 umask 077
-if [[ $# != 1 || "$1" != --traction-power-disconnected ]]; then
-  printf 'Usage: %s --traction-power-disconnected\n' "$0" >&2
+if [[ $# != 1 || ( "$1" != --traction-power-disconnected && "$1" != --supervised-powered-test ) ]]; then
+  printf 'Usage: %s --traction-power-disconnected | --supervised-powered-test\n' "$0" >&2
   exit 2
 fi
+mode=$1
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 repo="$(git -C "$here" rev-parse --show-toplevel)"
 commit="$(git -C "$repo" rev-parse HEAD)"
@@ -31,4 +32,4 @@ ssh -t "$host" "set -e; cd '$stage';
   export ROS_DOMAIN_ID=199 ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST;
   export SIE_STEP76_SOURCE_COMMIT='$commit' SIE_STEP76_ARCHIVE_SHA256='$digest';
   PYTHONPATH=\"\$PWD/ros2/sie_ros2:\$PWD\${PYTHONPATH:+:\$PYTHONPATH}\" \
-    /usr/bin/python3 -m tools.diagnostics.step76.qualify_unified --traction-power-disconnected"
+    /usr/bin/python3 -m tools.diagnostics.step76.qualify_unified '$mode'"

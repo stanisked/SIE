@@ -124,7 +124,7 @@ Offline simulation covers UART timeout/loss and stale input.
 serial-airtime model, before the relocation correction, accepted 73
 forward/steering commands and 49 encoder samples at modeled 115200 baud.
 The model excluded Pi scheduling and actual device processing time.
-Target timing for this revised candidate remains to be measured.
+The Step 76.3 closure below records the actual Pi timing.
 
 Evidence is under `~/.local/state/sie/evidence/step76_3_unified_uart.*`.
 Verify the printed directory and manifest digest from the laptop.
@@ -135,9 +135,9 @@ ssh -t elwis@100.70.100.29 \
    sha256sum -c --strict SHA256SUMS.txt && sha256sum SHA256SUMS.txt'
 ```
 
-**OPEN.** Pi concurrency timing and physical braking remain unverified
-until operator evidence is returned. The test uses synthetic requests with
-continuous drive PWM inhibited. `navigation_admitted=false` and
+**SCOPE.** The motor-off trial uses synthetic requests with continuous
+drive PWM inhibited. Physical braking remains unverified.
+`navigation_admitted=false` and
 `powered_motion_authorized=false`.
 
 ## Disarmed relocation correction and restriction audit
@@ -167,3 +167,24 @@ existing hardware and authorization boundaries.
 
 Physical structure and calibration are unchanged. The v13 braking defect
 remains open. The correction retains motor-off verification scope.
+
+## Step 76.3 closure
+
+**DECISION — accept the achieved rates.** Step 76.3 passed on the Pi
+using published source `d7d5113562aaed2fa4d781f7555b60e590c6fccd`.
+The operator reported no refusals, 93 accepted velocity commands, 86
+odometry publications, actual command rates of 13.28–13.73 Hz and
+encoder rates of 9.43–9.58 Hz. The controller ended STOPPED at epoch 6
+and the UART was released. This covers communication and odometry with
+drive PWM inhibited. Physical motion and physical stopping are
+outside the evidence scope.
+
+**FACT — operator-verified checksums.** All three entries
+(`qualification.json`, `uart_attempts.jsonl`, and `unified_uart.jsonl`)
+passed. Pi evidence
+`/home/elwis/.local/state/sie/evidence/step76_3_unified_uart.3s629yqv`,
+manifest SHA-256
+`5c6d332cb9898753e4031cb3a5147571135faa88e611b3ad3be2a73d8ceb9c3b`.
+The private files were retained on the Pi. Keep these observed rates
+as the MVP baseline. Further rate changes require a demonstrated need.
+[Step 76.4 physical motion preparation](physical_continuous_motion_step76_4.md)

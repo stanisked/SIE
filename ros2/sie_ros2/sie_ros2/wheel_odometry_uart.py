@@ -19,7 +19,8 @@ from vision_core.tools.uart_http_transport import frame_crc
 FIRMWARE_BUILD = "v4_2_uart_shadow_v15_cumulative_encoder_telemetry"
 V16_BUILD = "v4_2_uart_shadow_v16_continuous_wheel_velocity"
 V16_RELOCATION_BUILD = "v4_2_uart_shadow_v16_1_disarmed_relocation"
-ENCODER_FIRMWARE_BUILDS = (FIRMWARE_BUILD, V16_BUILD, V16_RELOCATION_BUILD)
+V16_SUPERVISED_BUILD = "v4_2_uart_shadow_v16_2_supervised_continuous"
+ENCODER_FIRMWARE_BUILDS = (FIRMWARE_BUILD, V16_BUILD, V16_RELOCATION_BUILD, V16_SUPERVISED_BUILD)
 
 
 @contextmanager
