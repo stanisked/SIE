@@ -123,7 +123,7 @@ def validate_v16_status(code, body, expected_boot=None, *, build=BUILD):
     return boot
 
 
-def validate_v16_state(code, body, boot, previous_ms, *, stationary=False, drive_enabled=False):
+def validate_v16_state(code, body, boot, previous_ms, *, stationary=False, drive_enabled=False, allow_fault=False):
     require(code == 200 and integer(body, "version") == 1, "INVALID_CONTINUOUS_STATUS")
     require(body.get("boot_session_id") == boot, "BOOT_CHANGED")
     require(body.get("continuous_drive_output_enabled") is drive_enabled,
@@ -131,7 +131,8 @@ def validate_v16_state(code, body, boot, previous_ms, *, stationary=False, drive
     require(body.get("physical_stop_verified") is False, "UNEXPECTED_PHYSICAL_STOP_CLAIM")
     require(body.get("legacy_state") == "READY" and body.get("bounded_fault_latched") is False
             and body.get("steered_safety_latched") is False, "LEGACY_STATE_OR_LATCH_CHANGED")
-    require(body.get("mode") in ("LEGACY", "BRAKING", "COAST_SETTLING", "STOPPED", "ARMED"),
+    mode = body.get("mode")
+    require(mode in ("LEGACY", "BRAKING", "COAST_SETTLING", "STOPPED", "ARMED") or allow_fault and mode == "FAULT",
             "CONTINUOUS_FAULT_OR_INVALID_MODE")
     require(type(body.get("encoder_sample_valid")) is bool and isinstance(body.get("reason"), str),
             "INVALID_CONTINUOUS_STATUS")
@@ -141,13 +142,14 @@ def validate_v16_state(code, body, boot, previous_ms, *, stationary=False, drive
     require(previous_ms is None or device_ms >= previous_ms, "DEVICE_CLOCK_REVERSED")
     decimal(body, "deadline_ms")
     decimal(body, "encoder_sample_us", encoder.I64_MAX)
+    maximum_pwm = 235 if drive_enabled else 160  # Loaded envelope versus the archived motor-off model.
     for side in ("right", "left"):
-        for key, limit in ((f"{side}_target_ticks_s", 300), (f"{side}_requested_pwm", 160)):
+        for key, limit in ((f"{side}_target_ticks_s", 300), (f"{side}_requested_pwm", maximum_pwm)):
             require(type(body.get(key)) is int and abs(body[key]) <= limit, f"INVALID_{key.upper()}")
-        mode = body.get(f"{side}_applied_mode")
+        pin_mode = body.get(f"{side}_applied_mode")
         pwm = body.get(f"{side}_applied_pwm")
-        require(type(pwm) is int and ((mode in ("BRAKE", "COAST") and pwm == 0) or
-                (drive_enabled and body["mode"] == "ARMED" and mode == "DRIVE"
+        require(type(pwm) is int and ((pin_mode in ("BRAKE", "COAST") and pwm == 0) or
+                (drive_enabled and mode == "ARMED" and pin_mode == "DRIVE"
                  and pwm != 0 and pwm == body[f"{side}_requested_pwm"])), "APPLIED_DRIVE_OUTPUT")
         rate = body.get(f"{side}_measured_ticks_s")
         require(type(rate) in (float, int) and math.isfinite(rate), "INVALID_MEASURED_RATE")

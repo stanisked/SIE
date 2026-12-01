@@ -863,3 +863,21 @@ The physical trial records explicit STOP, watchdog stopping and live
 odometry for independent review. The original v13 fault remains open.
 General navigation and powered motion remain unadmitted.
 [Physical-motion procedure](../diagnostics/physical_continuous_motion_step76_4.md)
+
+### 2026-12-01 — Step 76.4 FAIL and loaded-controller correction
+
+**FACT.** The first physical trial produced no observed translation.
+The verified UART copy records ten accepted 81/80 ticks/s requests,
+then request `000000AF` refused as `CONTINUOUS_GUARD_REFUSED`. The
+latched firmware reason was `WHEEL_PROGRESS_MISSING`. The last active
+PWM readback was 94/95. The v16.2 controller omitted the established
+loaded start and running profile and capped output below the measured
+215–225 breakaway range. Preserve the original FAIL and both the
+v16.1 and v16.2 images.
+
+**NEXT.** The v16.3 powered candidate reuses the loaded ramp,
+asymmetric feed-forward and path-difference correction with the existing
+STOP, cutoff procedure and stall/hardware guards. Resume the same
+Step 76.4 trial after separately authorized manual upload. The v13
+fault, physical stopping and navigation admission remain open.
+[Evidence, parameter provenance and resume procedure](../diagnostics/physical_continuous_motion_step76_4.md)

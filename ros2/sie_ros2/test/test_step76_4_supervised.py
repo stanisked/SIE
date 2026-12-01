@@ -6,6 +6,7 @@ import pytest
 from test_step76_motor_off_v16 import Device
 from test_step76_unified_uart import Fixture
 from tools.diagnostics.step76 import qualify_unified as live
+from tools.diagnostics.step76.motor_off_v16 import validate_v16_state
 from tools.diagnostics.step76.execution import Velocity, wheel_targets
 from tools.diagnostics.step76.unified_uart import REVERSAL_REASON, firmware_targets
 from sie_ros2.wheel_odometry import WheelGeometry
@@ -44,6 +45,46 @@ def test_archived_nav2_overlimit_command_reaches_v16_2_within_envelope(monkeypat
     row = next(event for event in fx.events if event["event"] == "target_delivered")
     assert row["targets"] == fx.device.targets == (300, 132)
     assert row["rate_scale"] == pytest.approx(300 / 350.17372412)
+
+
+def test_loaded_start_refusal_records_firmware_fault_and_brake_without_clearing_it(monkeypatch):
+    fx = Fixture(monkeypatch, supervised=True)
+    fx.warm()
+    fx.owner.rearm()
+    assert fx.owner.offer(fx.velocity(.08, 0))
+    replies = fx.device.replies
+
+    def reject_target(operation, args):
+        if operation != "CVEL_V1":
+            return replies(operation, args)
+        fx.device.brake("BREAKAWAY_NOT_FOUND")
+        fx.device.mode = "FAULT"
+        return 409, {"accepted": False, "reason": "CONTINUOUS_NOT_ARMED",
+                     "controller_reason": "BREAKAWAY_NOT_FOUND"}
+
+    fx.device.replies = reject_target
+    with pytest.raises(ValueError, match="CVEL_V1_REFUSED:CONTINUOUS_NOT_ARMED:BREAKAWAY_NOT_FOUND"):
+        fx.send()
+    assert fx.owner.fatal
+    assert fx.owner.cleanup()
+    assert fx.device.operations.count("STOP") == 1
+    assert fx.device.mode == "FAULT" and not fx.owner.offer(fx.velocity(.08, 0))
+    assert any(e["event"] == "command_refused" and e["reply"]["controller_reason"] == "BREAKAWAY_NOT_FOUND"
+               for e in fx.events)
+
+
+def test_loaded_start_status_accepts_measured_pwm_and_rejects_outside_hardware_envelope(monkeypatch):
+    fx = Fixture(monkeypatch, supervised=True)
+    fx.warm()
+    fx.owner.rearm()
+    fx.device.targets = (81, 80)
+    code, state = fx.device.replies("CSTATUS_V1", [])
+    for side in ("right", "left"):
+        state[f"{side}_requested_pwm"] = state[f"{side}_applied_pwm"] = 225
+    assert validate_v16_state(code, state, fx.device.BOOT, None, drive_enabled=True) == state
+    state["right_requested_pwm"] = state["right_applied_pwm"] = 236
+    with pytest.raises(ValueError, match="REQUESTED_PWM"):
+        validate_v16_state(code, state, fx.device.BOOT, None, drive_enabled=True)
 
 
 def test_complete_supervised_exercise_simulated_without_power(monkeypatch):

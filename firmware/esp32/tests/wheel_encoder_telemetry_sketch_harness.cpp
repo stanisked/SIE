@@ -100,7 +100,11 @@ MotionState motionState = MotionState::READY;
 ContinuousWheelControl continuous;
 std::atomic<bool> continuousOwnsMotors{false};
 ContinuousWheelControl::Output continuousApplied;
+#ifdef SIE_TEST_V16_POWERED
+constexpr bool CONTINUOUS_DRIVE_OUTPUT_ENABLED = true;
+#else
 constexpr bool CONTINUOUS_DRIVE_OUTPUT_ENABLED = false;
+#endif
 constexpr int continuousMutex = 0, portMAX_DELAY = 0;
 bool stopRequested = false, activeBoundedMotion = false, shadowTurnActive = false;
 bool legacyBusy = false;
@@ -343,12 +347,18 @@ void checkContinuousDispatch()
   assert(reply.find("|202|") != std::string::npos);
   transact("CVEL_V1|0123456789ABCDEF|3|830|1|20|10");
   assert(reply.find("|409|") != std::string::npos);
+  if (CONTINUOUS_DRIVE_OUTPUT_ENABLED) {
+    assert(reply.find("\"reason\":\"CONTINUOUS_SEQUENCE_INVALID\"") != std::string::npos);
+    assert(reply.find("\"controller_reason\":\"ARMED\"") != std::string::npos);
+  }
   transact("CVEL_V1|0123456789ABCDEF|3|830|2|301|-120");
   assert(reply.find("INVALID_CONTINUOUS_ARGUMENTS") != std::string::npos);
   transact("CSTATUS_V1");
   assert(reply.find("\"right_target_ticks_s\":200") != std::string::npos);
   assert(reply.find("\"left_target_ticks_s\":-120") != std::string::npos);
-  assert(reply.find("\"continuous_drive_output_enabled\":false") != std::string::npos);
+  assert(reply.find(CONTINUOUS_DRIVE_OUTPUT_ENABLED ? "\"continuous_drive_output_enabled\":true"
+                                                     : "\"continuous_drive_output_enabled\":false") !=
+         std::string::npos);
 
   reply.clear();
   handleUartFrame("@1|00000001|STOP|0000");
@@ -357,6 +367,10 @@ void checkContinuousDispatch()
   assert(continuous.mode() == ContinuousWheelControl::Mode::BRAKING);
   transact("CVEL_V1|0123456789ABCDEF|3|830|2|200|-120");
   assert(reply.find("|409|") != std::string::npos);
+  if (CONTINUOUS_DRIVE_OUTPUT_ENABLED) {
+    assert(reply.find("\"reason\":\"CONTINUOUS_NOT_ARMED\"") != std::string::npos);
+    assert(reply.find("\"mode\":\"BRAKING\"") != std::string::npos);
+  }
   transact("WHEEL_ENCODERS_V1");
 }
 #endif

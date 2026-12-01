@@ -1,6 +1,6 @@
 # SIE cart + Shadow: verified working baseline
 
-**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Deployed v16 passed Step 76.2 with traction power disconnected and continuous drive PWM inhibited. Step 76.3 passed on Pi with v16.1 and drive PWM inhibited. Step 76.4 prepares a supervised physical test with v16.2. The original Local Costmap physical FAIL and the v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76.4 preparation](../diagnostics/physical_continuous_motion_step76_4.md)
+**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Deployed v16 passed Step 76.2 with traction power disconnected and continuous drive PWM inhibited. Step 76.3 passed on Pi with v16.1 and drive PWM inhibited. Step 76.4 failed on v16.2 with no observed translation. The v16.3 loaded-control correction is prepared for the same supervised trial. The original Local Costmap physical FAIL and the v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76.4 preparation](../diagnostics/physical_continuous_motion_step76_4.md)
 
 This is a short navigation map for the next engineering session. It records
 demonstrated results and their limits, with links to the detailed evidence.

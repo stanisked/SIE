@@ -41,15 +41,14 @@
 #include "wheel_encoder_telemetry.h"
 #include "continuous_wheel_control.h"
 
-#if defined(SIE_STEP76_4_POWERED)
-constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_2_supervised_continuous";
+#if defined(SIE_STEP76_4_POWERED) && SIE_STEP76_4_POWERED
+constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_3_loaded_continuous";
 constexpr bool CONTINUOUS_DRIVE_OUTPUT_ENABLED = true;
 #else
 constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_1_disarmed_relocation";
 // This is a motor-off qualification build. No UART command changes this.
 constexpr bool CONTINUOUS_DRIVE_OUTPUT_ENABLED = false;
 #endif
-ContinuousWheelControl continuous;
 std::atomic<bool> continuousOwnsMotors{false};
 SemaphoreHandle_t continuousMutex = nullptr;
 ContinuousWheelControl::Output continuousApplied;
@@ -246,6 +245,20 @@ constexpr int MAX_SYNC_PWM_BOOST = 60;
 // Encoder/stall watchdog during the regulated phase.
 constexpr float STALL_CHECK_MIN_TARGET_M_S = 0.060f;
 constexpr uint8_t STALL_CYCLES_LIMIT = 3;
+
+// Use the measured loaded-chassis parameters already used by bounded drive.
+// The physical candidate selects them without changing any bounded endpoint.
+constexpr ContinuousWheelControl::LoadedProfile LOADED_CONTINUOUS_PROFILE{
+    {RIGHT_M_PER_COUNT, RIGHT_RUN_PWM_MIN, RIGHT_RUN_PWM_AT_MAX},
+    {LEFT_M_PER_COUNT, LEFT_RUN_PWM_MIN, LEFT_RUN_PWM_AT_MAX},
+    BREAKAWAY_START_PWM, SHADOW_TURN_BREAKAWAY_START_PWM, BREAKAWAY_MAX_PWM, BREAKAWAY_PWM_STEP,
+    BREAKAWAY_STEP_MS, BREAKAWAY_TIMEOUT_MS, BREAKAWAY_DETECT_COUNTS,
+    TURN_SUSTAIN_PWM, MAX_PROFILE_SPEED_M_S, TURN_MAX_PROFILE_SPEED_M_S,
+    KP_SPEED, KI_SPEED, INTEGRAL_LIMIT, OVERSPEED_COAST_MARGIN_M_S,
+    SYNC_GAIN, MAX_SYNC_CORRECTION_M_S, SYNC_PWM_GAIN_PER_M, MAX_SYNC_PWM_BOOST,
+    CONTROL_PERIOD_MS, CONTROL_PERIOD_MS * STALL_CYCLES_LIMIT,
+};
+ContinuousWheelControl continuous(CONTINUOUS_DRIVE_OUTPUT_ENABLED ? &LOADED_CONTINUOUS_PROFILE : nullptr);
 
 // ---------------------------------------------------------------------------
 // Runtime state
@@ -5577,6 +5590,7 @@ void handleContinuousRequest(const String (&fields)[9], uint8_t count)
   xSemaphoreTake(continuousMutex, portMAX_DELAY);
   const uint64_t now = continuousNowMs();
   bool accepted = false;
+  const char *targetRefusal = "CONTINUOUS_INTERLOCK_OR_NOT_OWNED";
   if (enter) {
     if (!continuousOwnsMotors.load() && motionState == MotionState::READY &&
         !motionOrSquareIsBusy() && !stopRequested && !activeBoundedMotion && !shadowTurnActive &&
@@ -5587,11 +5601,25 @@ void handleContinuousRequest(const String (&fields)[9], uint8_t count)
     }
   } else if (continuousOwnsMotors.load() && continuousIndependentGuardsClear()) {
     if (arm) accepted = continuous.arm(now, epoch, deadline);
-    else accepted = continuous.target(now, epoch, seq, deadline, right, left);
+    else {
+      accepted = continuous.target(now, epoch, seq, deadline, right, left);
+      if (!accepted) targetRefusal = continuous.targetRefusal();
+    }
   }
+  const char *controllerReason = continuous.reason();
+  const char *mode = continuous.modeName();
+  const uint32_t controllerEpoch = continuous.epoch();
   if (continuousOwnsMotors.load()) applyContinuousOutputs();
   xSemaphoreGive(continuousMutex);
   if (accepted) sendJson(202, "{\"accepted\":true}");
+  else if (CONTINUOUS_DRIVE_OUTPUT_ENABLED && !enter && !arm) {
+    char body[256];
+    snprintf(body, sizeof(body),
+             "{\"accepted\":false,\"reason\":\"%s\",\"controller_reason\":\"%s\","
+             "\"mode\":\"%s\",\"epoch\":%" PRIu32 ",\"device_ms\":\"%" PRIu64 "\"}",
+             targetRefusal, controllerReason, mode, controllerEpoch, now);
+    sendJson(409, String(body));
+  }
   else sendJson(409, "{\"accepted\":false,\"reason\":\"CONTINUOUS_GUARD_REFUSED\"}");
 }
 

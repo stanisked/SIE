@@ -160,10 +160,10 @@ class UnifiedUart:
         self.clock = bracket
         return attempt
 
-    def status(self, *, enforce_epoch=True):
+    def status(self, *, enforce_epoch=True, allow_fault=False):
         code, result = self.request("CSTATUS_V1")
         state = validate_v16_state(code, result, self.boot, self.last_device_ms,
-                                   drive_enabled=self.supervised_drive)
+                                   drive_enabled=self.supervised_drive, allow_fault=allow_fault)
         require(type(state.get("arm_ready")) is bool and
                 (not state["arm_ready"] or state["mode"] == "STOPPED" and state["encoder_sample_valid"]),
                 "ARM_READINESS_INVALID")
@@ -177,7 +177,10 @@ class UnifiedUart:
 
     def accepted(self, operation, *args):
         code, body = self.request(operation, *args)
-        require(code == 202 and body.get("accepted") is True, f"{operation}_REFUSED")
+        if code != 202 or body.get("accepted") is not True:
+            self.emit("command_refused", attempt=self.session.last_attempt, reply_code=code, reply=body)
+            explanation = [body[key] for key in ("reason", "controller_reason") if isinstance(body.get(key), str)]
+            raise ValueError(":".join([f"{operation}_REFUSED", *explanation]))
         return body
 
     def initialize(self):
@@ -299,8 +302,10 @@ class UnifiedUart:
             self.pending = None
         if validate_epoch:
             self.epoch += 1
-        state = self.status(enforce_epoch=validate_epoch)
-        require(state["mode"] == "BRAKING" and state["reason"] == "STOP_REQUESTED"
+        state = self.status(enforce_epoch=validate_epoch, allow_fault=not validate_epoch)
+        braking = state["mode"] == "BRAKING" and state["reason"] == "STOP_REQUESTED"
+        latched = not validate_epoch and state["mode"] == "FAULT"
+        require((braking or latched)
                 and state["right_applied_mode"] == state["left_applied_mode"] == "BRAKE"
                 and state["right_target_ticks_s"] == state["left_target_ticks_s"] == 0
                 and state["right_requested_pwm"] == state["left_requested_pwm"] == 0

@@ -31,7 +31,8 @@ def core(tmp_path_factory):
     return executable
 
 
-@pytest.mark.parametrize("case", ["signs", "stop", "watchdog", "faults", "relocation", "telemetry"])
+@pytest.mark.parametrize("case", ["signs", "stop", "watchdog", "faults", "relocation", "telemetry",
+                                  "loaded", "loaded_protection"])
 def test_wheel_core(core, case):
     subprocess.run([core, case], check=True, timeout=5)
 
@@ -67,7 +68,8 @@ def test_protocol_dispatch_exclusive_and_gpio_drive_veto():
     assert outputs.index("!CONTINUOUS_DRIVE_OUTPUT_ENABLED") < outputs.index("analogWrite(")
 
 
-def test_actual_v16_framed_uart_dispatch(tmp_path):
+@pytest.mark.parametrize("powered", [False, True])
+def test_actual_v16_framed_uart_dispatch(tmp_path, powered):
     source = sketch(V16)
     functions = (
         "onRightEncoderA", "onLeftEncoderA", "resetEncoderCounts", "uartCrc16",
@@ -80,9 +82,10 @@ def test_actual_v16_framed_uart_dispatch(tmp_path):
         "\n".join(function(source, name) for name in functions)
     )
     executable = tmp_path / "uart"
+    power_build = ["-DSIE_TEST_V16_POWERED"] if powered else []
     subprocess.run(
         ["g++", "-std=c++17", "-O2", "-Wall", "-Wextra", "-Werror", "-pthread", "-DSIE_TEST_V16",
-         "-fsanitize=undefined", "-fno-sanitize-recover=all",
+         "-fsanitize=undefined", "-fno-sanitize-recover=all", *power_build,
          "-I", str(tmp_path), "-I", str(V16), "-o", str(executable),
          str(Path(__file__).with_name("wheel_encoder_telemetry_sketch_harness.cpp"))],
         check=True,

@@ -65,7 +65,7 @@ class Device:
                              fault_latched=False, steered_safety_latched=False,
                              right_counter_overflow=False, left_counter_overflow=False, sequence_exhausted=False)
         if op == "CSTATUS_V1":
-            brake = self.mode == "BRAKING"
+            brake = self.mode in {"BRAKING", "FAULT"}
             drive = self.defect == "applied_drive" and any(self.targets)
             right, left = self.targets
             powered = self.build == rig.uart.V16_SUPERVISED_BUILD
@@ -84,6 +84,8 @@ class Device:
                              left_applied_mode="DRIVE" if output_left else "BRAKE" if brake else "COAST",
                              right_measured_ticks_s=self.measured[0], left_measured_ticks_s=self.measured[1])
         if op == "STOP":
+            if self.mode == "FAULT":
+                return 202, {"accepted": True, "stopped": False, "basis": "CONTINUOUS_STOP_REQUEST"}
             if self.defect == "ignored_stop" and self.mode == "ARMED":
                 return 202, {"accepted": True, "stopped": False, "basis": "CONTINUOUS_STOP_REQUEST"}
             if self.defect == "late_stop" and self.mode == "ARMED":

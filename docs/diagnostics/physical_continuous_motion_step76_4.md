@@ -1,30 +1,88 @@
 # Step 76.4 — Supervised physical continuous motion
 
-**DECISION — scope, 2026-12-01.** Step 76.3 qualified communication and
-odometry with v16.1 in the motor-off configuration. Its achieved rates are
-sufficient for the MVP. Step 76.4 prepares one supervised physical
-session. Autonomous navigation and general powered motion remain
-unadmitted. No physical verdict exists until the operator supplies
-independent stopping evidence.
-[Step 76.3 closure](unified_uart_step76_3.md#step-763-closure)
+**FACT — first Step 76.4 trial FAILED.** The operator observed no cart
+movement. The original source was `a547d0013e62c479256425e10834d536c0e54fb2`
+and application SHA-256 was
+`825814bdb563b83c2791cba59714c866741e4528fe8b214158506287c5a4c81d`.
+The original Pi evidence remains at
+`/home/elwis/.local/state/sie/evidence/step76_4_supervised.xer4xjf_`.
+The read-only laptop copy independently matched the manifest and all
+three entries. Manifest SHA-256:
+`c87a2cc26c83013956c744f19d388e5fa56441ae21d2565502419ff212a8c396`.
+Neither the evidence nor its FAIL verdict was changed.
+[Step 76.3 motor-off baseline](unified_uart_step76_3.md#step-763-closure)
 
-## Implementation and ARCH-014 review
+### Exact refusal and source regression
 
-The supervised firmware variant uses the existing local 20 ms independent
-wheel PI, cumulative encoders, STOP, brake observation, signed-rate and
-stall protection, exclusive UART lease and 250 ms device watchdog. Only
-the explicitly selected build enables continuous drive PWM. The default
-build and the original v16.1 binary remain motor-off. Geometry, PI gains,
-the existing 160 PWM cap and the ±300 ticks/s firmware envelope are
-unchanged. A refusal to move or a stall is hardware evidence for review.
-Existing v13 output or encoder guards are kept intact.
+The copied UART journal contains 179 requests and replies with valid
+framing, matching IDs and CRCs. The same boot `2E7F5121AB245332`
+accepted CARM and ten epoch-3 `CVEL_V1` requests at (81, 80) ticks/s.
+The last active status `000000A8` was ARMED and reported applied drive
+requests of 94/95 PWM. Encoder totals during the attempt changed from
+R=1/L=-2 to R=2/L=-2. The single right tick and no left ticks do not
+establish translation.
 
-The compiled variant identifies itself as
-`v4_2_uart_shadow_v16_2_supervised_continuous`. The build used
-524,679 bytes of program storage and 72,712 bytes of global memory.
-Offline verification passed 122 tests and 17 subtests, with one ROS
-test skipped because `rclpy` was unavailable locally. The moving
-encoder fixture exercises software behavior only.
+Request `000000AF`, sequence 11, returned 409 with
+`CONTINUOUS_GUARD_REFUSED`. The bracketing host and encoder timestamps
+put its device processing time at approximately 598364–598416 ms,
+within both the last accepted lease (598513 ms) and its proposed lease
+(598612 ms, at most 250 ms ahead). The boot, sequence and wheel values
+matched the command contract. The first cleanup status `000000B1`
+reported `FAULT / WHEEL_PROGRESS_MISSING`, epoch 4, zero targets and
+both outputs commanded to Brake. The second returned the same fault.
+The old STOP handler preserves an existing FAULT. The evidence supports
+the device leaving ARMED on its stall guard, causing CVEL to be refused.
+The old generic reply did not carry the controller reason or the exact
+fault-transition time. Brake readback is firmware evidence. Physical
+stopping was outside the observed trial and remains unqualified.
+
+The regression was in the drive model: v16.2 omitted loaded startup
+and feed-forward. Its absolute 160 PWM limit was below the historical
+loaded breakaway range of 215–225. Raising the cap alone would not
+restore the startup trajectory, wheel asymmetry, or synchronization.
+
+### Loaded controller correction and ARCH-014 review
+
+The v16.3 powered build adapts the established loaded algorithms.
+The build identifies itself as `v4_2_uart_shadow_v16_3_loaded_continuous`.
+The sketch supplies a hardware profile using the same constants as the
+legacy bounded endpoints. It retains the 20 ms independent feedback and
+watchdog loop, cumulative encoders, STOP, brake observation and
+unsigned timebase checks. The default motor-off build and original
+v16.1/v16.2 binaries are preserved. No wheel geometry, odometry,
+hardware wiring, bounded fault or calibration was changed.
+
+| Parameter or behavior | Provenance and purpose |
+| --- | --- |
+| Per-wheel startup: 180 PWM forward, 205 for opposite signs, +5 every 20 ms, ceiling 235 | Existing loaded-ramp source. Loaded breakaway was 215–225. The earlier floor turn observed 210/215 at breakaway with visible yaw. Power only the wheel with a nonzero signed request. |
+| 15 signed ticks per wheel, 450 ms startup timeout | Loaded firmware records that three ticks could select gearbox lash and 15 indicated translation. Transfer each wheel individually to running after progress. Repeated CVEL packets update the target lease and cannot restart the elapsed startup timer. |
+| Right 115–170, left 95–135, turn sustain 180 PWM | Existing rolling feed-forward and sustain values. Source records right 67 and left 69 counts per 0.5 s at 170 and 135 PWM respectively, around 0.14 m/s. Turn 180 is the historical scrub compensation. The rolling floor applies during drive, with zero and intentional overspeed Coast taking precedence. |
+| PI 100/40 in m/s, integral bound ±0.20, 100 ms rate window, Coast margin 0.025 m/s and integral decay 0.8 | Inherited loaded-control values. The velocity path uses actual encoder deltas and elapsed time over the existing 100 ms rate window to avoid a fast-tick quantization change. The 20 ms instantaneous feedback still protects overspeed, wrong direction and timing. A wheel that comes to rest after intentional Coast uses the same bounded startup ramp. |
+| Sync gain 1.5, maximum correction 0.025 m/s, lag boost 4000 PWM/m capped at 60 | Inherited cross-wheel corrections. Accumulate relative lag against each signed wheel's requested path, preserving unequal steer targets and opposite turn targets. Boost only the lagging wheel. Clamp accumulated lag at the largest value useful to the existing corrections. Reset on STOP and whenever either wheel is outside running. |
+| 300 ms no-progress in running, prior PWM/target and safety authority | Three existing 100 ms stall cycles. The historical 235 PWM envelope, protocol wheel-rate bound, instantaneous overspeed guard, zero-wheel Brake, priority STOP, epoch, freshness and 250 ms firmware watchdog remain. The protocol rate envelope and measured running anchors do not establish achievable speed at the top of the command range. |
+
+The historical start and running parameters are reuse, not a new
+characterization or a claim that the full signed continuous loop is
+physically validated. This step keeps the same approved floor trial
+and command windows. Additional experimental stages, travel limits,
+and repeated characterization are unnecessary.
+[Loaded floor turn and measured breakaway](v7_micro_turn_20261026.md#six-degree-v4-floor-turn-produced-visible-yaw-2026-10-27) ·
+[Prior steered startup threshold correction](live_steering_first_drive_20261028.md)
+
+The audit also found two host issues: CSTATUS assumed the discarded
+160 limit, and cleanup treated an observed latched FAULT with zero
+targets and Brake outputs as unobservable. The powered reader now
+accepts the existing 235 PWM hardware envelope. Cleanup records a
+verified Brake command even in latched FAULT, leaving physical-stop
+verification false and preserving the failure. CVEL refusals now carry
+the exact guard and current controller reason, mode, epoch and device
+time. The host journals them before cleanup. The earlier moving
+encoder simulation advanced from targets regardless of applied PWM.
+The new native regression instead withholds movement until the
+historical per-wheel breakaway levels and exercises launch timeout,
+stall, overspeed Coast, zero, STOP and watchdog.
+The targeted suite passed 127 tests and 17 subtests. The ROS-dependent
+test was skipped locally because `rclpy` was unavailable.
 
 The unified owner uses a common scale factor for both wheel rates when
 either would exceed ±300 ticks/s. It scales before integer rounding and
@@ -76,14 +134,15 @@ navigation. This test uses a physically clear area and direct supervision.
    physical trial**. Keep traction power disconnected during upload and
    startup. Preserve the verified v16.1 image for recovery. Use the
    existing [app-only upload block](esp32_v16_motor_off_step76_2.md#1-operator-upload-after-separate-authorization)
-   with these exact assignments for v16.2. The board remains
-   `esp32:esp32:esp32`, Arduino CLI 1.6.0 and Espressif Arduino core
+   with these exact assignments for v16.3. The corrected build uses
+   526,543 bytes of program storage and 72,800 bytes of global memory.
+   The board remains `esp32:esp32:esp32`, Arduino CLI 1.6.0 and Espressif Arduino core
    3.3.12. The build selection was
    `--build-property 'compiler.cpp.extra_flags=-DSIE_STEP76_4_POWERED=1'`.
 
    ```bash
-   bin="$HOME/Documents/Codex/2026-11-29/sie-spatial-intelligence-engine-29-11/outputs/step76_4/$bin_name"
-   expected=825814bdb563b83c2791cba59714c866741e4528fe8b214158506287c5a4c81d
+   bin="$HOME/Documents/Codex/2026-11-29/sie-spatial-intelligence-engine-29-11/outputs/step76_4_v16_3/$bin_name"
+   expected=fd5659e125976d519dc11b8b7c7635c29a5a78e09289594489b8d36ecfe68ea3
    ```
 
 2. Use a clear, level area with room to stop clear of people and objects.
