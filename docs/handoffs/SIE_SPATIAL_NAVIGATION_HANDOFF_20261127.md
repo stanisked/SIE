@@ -779,3 +779,21 @@ changing feedback, cancellation and sensor input loss. The separate
 live mode checks stationary real inputs and submits no goals. Keep the
 apartment mission, frozen geometry, calibration and odometry, and both
 disabled admission flags. [Controller procedure](../diagnostics/nav2_controller_step75_6e.md)
+
+
+### 2026-12-01 — Step 75.6e closure and Step 76 preparation
+
+**FACT / DECISION.** Step 75.6e is closed within its recorder-only scope.
+Operator SHA-256 checks passed for all 18 synthetic and 30 live files.
+Live readiness submitted zero goals and recorded one zero command.
+Of 43 scans, 35 had available scan-time TF, seven timed out and one
+was unresolved. The final live graph was empty and both devices were
+released. [Step 75.6e evidence and limits](../diagnostics/nav2_controller_step75_6e.md#2026-12-01--step-756e-closure)
+
+**NEXT.** Exercise the Step 76 mock adapter with stationary v15 feedback.
+Keep ownership with the existing read-only wheel process until a single
+authorized bidirectional UART owner is reviewed. Bounded turns and PWM
+bias cannot provide streamed signed wheel-speed control. The v13
+braking defect and below-plane obstacle coverage remain open. No
+hardware start, flash or powered motion follows from this update.
+[Step 76 command and braking plan](../diagnostics/continuous_motion_step76.md)

@@ -58,10 +58,12 @@ MAX_HEADER_OFFSET_NS = 2 * NS
 MOUNT_V2_MAP = "ld19-mount-v2-map"
 LOCAL_COSTMAP = "local-costmap-v2"
 CONTROLLER_LIVE = "controller-live"
+EXECUTION_MOCK_LIVE = "execution-mock-live"
+CONTROLLER_LIVE_MODES = {CONTROLLER_LIVE, EXECUTION_MOCK_LIVE}
 CONTROLLER_VELOCITY = "/sie/diagnostics/step75_6e/controller_velocity"
-LOCAL_NAV_MODES = {LOCAL_COSTMAP, CONTROLLER_LIVE}
+LOCAL_NAV_MODES = {LOCAL_COSTMAP} | CONTROLLER_LIVE_MODES
 LOCAL_COSTMAP_TOPIC = "/local_costmap/costmap_raw"
-LIVE_MODES = ("live", "manual", "global-plan", "self-body-filter", "self-body-attribution", MOUNT_V2_MAP, LOCAL_COSTMAP, CONTROLLER_LIVE)
+LIVE_MODES = ("live", "manual", "global-plan", "self-body-filter", "self-body-attribution", MOUNT_V2_MAP, LOCAL_COSTMAP, CONTROLLER_LIVE, EXECUTION_MOCK_LIVE)
 # Jazzy DDS can discover the endpoint GID before linking it to a ROS node.
 DDS_UNRESOLVED = {"_NODE_NAME_UNKNOWN_", "_NODE_NAMESPACE_UNKNOWN_", "_CREATED_BY_BARE_DDS_APP_"}
 
@@ -302,7 +304,7 @@ class Check(Node):
             topics += (FILTERED_SCAN,)
         if self.mode in LOCAL_NAV_MODES:
             topics += (LOCAL_COSTMAP_TOPIC, "/local_costmap/costmap", "/local_costmap/published_footprint")
-        if self.mode == CONTROLLER_LIVE:
+        if self.mode in CONTROLLER_LIVE_MODES:
             topics += (CONTROLLER_VELOCITY,)
         return {topic: [{
             "node": full_name(ep), "type": ep.topic_type,
@@ -908,9 +910,9 @@ def run(mode, source, check, processes, mapper_yaml, timeout, *, attribution_set
         expected.update({"/odom": [WHEEL], WHEEL_TF: [WHEEL], "/tf": [CHECK],
                          "/tf_static": [static_owner(check.mount)], "/local_costmap/costmap": [OWNER],
                          "/local_costmap/published_footprint": [OWNER]})
-        if mode == CONTROLLER_LIVE:
+        if mode in CONTROLLER_LIVE_MODES:
             from step75_6e.controller import run_live
-            run_live(check, processes, expected, timeout)
+            run_live(check, processes, expected, timeout, mock_source=source if mode == EXECUTION_MOCK_LIVE else None)
         else:
             from step75_6d.local_costmap import run as run_local_costmap
             run_local_costmap(check, processes, expected, timeout)
@@ -1055,7 +1057,7 @@ def main():
     args = parser.parse_args()
     live = args.mode in LIVE_MODES
     local_costmap = args.mode == LOCAL_COSTMAP
-    controller_live = args.mode == CONTROLLER_LIVE
+    controller_live = args.mode in CONTROLLER_LIVE_MODES
     mount_v2 = args.mode in LOCAL_NAV_MODES | {MOUNT_V2_MAP}
     if live and not mount_v2:
         parser.error("Blocked for the revised LD19 mount: this live diagnostic embeds the historical v1 geometry")
@@ -1075,7 +1077,8 @@ def main():
 
     os.umask(0o077)
     args.evidence_root.mkdir(parents=True, exist_ok=True)
-    prefix = ("step75_6e_controller_live_" if controller_live else
+    prefix = ("step76_mock_live_" if args.mode == EXECUTION_MOCK_LIVE else
+              "step75_6e_controller_live_" if controller_live else
               "step75_6d_local_costmap_" if local_costmap else
               "step75_ld19_mount_v2_map_" if mount_v2 else
               "step75_6c_attribution_" if args.mode == "self-body-attribution" else
@@ -1266,6 +1269,8 @@ def main():
     controller_experiment = evidence / "controller_live_readiness.json"
     if controller_live and controller_experiment.is_file():
         summary["controller_live"] = json.loads(controller_experiment.read_text())
+    if args.mode == EXECUTION_MOCK_LIVE and not (evidence / "step76_mock_execution.json").is_file() and not refusal:
+        refusal.append("STEP76_MOCK_EVIDENCE_MISSING")
     outcome = "PASS"
     if args.mode == "self-body-attribution" and check is not None and check.attribution is not None:
         session = check.attribution

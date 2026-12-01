@@ -60,6 +60,7 @@ class Recorder:
         self.records = []
         self.inputs = {}
         self.grid = None
+        self.latest_odometry = None
         self.error = None
         self.phase = "startup"
         self.subscriptions = [
@@ -89,7 +90,12 @@ class Recorder:
 
     def on_odom(self, message):
         if (message.header.frame_id, message.child_frame_id) == ("odom", "base_link"):
-            self.inputs["odom"] = time.monotonic(), slam.stamp_ns(message.header.stamp)
+            receipt = time.monotonic_ns()
+            stamp = slam.stamp_ns(message.header.stamp)
+            self.inputs["odom"] = receipt / 1e9, stamp
+            twist = message.twist.twist
+            self.latest_odometry = (twist.linear.x, twist.angular.z, stamp,
+                                    self.node.get_clock().now().nanoseconds, receipt)
 
     def on_scan(self, message):
         if message.header.frame_id == "ld19_sensor" and message.ranges:
@@ -181,7 +187,7 @@ def finalize(node, journal):
     local_costmap.finalize_costmap(node, journal, owner=OWNER)
 
 
-def run_live(check, processes, expected, timeout):
+def run_live(check, processes, expected, timeout, *, mock_source=None):
     """Stationary live input/readiness check. No FollowPath goal is submitted."""
     evidence = check.evidence
     profile = json.loads((evidence / "robot_geometry_footprint_v2.json").read_text())
@@ -220,8 +226,16 @@ def run_live(check, processes, expected, timeout):
         try:
             if processes.children and processes.children[-1][0] == "controller":
                 finalize(check, report["lifecycle"])
+            if mock_source is not None and report["inputs_verified"]:
+                pump(lambda: bool(recorder.records), 1, "CONTROLLER_ZERO_MISSING")
             if recorder.error or any(row["linear_x"] or row["angular_z"] for row in recorder.records):
                 raise RuntimeError(recorder.error or "CONTROLLER_UNREQUESTED_MOTION_COMMAND")
+            if mock_source is not None and report["inputs_verified"]:
+                if "." in __package__:
+                    from ..step76.fixture import record_live
+                else:
+                    from step76.fixture import record_live
+                record_live(evidence, mock_source, recorder)
         finally:
             report["recorded_commands"] = len(recorder.records)
             recorder.close()

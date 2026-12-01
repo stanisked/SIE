@@ -1,6 +1,6 @@
 # AI_CONTEXT.md
 
-**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. The Step 75.6d standalone shutdown defect is closed by the operator-verified Pi Jazzy synthetic pass. The original physical FAIL and limits remain recorded. Step 75.6e prepares recorder-only Controller Server verification. The v13 braking defect remains open. Navigation admission and powered motion remain disabled. [Step 75.6e diagnostic](docs/diagnostics/nav2_controller_step75_6e.md)
+**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. Step 75.6e closed with a Pi Jazzy synthetic FollowPath pass and stationary motor-off live readiness. Step 76 prepares mock continuous execution. The original Local Costmap physical FAIL and the open v13 braking defect remain recorded. Navigation admission and powered motion remain disabled. [Step 76 diagnostic](docs/diagnostics/continuous_motion_step76.md)
 
 **DECISION — 2026-11-27.** The [Fundamental Architecture Baseline](PROJECT_CONTEXT.md#fundamental-architecture-baseline) is complete for the current MVP. The [MVP Continuation Checkpoint](PROJECT_CONTEXT.md#mvp-continuation-checkpoint) describes the project objective and the earlier Step 73 proposal. The [spatial navigation handoff](docs/handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#step-756-nav2-integration-preparation) records the current navigation checkpoint.
 

@@ -79,3 +79,37 @@ retain LD19 driver conversion provenance. A live idle pass is separate
 from synthetic FollowPath, and does not qualify real trajectory tracking.
 Keep `navigation_admitted=false` and `powered_motion_authorized=false`.
 The v13 braking defect remains open.
+
+## 2026-12-01 — Step 75.6e closure
+
+**DECISION — close Step 75.6e as recorder-only.** Pi Jazzy synthetic
+FollowPath execution passed. The separate motor-off live verification
+passed with the cart stationary and zero submitted goals. These
+results cover synthetic tracking, terminal commands, and stationary
+live interfaces. Real path tracking, traction execution and physical
+braking remain unqualified.
+
+**FACT — operator terminal evidence.** The synthetic run at
+`/home/elwis/.local/state/sie/deployments/step75_5b_controller-synthetic.700mh1/controller-synthetic-evidence.5QhhVF`
+reported 18/18 strict checksum results OK, successful lifecycle
+transitions, exit 0 on SIGINT and an EMPTY final graph. The goal case
+had 70 forward commands, 60 steering commands and 0.077376 m goal
+error. The terminal zero was observed in all four cases. The three
+cancellation-to-zero times derived from the supplied timestamps were
+68.2 ms for explicit cancellation, 17.0 ms after odometry-loss
+cancellation and 45.1 ms after scan-loss cancellation. They measure
+command receipt in the recorder and exclude physical stop time.
+
+**FACT — operator terminal evidence.** The live run at
+`/home/elwis/.local/state/sie/evidence/step75_6e_controller_live_q1l_nztx`
+reported 30/30 strict checksum results OK. Of 43 scans, 35 had available
+scan-time TF, seven timed out and one was unresolved. The successful
+readiness check does not establish uninterrupted real scan-time TF.
+One velocity command was recorded and was zero. All lifecycle
+transitions passed. Deployment
+`/home/elwis/.local/state/sie/deployments/step75_5b_controller-live.JA5Ryo`
+reported launcher and LD19 exit 0, an EMPTY final graph, and both
+serial owner lists empty. Integrity verification here uses the
+operator-supplied output; the original Pi artifacts remain private.
+
+Advance to the [Step 76 mock execution handoff](continuous_motion_step76.md).
