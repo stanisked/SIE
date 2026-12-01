@@ -5,18 +5,21 @@ umask 077
 mode="${1:-}"
 expected_boot="${2:-}"
 case "$mode" in
-  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown) test -z "$expected_boot" ;;
+  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live) test -z "$expected_boot" ;;
   live|manual|global-plan) [[ -z "$expected_boot" || "$expected_boot" =~ ^[0-9A-F]{16}$ ]] || exit 2 ;;
-  *) echo 'Usage: live-on-pi.sh status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map | local-costmap-v2 | local-costmap-shutdown' >&2; exit 2 ;;
+  *) echo 'Usage: live-on-pi.sh status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map | local-costmap-v2 | local-costmap-shutdown | controller-synthetic | controller-live' >&2; exit 2 ;;
 esac
 case "$mode" in
-  status|ld19-mount-v2|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown) ;;
+  status|ld19-mount-v2|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live) ;;
   ld19-mount-sweep)
     [[ "${SIE_MOUNT_SWEEP_ID:-}" =~ ^[0-9]+_[0-9]+$ ]] || { echo 'Missing sweep ID from laptop launcher' >&2; exit 2; } ;;
   *) echo 'BLOCKED: previous LD19 mount only. The revised mount requires isolated v2 qualification.' >&2; exit 2 ;;
 esac
 audit_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 stage="$(cd -- "$audit_dir/../../.." && pwd)"
+if [[ "$mode" == controller-synthetic ]]; then
+  exec bash "$stage/tools/diagnostics/step75_6e/verify-on-pi.sh" "$stage"
+fi
 if [[ "$mode" == local-costmap-shutdown ]]; then
   exec bash "$stage/tools/diagnostics/step75_6d/verify-shutdown-on-pi.sh" "$stage"
 fi
@@ -74,7 +77,9 @@ record_discovery_settings() {
   done
 }
 record_discovery_settings > "$stage/launcher-discovery.env"
-if [[ "$mode" == local-costmap-v2 ]]; then
+if [[ "$mode" == controller-live ]]; then
+  bash "$stage/tools/diagnostics/step75_6e/pi-dependencies.sh" | tee "$stage/controller-packages.txt"
+elif [[ "$mode" == local-costmap-v2 ]]; then
   costmap_prefix="$(ros2 pkg prefix nav2_costmap_2d)"
   test "$costmap_prefix" = /opt/ros/jazzy
   cmake -S "$stage/tools/diagnostics/step75_6d" -B "$stage/build-costmap" 2>&1 | tee "$stage/costmap-configure.log"
@@ -174,7 +179,7 @@ cleanup() {
     code=1
   fi
   wait "$ld19_pid" 2>/dev/null || ld19_exit=$?
-  if [[ "$mode" == local-costmap-v2 && "$ld19_exit" != 0 && "$ld19_exit" != 130 ]]; then
+  if [[ ( "$mode" == local-costmap-v2 || "$mode" == controller-live ) && "$ld19_exit" != 0 && "$ld19_exit" != 130 ]]; then
     echo "LD19 exited with status $ld19_exit"
     code=1
   fi
@@ -210,7 +215,7 @@ PY_DEVICE
       code=1
     fi
   fi
-  if [[ "$mode" == local-costmap-v2 ]]; then
+  if [[ "$mode" == local-costmap-v2 || "$mode" == controller-live ]]; then
     printf '{"launcher_exit_code":%s,"ld19_exit_code":%s}\n' "$code" "$ld19_exit" > "$stage/launcher_result.json"
   fi
   printf 'Diagnostic staging and LD19 logs: %s\n' "$stage"
@@ -270,7 +275,7 @@ else
   if [[ "$mode" == self-body-attribution ]]; then
     diagnostic+=(--attribution-setup "$stage/attribution_setup.json" --attribution-reader "$stage/build/sie_mapper_attribution")
   fi
-  if [[ "$mode" == ld19-mount-v2-map || "$mode" == local-costmap-v2 ]]; then
+  if [[ "$mode" == ld19-mount-v2-map || "$mode" == local-costmap-v2 || "$mode" == controller-live ]]; then
     "${diagnostic[@]}"
   else
     "${diagnostic[@]}" 2>&1 | tee "$stage/$mode.log"

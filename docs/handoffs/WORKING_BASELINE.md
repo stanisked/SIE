@@ -1,6 +1,6 @@
 # SIE cart + Shadow: verified working baseline
 
-**CURRENT CHECKPOINT — 2026-11-30.** Owner's mobile MVP mission: autonomous exploration and unified mapping of all accessible rooms in the apartment, not a fixed 1–2 m route. LD19 v2 practical sweep, manual motor-off mapping and recorded-map Nav2 planning passed; Local Costmap marking/clearing demonstrated but Step 75.6d overall FAIL (CHILD_SHUTDOWN_NOT_CLEAN, exit -9). Next: resolve the process teardown and verify synthetic shutdown on Pi Jazzy, then controller recorder-only. No repeat of completed physical experiments without new evidence. v13 braking defect remains open; navigation and powered motion admission remain false. See the [dated navigation checkpoint](SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#2026-11-30--apartment-exploration-mvp-continuation-checkpoint).
+**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. The Step 75.6d standalone shutdown defect is closed by the operator-verified Pi Jazzy synthetic pass. The original physical FAIL and limits remain recorded. Step 75.6e prepares recorder-only Controller Server verification. The v13 braking defect remains open. Navigation admission and powered motion remain disabled. [Step 75.6e diagnostic](../diagnostics/nav2_controller_step75_6e.md)
 
 This is a short navigation map for the next engineering session. It records
 demonstrated results and their limits, with links to the detailed evidence.

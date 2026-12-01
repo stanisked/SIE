@@ -1,6 +1,6 @@
 # SIE Project Context
 
-**CURRENT CHECKPOINT — 2026-11-30.** Owner's mobile MVP mission: autonomous exploration and unified mapping of all accessible rooms in the apartment, not a fixed 1–2 m route. LD19 v2 practical sweep, manual motor-off mapping and recorded-map Nav2 planning passed; Local Costmap marking/clearing demonstrated but Step 75.6d overall FAIL (CHILD_SHUTDOWN_NOT_CLEAN, exit -9). The teardown correction passed on the workstation. Next: verify synthetic shutdown on Pi Jazzy, then controller recorder-only. No repeat of completed physical experiments without new evidence. v13 braking defect remains open; navigation and powered motion admission remain false. See the [dated navigation checkpoint](docs/handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#2026-11-30--apartment-exploration-mvp-continuation-checkpoint).
+**CURRENT CHECKPOINT — 2026-12-01.** The mobile MVP mission is autonomous exploration and unified mapping of all accessible rooms in the apartment. The Step 75.6d standalone shutdown defect is closed by the operator-verified Pi Jazzy synthetic pass. The original physical FAIL and limits remain recorded. Step 75.6e prepares recorder-only Controller Server verification. The v13 braking defect remains open. Navigation admission and powered motion remain disabled. [Step 75.6e diagnostic](docs/diagnostics/nav2_controller_step75_6e.md)
 
 **DECISION — 2026-11-27.** The owner closed the fundamental architecture discussion phase for the current MVP and approved the return to practical MVP development. The proposed next engineering step is [Step 73 — Entity-Centric Knowledge Integration for MVP](#step-73--entity-centric-knowledge-integration-for-mvp), starting from the [Step 72 operator-reported evidence](docs/handoffs/SIEE_THREE_SENSOR_SPATIAL_ASSOCIATION_HANDOFF_20261126.md#step-72--operator-reported-three-sensor-replay). The [Fundamental Architecture Baseline](#fundamental-architecture-baseline) indexes the approved principles.
 
@@ -1574,8 +1574,7 @@ The first live trial retains FAIL because the standalone costmap required
 SIGKILL after lifecycle FINALIZED. Offline scan and grid review found
 that the frontal board-like surface cleared after removal and was already
 present at baseline. The callback-group cleanup correction passed the
-workstation synthetic regression. The Pi Jazzy synthetic shutdown
-verification is pending. Navigation admission and powered motion remain
+workstation synthetic regression. The standalone shutdown defect closed after the Pi Jazzy synthetic pass. Navigation admission and powered motion remain
 disabled.
 [Step 75.6d operator guide and evidence](docs/diagnostics/nav2_local_costmap_step75_6d.md)
 
@@ -2233,5 +2232,5 @@ The operator explicitly clarified that lens unscrewing/focus adjustment occurred
 **UPDATE — Step 75.6d.** The copied evidence passed 32/32 checksums.
 Scan and grid review isolated the board-like surface from the aggregate
 cell changes. The costmap teardown correction passed the workstation
-synthetic verification. The Pi Jazzy synthetic run remains pending.
+synthetic verification and subsequently passed on Pi Jazzy.
 [Detailed analysis and verification command](docs/diagnostics/nav2_local_costmap_step75_6d.md#shutdown-correction-and-synthetic-jazzy-test)

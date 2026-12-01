@@ -156,9 +156,28 @@ The command prints the evidence directory. Look for `result: PASS`,
 `signals: ["SIGINT"]`, `exit_code: 0`, `final_graph: EMPTY` and
 a successful FINALIZED transition in `shutdown_probe.json`. The
 directory also includes the build log, executable digest, graph
-inventories and manifest. The target regression remains pending. Keep
+inventories and manifest. Keep
 `navigation_admitted=false` and `powered_motion_authorized=false`.
 The v13 braking defect remains open.
 
 
 [Current mission and continuation](../handoffs/SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md#2026-11-30--apartment-exploration-mvp-continuation-checkpoint)
+
+
+## 2026-12-01 — synthetic shutdown defect closure
+
+**FACT — operator-reported Pi Jazzy result.** The synthetic regression
+at source `8b9c421d9491085c33c7f0087d5b708fce3b4630` passed on domain 198.
+The operator supplied the complete result and 15/15 successful strict
+manifest check lines from
+`/home/elwis/.local/state/sie/deployments/step75_5b_local-costmap-shutdown.pjzs7u/shutdown-evidence.AhnwuY`.
+The phase costs were 0, 254, 254, 254 and 0, with untouched cells 255 in
+every phase. All five transitions succeeded through FINALIZED. The
+process exited 0 after SIGINT alone, with an empty final graph and no
+refusal reasons. Verification here used the supplied terminal output.
+
+**DECISION — close the standalone shutdown defect.** Preserve the
+original physical FAIL and its evidence. The copied evidence supports
+clearing the board-like surface after removal. It leaves board
+insertion unverified. Continue with the recorder-only Controller Server
+diagnostic. [Step 75.6e](nav2_controller_step75_6e.md)

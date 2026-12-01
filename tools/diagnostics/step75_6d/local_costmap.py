@@ -95,17 +95,17 @@ def costmap_shutdown_clean(result):
     return result == {"signals": ["SIGINT"], "exit_code": 0}
 
 
-def finalize_costmap(node, journal):
-    state = nav2.lifecycle_state(node, owner=OWNER)
+def finalize_costmap(node, journal, *, owner=OWNER):
+    state = nav2.lifecycle_state(node, owner=owner)
     if state == State.PRIMARY_STATE_ACTIVE:
-        nav2.transition(node, Transition.TRANSITION_DEACTIVATE, State.PRIMARY_STATE_INACTIVE, journal, owner=OWNER)
+        nav2.transition(node, Transition.TRANSITION_DEACTIVATE, State.PRIMARY_STATE_INACTIVE, journal, owner=owner)
         state = State.PRIMARY_STATE_INACTIVE
     if state == State.PRIMARY_STATE_INACTIVE:
-        nav2.transition(node, Transition.TRANSITION_CLEANUP, State.PRIMARY_STATE_UNCONFIGURED, journal, owner=OWNER)
+        nav2.transition(node, Transition.TRANSITION_CLEANUP, State.PRIMARY_STATE_UNCONFIGURED, journal, owner=owner)
         state = State.PRIMARY_STATE_UNCONFIGURED
     if state == State.PRIMARY_STATE_UNCONFIGURED:
         nav2.transition(node, Transition.TRANSITION_UNCONFIGURED_SHUTDOWN, State.PRIMARY_STATE_FINALIZED,
-                        journal, owner=OWNER)
+                        journal, owner=owner)
     elif state != State.PRIMARY_STATE_FINALIZED:
         raise RuntimeError(f"LOCAL_COSTMAP_LIFECYCLE_SHUTDOWN_UNVERIFIED:{state}")
 

@@ -4,13 +4,13 @@ set -euo pipefail
 mode="${1:-}"
 boot="${2:-}"
 case "$mode" in
-  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown) [[ $# -eq 1 ]] || exit 2 ;;
+  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live) [[ $# -eq 1 ]] || exit 2 ;;
   live|manual|global-plan)
     [[ $# -eq 1 || ( $# -eq 2 && "$boot" =~ ^[0-9A-F]{16}$ ) ]] || exit 2 ;;
-  *) echo "Usage: $0 status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map | local-costmap-v2 | local-costmap-shutdown" >&2; exit 2 ;;
+  *) echo "Usage: $0 status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map | local-costmap-v2 | local-costmap-shutdown | controller-synthetic | controller-live" >&2; exit 2 ;;
 esac
 case "$mode" in
-  status|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown) ;;
+  status|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live) ;;
   *) echo 'BLOCKED: previous LD19 mount only. The revised mount requires isolated v2 qualification.' >&2; exit 2 ;;
 esac
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -25,12 +25,15 @@ if [[ "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ]]; then
 elif [[ "$mode" == ld19-mount-v2-map ]]; then
   planning=(ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v2.json
             tools/diagnostics/step75_4v2/qualification.py)
-elif [[ "$mode" == local-costmap-v2 || "$mode" == local-costmap-shutdown ]]; then
+elif [[ "$mode" == local-costmap-v2 || "$mode" == local-costmap-shutdown || "$mode" == controller-* ]]; then
   planning=(ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v2.json
             tools/diagnostics/step75_4v2/qualification.py
             tools/diagnostics/step75_6b/{__init__.py,diagnostic.py,mount_v2_map.py,recorded_grid.py,review_plot.py}
             tools/diagnostics/step75_6c/self_body_scan.py
             tools/diagnostics/step75_6d)
+  if [[ "$mode" == controller-* ]]; then
+    planning+=(tools/diagnostics/step75_6e)
+  fi
 elif [[ "$mode" == scan-capture ]]; then
   planning=(tools/diagnostics/step75_6c/{self_body_capture.py,self_body_scan.py,self_body_geometry_v1.json})
 elif [[ "$mode" == self-body-filter ]]; then

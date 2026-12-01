@@ -761,5 +761,21 @@ archived. Navigation admission and powered motion remain disabled.
 
 **UPDATE — Step 75.6d.** The original evidence is now verified on the
 laptop and the teardown correction passed the workstation regression.
-The next verification is the sensor-free Pi Jazzy shutdown test.
+The sensor-free Pi Jazzy shutdown test subsequently passed.
 [Step 75.6d verification command](../diagnostics/nav2_local_costmap_step75_6d.md#shutdown-correction-and-synthetic-jazzy-test)
+
+
+### 2026-12-01 — Step 75.6d shutdown closure and Step 75.6e
+
+**FACT — operator report.** The Jazzy synthetic shutdown check passed
+on domain 198. All 15 manifest lines reported OK. FINALIZED succeeded,
+SIGINT alone exited 0, and the graph was empty. The original physical
+FAIL remains archived and board insertion remains unverified.
+[Shutdown evidence](../diagnostics/nav2_local_costmap_step75_6d.md#2026-12-01--synthetic-shutdown-defect-closure)
+
+**DECISION — diagnostic scope.** Controller Server is recorder only.
+The synthetic differential-drive fixture exercises FollowPath with
+changing feedback, cancellation and sensor input loss. The separate
+live mode checks stationary real inputs and submits no goals. Keep the
+apartment mission, frozen geometry, calibration and odometry, and both
+disabled admission flags. [Controller procedure](../diagnostics/nav2_controller_step75_6e.md)
