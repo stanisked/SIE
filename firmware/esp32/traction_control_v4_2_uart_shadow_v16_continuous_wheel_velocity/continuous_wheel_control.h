@@ -17,6 +17,8 @@ class ContinuousWheelControl {
   static constexpr unsigned QUIET_SAMPLES = 3;
   static constexpr int32_t MAX_TARGET_TICKS_S = 300;
   static constexpr int MOTOR_OFF_MAX_PWM = 160;
+  static constexpr uint32_t MAX_WHEEL_RATE_TICKS_S = 600;
+  static constexpr unsigned RATE_WINDOW_SAMPLES = 5;
 
   enum class Mode { LEGACY, BRAKING, COAST_SETTLING, STOPPED, ARMED, FAULT };
   enum class PinMode { COAST, BRAKE, DRIVE };
@@ -61,6 +63,8 @@ class ContinuousWheelControl {
     float sync_gain, maximum_sync_mps, sync_pwm_per_m;
     int maximum_sync_pwm;
     uint32_t rate_window_ms, stall_timeout_ms;
+    bool adaptive_load = false;
+    bool smooth_velocity = false;
   };
 
   explicit ContinuousWheelControl(const LoadedProfile *profile = nullptr) : loaded_(profile) {}
@@ -73,8 +77,11 @@ class ContinuousWheelControl {
   const char *targetRefusal() const { return target_refusal_; }
   const char *faultWheel() const { return fault_wheel_; }
   const FaultSnapshot &faultSnapshot() const { return fault_snapshot_; }
-  int32_t rightTarget() const { return right_.target; }
-  int32_t leftTarget() const { return left_.target; }
+  int32_t rightTarget() const { return direct_pwm_ ? 0 : right_.target; }
+  int32_t leftTarget() const { return direct_pwm_ ? 0 : left_.target; }
+  bool directPwm() const { return direct_pwm_; }
+  int32_t rightDirectPwm() const { return direct_pwm_ ? right_.target : 0; }
+  int32_t leftDirectPwm() const { return direct_pwm_ ? left_.target : 0; }
   float rightRate() const { return right_.rate; }
   float leftRate() const { return left_.rate; }
   bool ratesCurrent(uint64_t now) const { return recentSample(now); }
@@ -114,6 +121,7 @@ class ContinuousWheelControl {
       beginStop(now, "EPOCH_EXHAUSTED", true);
       return false;
     }
+    resetRateWindow();
     mode_ = Mode::ARMED;
     deadline_ = deadline;
     steady_ = 0;
@@ -122,13 +130,23 @@ class ContinuousWheelControl {
   }
 
   bool target(uint64_t now, uint32_t epoch, uint32_t seq, uint64_t deadline,
-              int32_t right, int32_t left) {
+              int32_t right, int32_t left, bool direct = false) {
     expire(now);
     if (mode_ != Mode::ARMED) return rejectTarget("CONTINUOUS_NOT_ARMED");
     if (!validEpoch(epoch)) return rejectTarget("CONTINUOUS_EPOCH_MISMATCH");
     if (!fresh(now, deadline)) return rejectTarget("CONTINUOUS_DEADLINE_INVALID");
     if (seq <= sequence_ || seq == UINT32_MAX) return rejectTarget("CONTINUOUS_SEQUENCE_INVALID");
-    if (!validTarget(right) || !validTarget(left)) return rejectTarget("CONTINUOUS_TARGET_OUT_OF_RANGE");
+    if (sequence_ != 0 && direct_pwm_ != direct)
+      return rejectTarget("CONTROL_MODE_REQUIRES_STOP");
+
+    if (direct) {
+      if (!loaded_ ||
+          right < -loaded_->maximum_pwm || right > loaded_->maximum_pwm ||
+          left < -loaded_->maximum_pwm || left > loaded_->maximum_pwm)
+        return rejectTarget("DIRECT_PWM_OUT_OF_RANGE");
+    } else if (!validTarget(right) || !validTarget(left)) {
+      return rejectTarget("CONTINUOUS_TARGET_OUT_OF_RANGE");
+    }
     if (!recentSample(now)) {
       beginStop(now, "ENCODER_TIMING_INVALID", true);
       return rejectTarget("ENCODER_TIMING_INVALID");
@@ -137,6 +155,7 @@ class ContinuousWheelControl {
       beginStop(now, "DIRECTION_CHANGE_REQUIRES_REARM", false);
       return rejectTarget("DIRECTION_CHANGE_REQUIRES_REARM");
     }
+    direct_pwm_ = direct;
     sequence_ = seq;
     deadline_ = deadline;
     if (loaded_) {
@@ -215,10 +234,50 @@ class ContinuousWheelControl {
     const bool stationary = dr == 0 && dl == 0;
 
     if (mode_ == Mode::ARMED) {
-      if (fabsf(right_.rate) > 600.f || fabsf(left_.rate) > 600.f ||
-          right_.wrongDirection(dr) || left_.wrongDirection(dl)) {
-        beginStop(now, "WHEEL_RATE_UNSAFE", true);
+      const bool wrong_r = right_.wrongDirection(dr);
+      const bool wrong_l = left_.wrongDirection(dl);
+      if (wrong_r || wrong_l) {
+        fault_wheel_ = unsafeWheel(wrong_r, wrong_l);
+        beginStop(now, "WHEEL_WRONG_DIRECTION", true);
         return;
+      }
+
+      const bool instant_r = exceedsRate(dr, elapsed_us);
+      const bool instant_l = exceedsRate(dl, elapsed_us);
+
+      if (instant_r || instant_l) {
+        fault_wheel_ = unsafeWheel(instant_r, instant_l);
+        beginStop(now, "WHEEL_OVERSPEED_INSTANT", true);
+        return;
+      }
+
+      rate_window_[rate_cursor_] = {elapsed_us, dr, dl};
+      rate_cursor_ = (rate_cursor_ + 1) % RATE_WINDOW_SAMPLES;
+
+      if (rate_count_ < RATE_WINDOW_SAMPLES)
+        ++rate_count_;
+
+      if (rate_count_ == RATE_WINDOW_SAMPLES) {
+        uint64_t window_us = 0;
+        int64_t window_r = 0, window_l = 0;
+
+        for (const auto &entry : rate_window_) {
+          window_us += entry.elapsed_us;
+          window_r += entry.right_ticks;
+          window_l += entry.left_ticks;
+        }
+
+        const bool window_unsafe_r =
+            exceedsRate(window_r, window_us);
+        const bool window_unsafe_l =
+            exceedsRate(window_l, window_us);
+
+        if (window_unsafe_r || window_unsafe_l) {
+          fault_wheel_ =
+              unsafeWheel(window_unsafe_r, window_unsafe_l);
+          beginStop(now, "WHEEL_OVERSPEED_WINDOW", true);
+          return;
+        }
       }
       if (loaded_ && neutral_active_) {
         // Ordinary neutral remains leased and can accept a new same-sign
@@ -231,7 +290,8 @@ class ContinuousWheelControl {
           else if (now - neutral_since_ms_ >= SETTLE_TIMEOUT_MS)
             beginStop(now, "STOP_SETTLE_TIMEOUT", true);
         }
-      } else if (loaded_) updateLoaded(now, elapsed_us, dt, dr, dl);
+      } else if (direct_pwm_) updateDirect(now, dr, dl);
+      else if (loaded_) updateLoaded(now, elapsed_us, dt, dr, dl);
       else {
         output_ = {right_.regulate(dt, dr), left_.regulate(dt, dl)};
         if (drive_was_applied_ && (right_.stalled() || left_.stalled())) {
@@ -247,14 +307,26 @@ class ContinuousWheelControl {
 
     if (observe_powered_stop_ && now - stopped_at_ >= SETTLE_TIMEOUT_MS) {
       beginStop(now, "STOP_SETTLE_TIMEOUT", true);
-    } else if (mode_ == Mode::BRAKING && now - stopped_at_ >= BRAKE_HOLD_MS &&
+    } else if (mode_ == Mode::BRAKING && now - brake_started_at_ >= BRAKE_HOLD_MS &&
                (!observe_powered_stop_ || steady_ >= QUIET_SAMPLES)) {
       mode_ = Mode::COAST_SETTLING;
       output_ = {};
       steady_ = 0;
     } else if (mode_ == Mode::COAST_SETTLING) {
       if (observe_powered_stop_ && !stationary) {
-        beginStop(now, "MOVEMENT_AFTER_BRAKE_RELEASE", true);
+        const bool single_edge =
+            (dl == 0 && (dr == 1 || dr == -1)) ||
+            (dr == 0 && (dl == 1 || dl == -1));
+
+        if (single_edge && !brake_release_retry_used_) {
+          brake_release_retry_used_ = true;
+          brake_started_at_ = now;
+          mode_ = Mode::BRAKING;
+          steady_ = 0;
+          output_ = {{PinMode::BRAKE, 0}, {PinMode::BRAKE, 0}};
+        } else {
+          beginStop(now, "MOVEMENT_AFTER_BRAKE_RELEASE", true);
+        }
       } else if (steady_ >= QUIET_SAMPLES || !observe_powered_stop_) {
         mode_ = Mode::STOPPED;
         observe_powered_stop_ = false;
@@ -276,6 +348,11 @@ class ContinuousWheelControl {
     uint32_t window_us = 0;
     int32_t window_ticks = 0;
     float loaded_rate_mps = 0.f;
+    bool loaded_rate_valid = false;
+    int adaptive_effort_pwm = 0;
+    int smooth_pwm = 0;
+    bool smooth_valid = false;
+    uint64_t adaptive_step_ms = 0;
     uint64_t last_progress_ms = 0;
     int last_drive_pwm = 0;
     bool recovering = false;
@@ -289,6 +366,14 @@ class ContinuousWheelControl {
     }
 
     void set(int32_t value) {
+      if (value * direction < target * direction) {
+        adaptive_effort_pwm = 0;
+        if (smooth_valid && target != 0 &&
+            value * direction >= 0) {
+          smooth_pwm = smooth_pwm *
+              (value * direction) / (target * direction);
+        }
+      }
       target = value;
       if (value) direction = value > 0 ? 1 : -1;
       else {
@@ -321,6 +406,11 @@ class ContinuousWheelControl {
       launch_progress = window_ticks = 0;
       window_us = 0;
       loaded_rate_mps = 0.f;
+      loaded_rate_valid = false;
+      adaptive_effort_pwm = 0;
+      smooth_pwm = 0;
+      smooth_valid = false;
+      adaptive_step_ms = 0;
       last_drive_pwm = 0;
       recovering = false;
       recovery_progress = recovery_pwm = 0;
@@ -344,6 +434,50 @@ class ContinuousWheelControl {
       return {state, recovering, direction * last_drive_pwm, loaded_rate_mps, no_progress};
     }
 
+    WheelOutput regulateDirect(
+        uint64_t now, int32_t change,
+        const WheelCalibration &cal,
+        const LoadedProfile &profile,
+        const char *&fault) {
+
+      if (target == 0) return {PinMode::BRAKE, 0};
+
+      int32_t progress = change * direction;
+
+      loaded_rate_mps = rate * direction * cal.meters_per_tick;
+
+      if (traction == Traction::IDLE) {
+        traction = Traction::STARTING;
+        launch_ms = now;
+        launch_progress = 0;
+        progress = 0;
+      }
+
+      if (traction == Traction::STARTING) {
+        launch_progress += progress;
+
+        if (launch_progress >= profile.movement_proof_ticks) {
+          traction = Traction::RUNNING;
+          last_progress_ms = now;
+        } else if (now - launch_ms >= profile.start_timeout_ms) {
+          fault = "BREAKAWAY_NOT_FOUND";
+          return {PinMode::BRAKE, 0};
+        }
+      }
+
+      if (traction == Traction::RUNNING) {
+        if (progress > 0) last_progress_ms = now;
+
+        if (now - last_progress_ms >= profile.stall_timeout_ms) {
+          fault = "WHEEL_PROGRESS_MISSING";
+          return {PinMode::BRAKE, 0};
+        }
+      }
+
+      last_drive_pwm = target * direction;
+      return {PinMode::DRIVE, target};
+    }
+
     WheelOutput regulateLoaded(uint64_t now, uint32_t elapsed_us, int32_t change, const WheelCalibration &cal,
                                const LoadedProfile &profile, bool turn, float correction, int boost,
                                const char *&fault) {
@@ -360,6 +494,7 @@ class ContinuousWheelControl {
       const float speed_dt = window_us * 0.000001f;
       if (speed_update) {
         loaded_rate_mps = window_ticks * cal.meters_per_tick / speed_dt;
+        loaded_rate_valid = true;
         window_ticks = 0;
         window_us = 0;
       }
@@ -406,10 +541,39 @@ class ContinuousWheelControl {
         fault = "WHEEL_PROGRESS_MISSING";
         return {PinMode::BRAKE, 0};
       }
+      if (profile.smooth_velocity && !recovering) {
+        if (!smooth_valid) {
+          smooth_pwm = last_drive_pwm;
+          smooth_valid = true;
+        }
+
+        if (speed_update && loaded_rate_valid) {
+          const float error = target_mps - loaded_rate_mps;
+          const float quantum = cal.meters_per_tick / speed_dt;
+
+          if (fabsf(error) > quantum) {
+            const float max_step = profile.ramp_step_pwm *
+                fmaxf(1.f, static_cast<float>(
+                    profile.rate_window_ms) / profile.ramp_step_ms);
+
+            const int step = static_cast<int>(
+                clamp(profile.kp * fabsf(error),
+                      profile.ramp_step_pwm, max_step) + 0.5f);
+
+            const int next = smooth_pwm +
+                (error > 0.f ? step : -step);
+
+            smooth_pwm = static_cast<int>(
+                clamp(next, 0.f, profile.maximum_pwm));
+          }
+        }
+      }
+
       // An intentionally coasting wheel is not a stalled powered wheel.
       // Overspeed always has priority over requesting more traction.
       if (target_mps == 0.f || loaded_rate_mps > target_mps + profile.coast_margin_mps) {
         if (speed_update) integral *= 0.8f;
+        adaptive_effort_pwm = 0;
         traction = Traction::COASTING;
         return {};
       }
@@ -427,6 +591,8 @@ class ContinuousWheelControl {
       traction = Traction::RUNNING;
       if (!recovering && loaded_rate_mps <= 0.f &&
           now - last_progress_ms >= profile.rate_window_ms) {
+        adaptive_effort_pwm = 0;
+        smooth_valid = false;
         recovering = true;
         recovery_ms = recovery_ramp_ms = now;
         recovery_progress = 0;
@@ -445,6 +611,21 @@ class ContinuousWheelControl {
         last_drive_pwm = recovery_pwm;
         return {PinMode::DRIVE, direction * last_drive_pwm};
       }
+      if (profile.smooth_velocity) {
+        if (!smooth_valid) {
+          smooth_pwm = last_drive_pwm;
+          smooth_valid = true;
+        }
+
+        if (smooth_pwm == 0) {
+          traction = Traction::COASTING;
+          return {};
+        }
+
+        last_drive_pwm = smooth_pwm;
+        return {PinMode::DRIVE, direction * last_drive_pwm};
+      }
+
       const float error = target_mps - loaded_rate_mps;
       if (speed_update) {
         integral = clamp(integral + error * speed_dt, -profile.integral_limit, profile.integral_limit);
@@ -463,10 +644,52 @@ class ContinuousWheelControl {
       // Preserve the legacy order: establish sustain first, then add lag
       // compensation. Otherwise the floor silently absorbs the boost.
       const float sustained = fmaxf(demand, floor);
-      last_drive_pwm = static_cast<int>(clamp(sustained + boost, 0.f, profile.maximum_pwm) + 0.5f);
+      const int nominal_pwm = static_cast<int>(
+          clamp(sustained + boost, 0.f, profile.maximum_pwm) + 0.5f);
+
+      if (profile.adaptive_load && loaded_rate_valid) {
+        const int headroom = profile.maximum_pwm - nominal_pwm;
+
+        if (adaptive_effort_pwm > headroom)
+          adaptive_effort_pwm = headroom;
+
+        if (now - adaptive_step_ms >= profile.ramp_step_ms) {
+          adaptive_step_ms = now;
+
+          if (error > profile.coast_margin_mps) {
+            adaptive_effort_pwm += profile.ramp_step_pwm;
+            if (adaptive_effort_pwm > headroom)
+              adaptive_effort_pwm = headroom;
+          } else if (error < 0.f) {
+            adaptive_effort_pwm -= profile.ramp_step_pwm;
+            if (adaptive_effort_pwm < 0)
+              adaptive_effort_pwm = 0;
+          }
+        }
+      }
+
+      last_drive_pwm = nominal_pwm +
+          (profile.adaptive_load ? adaptive_effort_pwm : 0);
       return {PinMode::DRIVE, direction * last_drive_pwm};
     }
   };
+
+  void updateDirect(uint64_t now, int32_t dr, int32_t dl) {
+    const auto &profile = *loaded_;
+    const char *right_fault = nullptr;
+    const char *left_fault = nullptr;
+
+    output_.right = right_.regulateDirect(
+        now, dr, profile.right, profile, right_fault);
+    output_.left = left_.regulateDirect(
+        now, dl, profile.left, profile, left_fault);
+
+    if (right_fault || left_fault) {
+      fault_wheel_ = right_fault && left_fault
+          ? "BOTH" : right_fault ? "RIGHT" : "LEFT";
+      beginStop(now, right_fault ? right_fault : left_fault, true);
+    }
+  }
 
   void updateLoaded(uint64_t now, uint32_t elapsed_us, float dt, int32_t dr, int32_t dl) {
     const auto &profile = *loaded_;
@@ -498,6 +721,31 @@ class ContinuousWheelControl {
       fault_wheel_ = right_fault && left_fault ? "BOTH" : right_fault ? "RIGHT" : "LEFT";
       beginStop(now, right_fault ? right_fault : left_fault, true);
     }
+  }
+
+  struct RateWindowEntry {
+    uint32_t elapsed_us = 0;
+    int32_t right_ticks = 0;
+    int32_t left_ticks = 0;
+  };
+
+  static bool exceedsRate(int64_t ticks, uint64_t elapsed_us) {
+    // One encoder-count quantization allowance.
+    // Integer comparison avoids floating-point threshold jitter.
+    const uint64_t magnitude =
+        static_cast<uint64_t>(ticks < 0 ? -ticks : ticks);
+
+    return magnitude * 1000000ULL >
+        MAX_WHEEL_RATE_TICKS_S * elapsed_us + 1000000ULL;
+  }
+
+  static const char *unsafeWheel(bool right, bool left) {
+    return right && left ? "BOTH" : right ? "RIGHT" : "LEFT";
+  }
+
+  void resetRateWindow() {
+    rate_cursor_ = 0;
+    rate_count_ = 0;
   }
 
   bool rejectTarget(const char *reason) {
@@ -542,6 +790,13 @@ class ContinuousWheelControl {
     const bool rotated = advanceEpoch();
     const bool already_observing = observe_powered_stop_ &&
         (mode_ == Mode::BRAKING || mode_ == Mode::COAST_SETTLING);
+    if (!already_observing) {
+      brake_release_retry_used_ = false;
+      brake_started_at_ = now;
+    } else if (mode_ == Mode::COAST_SETTLING) {
+      brake_started_at_ = now;
+    }
+
     observe_powered_stop_ = already_observing || drive_was_applied_;
     drive_was_applied_ = false;
     mode_ = fault || !rotated ? Mode::FAULT : Mode::BRAKING;
@@ -552,6 +807,8 @@ class ContinuousWheelControl {
     output_ = {{PinMode::BRAKE, 0}, {PinMode::BRAKE, 0}};
     path_error_m_ = 0.f;
     sync_tracking_ = false;
+    resetRateWindow();
+    direct_pwm_ = false;
     neutral_active_ = neutral_observing_ = false;
     steady_ = 0;
     if (!already_observing) stopped_at_ = now;
@@ -574,6 +831,10 @@ class ContinuousWheelControl {
 
   Mode mode_ = Mode::LEGACY;
   const LoadedProfile *loaded_;
+  bool direct_pwm_ = false;
+  RateWindowEntry rate_window_[RATE_WINDOW_SAMPLES]{};
+  unsigned rate_cursor_ = 0;
+  unsigned rate_count_ = 0;
   Wheel right_;
   Wheel left_;
   Output output_;
@@ -581,6 +842,8 @@ class ContinuousWheelControl {
   uint32_t sequence_ = 0;
   uint64_t deadline_ = 0;
   uint64_t stopped_at_ = 0;
+  uint64_t brake_started_at_ = 0;
+  bool brake_release_retry_used_ = false;
   uint64_t last_sample_ms_ = 0;
   unsigned steady_ = 0;
   bool have_anchor_ = false;

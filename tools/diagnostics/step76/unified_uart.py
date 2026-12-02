@@ -52,6 +52,23 @@ class ClockBracket:
         return deadline, low, high
 
 
+@dataclass(frozen=True)
+class DirectPwm:
+    right_pwm: int
+    left_pwm: int
+    stamp_ros_ns: int
+    receipt_ros_ns: int
+    receipt_monotonic_ns: int
+
+    def deadline(self):
+        return Velocity(
+            0.0, 0.0,
+            self.stamp_ros_ns,
+            self.receipt_ros_ns,
+            self.receipt_monotonic_ns
+        ).deadline()
+
+
 class UnifiedUart:
     """Only the owner thread exchanges UART frames. Producers can offer velocity or STOP."""
 
@@ -77,6 +94,9 @@ class UnifiedUart:
         self.sequence = 0
         self.device_deadline = 0
         self.last_targets = (0, 0)
+        self.last_direct = False
+        self.last_status = None
+        self.last_status_ns = 0
         self.directions = (0, 0)
         self.clock = None
         self.feedback_ns = None
@@ -128,8 +148,18 @@ class UnifiedUart:
                 require(command.receipt_monotonic_ns >= self.armed_at
                         and command.receipt_monotonic_ns <= self.now(), "COMMAND_RECEIPT_INVALID")
                 require(command.stamp_ros_ns > self.command_stamp, "COMMAND_OUT_OF_ORDER")
-                rates = wheel_targets(self.engine.geometry, command.linear_x, command.angular_z)
-                target, scale = firmware_targets(rates, scale_to_limit=self.supervised_drive)
+                if isinstance(command, DirectPwm):
+                    require(self.supervised_drive, "DIRECT_PWM_NOT_AUTHORIZED")
+                    target = (command.right_pwm, command.left_pwm)
+                    require(all(type(v) is int and abs(v) <= 235 for v in target),
+                            "DIRECT_PWM_OUT_OF_RANGE")
+                    scale = 1.0
+                else:
+                    rates = wheel_targets(self.engine.geometry, command.linear_x, command.angular_z)
+                    target, scale = firmware_targets(rates, scale_to_limit=self.supervised_drive)
+
+                require(not self.sequence or self.last_direct == isinstance(command, DirectPwm),
+                        "CONTROL_MODE_REQUIRES_STOP")
             except (ValueError, OverflowError) as exc:
                 self.set_stop_locked(str(exc))
                 return False
@@ -181,6 +211,32 @@ class UnifiedUart:
         attempt = self.anchor(self.last_device_ms * MS, MS - 1)
         if enforce_epoch and self.epoch is not None:
             require(state["epoch"] == self.epoch, "CONTINUOUS_EPOCH_CHANGED")
+        direct_fields = (
+            "direct_pwm_mode",
+            "right_direct_pwm",
+            "left_direct_pwm",
+        )
+        if not self.supervised_drive and not any(
+                key in state for key in direct_fields):
+            state = dict(state, direct_pwm_mode=False,
+                         right_direct_pwm=0, left_direct_pwm=0)
+
+        require(type(state.get("direct_pwm_mode")) is bool,
+                "DIRECT_PWM_MODE_INVALID")
+        require(self.supervised_drive or not state["direct_pwm_mode"],
+                "DIRECT_PWM_NOT_AUTHORIZED")
+        direct_targets = (state.get("right_direct_pwm"),
+                          state.get("left_direct_pwm"))
+        require(all(type(v) is int and abs(v) <= 235 for v in direct_targets),
+                "DIRECT_PWM_STATUS_INVALID")
+        if state["direct_pwm_mode"]:
+            require(state["mode"] == "ARMED"
+                    and state["right_target_ticks_s"] == state["left_target_ticks_s"] == 0,
+                    "DIRECT_PWM_STATE_INVALID")
+        else:
+            require(direct_targets == (0, 0), "STALE_DIRECT_PWM")
+        self.last_status = state
+        self.last_status_ns = self.now()
         self.mode = state["mode"]
         self.last_audit_ns = attempt.received_ns
         return state
@@ -400,7 +456,10 @@ class UnifiedUart:
                 return
             seq = self.sequence + 1
             require(seq < (1 << 32) - 1, "WHEEL_TARGET_SEQUENCE_EXHAUSTED")
-            self.accepted("CVEL_V1", self.boot, self.epoch, deadline, seq, *targets)
+            direct = isinstance(velocity, DirectPwm)
+            operation = "CPWM_DRIVE_V1" if direct else "CVEL_V1"
+            self.accepted(operation, self.boot, self.epoch, deadline, seq, *targets)
+            self.last_direct = direct
             self.sequence = seq
             self.device_deadline = deadline
             self.source_deadline = valid_until
@@ -408,7 +467,8 @@ class UnifiedUart:
             self.directions = tuple(rate if rate else old for rate, old in zip(targets, self.directions))
             attempt = self.session.last_attempt
             self.emit("target_delivered", attempt=attempt, epoch=self.epoch, sequence=seq, targets=targets,
-                      source=velocity, rate_scale=scale, source_deadline_ns=valid_until, device_deadline_ms=deadline,
+                      source=velocity, rate_scale=scale,
+                      target_units="pwm" if direct else "ticks/s", source_deadline_ns=valid_until, device_deadline_ms=deadline,
                       device_lower_ms=lower, device_upper_ms=upper)
         elif now >= self.next_sample_ns:
             self.update_odom()
@@ -419,6 +479,11 @@ class UnifiedUart:
             require(state["mode"] == "ARMED" and state["last_sequence"] == self.sequence
                     and decimal(state, "deadline_ms") == self.device_deadline
                     and state["encoder_sample_valid"]
-                    and (state["right_target_ticks_s"], state["left_target_ticks_s"]) == self.last_targets,
+                    and state["direct_pwm_mode"] == self.last_direct
+                    and (
+                        (state["right_direct_pwm"], state["left_direct_pwm"])
+                        if self.last_direct else
+                        (state["right_target_ticks_s"], state["left_target_ticks_s"])
+                    ) == self.last_targets,
                     "ACTIVE_TARGET_STATUS_MISMATCH")
             self.emit("active_status_verified", state=state)

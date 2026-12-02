@@ -31,7 +31,7 @@ REVERSAL_PHASE = "nav2_wheel_reversal_stop"
 STOP_PHASE = "operator_stop_with_pending_target"
 MEASURED_PHASES = {FORWARD_PHASE, ROTATE_PHASE, REVERSAL_PHASE, STOP_PHASE}
 APPLICATION_SHA256 = "611ac341fab43bcea214bd6b7dcd103d61099a4565eb5206f7131f780e64ec1d"
-SUPERVISED_APPLICATION_SHA256 = "73d88ea26b4d9296f9bda9ad8500a4ca77c43191c0c077322d09d797742dbea2"  # Bind the actual v16.4 build before the powered retry.
+SUPERVISED_APPLICATION_SHA256 = "55f4c397d019210bbfe1072203dce34e032e27a00ab7785fb73fc9db2fb73e57"  # Bind the actual v16.4 build before the powered retry.
 PHYSICAL_WINDOWS = {
     "physical_forward": (1, 1),
     "physical_steering": (1, 1),
@@ -332,13 +332,16 @@ def capture_fault_tail(owner):
     return count
 
 
+REQUEST_SOURCE = "SYNTHETIC_NAV2_SHAPED"
+
+
 def qualify(root, disconnected, *, supervised=False):
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    prefix = "step76_4_supervised." if supervised else "step76_3_unified_uart."
+    prefix = "step76_velocity_smooth." if supervised else "step76_3_unified_uart."
     evidence = Path(tempfile.mkdtemp(prefix=prefix, dir=root))
     report = {"result": "BLOCKED", "evidence": str(evidence), "refusals": [],
               "navigation_admitted": False, "powered_motion_authorized": False,
-              "physical_stop_verified": False, "request_source": "SYNTHETIC_NAV2_SHAPED",
+              "physical_stop_verified": False, "request_source": REQUEST_SOURCE,
               "feedback_source": "LIVE_WHEEL_ENCODERS_V1",
               "expected_application_sha256": SUPERVISED_APPLICATION_SHA256 if supervised else APPLICATION_SHA256,
               "supervised_physical_trial": supervised,

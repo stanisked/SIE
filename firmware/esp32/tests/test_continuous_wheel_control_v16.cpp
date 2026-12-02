@@ -156,10 +156,10 @@ void faults() {
     rig.arm();
     rig.targets(150, 100);
     rig.tick(20, -3, 0);
-    rig.checkBrake("WHEEL_RATE_UNSAFE");
+    rig.checkBrake("WHEEL_WRONG_DIRECTION");
     rig.drive.priorityStop(rig.now);
     assert(rig.drive.mode() == Mode::FAULT);
-    rig.checkBrake("WHEEL_RATE_UNSAFE");
+    rig.checkBrake("WHEEL_WRONG_DIRECTION");
     assert(!rig.drive.arm(rig.now, rig.drive.epoch(), rig.now + 100));
   }
   {
@@ -222,7 +222,7 @@ void faults() {
     rig.drive.priorityStop(rig.now);
     for (int i = 0; i < 20; ++i) rig.tick();
     assert(rig.drive.mode() == Mode::COAST_SETTLING);
-    rig.tick(20, 1, 0);
+    rig.tick(20, 2, 0);
     rig.checkBrake("MOVEMENT_AFTER_BRAKE_RELEASE");
   }
 }
@@ -380,6 +380,501 @@ void telemetry_sequence() {
   assert(uart.right.ticks == 20 && uart.left.ticks == -20);
 }
 
+
+void rate_guard() {
+  // Repeated direct commands must not reset the protection window.
+  auto step = [](Rig &rig, uint32_t us, int32_t r, int32_t l) {
+    assert(rig.drive.target(
+        rig.now, rig.drive.epoch(),
+        rig.drive.sequence() + 1,
+        rig.now + 250, 225, 225, true));
+
+    rig.sample.monotonicUs +=
+        static_cast<int64_t>(us) - 20000;
+
+    rig.tick(20, r, l);
+  };
+
+  // Previous fault: 12 counts / 19.997 ms = 600.090...
+  {
+    Rig rig(&loaded);
+    rig.enter();
+    rig.arm();
+
+    for (int i = 0; i < 10; ++i)
+      step(rig, 19997, 12, 8);
+
+    assert(rig.drive.mode() == Mode::ARMED);
+    assert(rig.drive.output().right.pwm == 225);
+    assert(rig.drive.output().left.pwm == 225);
+  }
+
+  // Previous fault: 12 counts / 19.936 ms = 601.926...
+  {
+    Rig rig(&loaded);
+    rig.enter();
+    rig.arm();
+
+    for (int i = 0; i < 10; ++i)
+      step(rig, 19936, 10, 12);
+
+    assert(rig.drive.mode() == Mode::ARMED);
+  }
+
+  // Sustained overspeed must fault despite renewed commands.
+  {
+    Rig rig(&loaded);
+    rig.enter();
+    rig.arm();
+
+    for (int i = 0; i < 5; ++i)
+      step(rig, 20000, 13, 10);
+
+    assert(rig.drive.mode() == Mode::FAULT);
+    rig.checkBrake("WHEEL_OVERSPEED_WINDOW");
+    assert(std::strcmp(rig.drive.faultWheel(), "RIGHT") == 0);
+  }
+
+  // Clearly excessive instantaneous rate: 700 ticks/s.
+  {
+    Rig rig(&loaded);
+    rig.enter();
+    rig.arm();
+
+    step(rig, 20000, 10, 14);
+
+    assert(rig.drive.mode() == Mode::FAULT);
+    rig.checkBrake("WHEEL_OVERSPEED_INSTANT");
+    assert(std::strcmp(rig.drive.faultWheel(), "LEFT") == 0);
+  }
+
+  // Wrong direction remains an immediate fault.
+  {
+    Rig rig(&loaded);
+    rig.enter();
+    rig.arm();
+
+    step(rig, 20000, -2, 10);
+
+    assert(rig.drive.mode() == Mode::FAULT);
+    rig.checkBrake("WHEEL_WRONG_DIRECTION");
+  }
+
+  // Direct mode retains the watchdog.
+  {
+    Rig rig(&loaded);
+    rig.enter();
+    rig.arm();
+
+    step(rig, 20000, 10, 10);
+    step(rig, 20000, 10, 10);
+
+    while (rig.drive.mode() == Mode::ARMED)
+      rig.tick(20, 10, 10);
+
+    rig.checkBrake("COMMAND_WATCHDOG");
+  }
+}
+
+
+void stop_settle_retry() {
+  auto prepare = [](Rig &rig) {
+    rig.powered_output = true;
+    rig.enter();
+    rig.arm();
+
+    assert(rig.drive.target(
+        rig.now, rig.drive.epoch(),
+        rig.drive.sequence() + 1,
+        rig.now + 250, -225, -225, true));
+
+    rig.tick(20, -8, -8);
+    rig.tick(20, -8, -8);
+    rig.tick(20, -8, -8);
+
+    rig.drive.priorityStop(rig.now);
+
+    for (int i = 0; i < 20; ++i)
+      rig.tick();
+
+    assert(rig.drive.mode() == Mode::COAST_SETTLING);
+  };
+
+  // Reproduce the observed single positive edge
+  // on the right wheel after reverse motion.
+  {
+    Rig rig(&loaded);
+    prepare(rig);
+
+    const auto epoch = rig.drive.epoch();
+
+    rig.tick(20, 1, 0);
+
+    assert(rig.drive.mode() == Mode::BRAKING);
+    assert(rig.drive.epoch() == epoch);
+
+    rig.checkBrake("STOP_REQUESTED");
+
+    assert(!rig.drive.arm(
+        rig.now, epoch, rig.now + 250));
+
+    for (int i = 0; i < 19; ++i)
+      rig.tick();
+
+    assert(rig.drive.mode() == Mode::BRAKING);
+
+    rig.tick();
+    assert(rig.drive.mode() == Mode::COAST_SETTLING);
+
+    for (int i = 0; i < 3; ++i)
+      rig.tick();
+
+    assert(rig.drive.mode() == Mode::STOPPED);
+    assert(rig.drive.armReady(rig.now));
+    assert(rig.drive.output().right.mode == Pins::COAST);
+    assert(rig.drive.output().left.mode == Pins::COAST);
+  }
+
+  // The same behavior must be symmetric.
+  {
+    Rig rig(&loaded);
+    prepare(rig);
+
+    rig.tick(20, 0, -1);
+
+    assert(rig.drive.mode() == Mode::BRAKING);
+
+    for (int i = 0; i < 23; ++i)
+      rig.tick();
+
+    assert(rig.drive.mode() == Mode::STOPPED);
+  }
+
+  // Multiple edges remain a hard fault.
+  {
+    Rig rig(&loaded);
+    prepare(rig);
+
+    rig.tick(20, 2, 0);
+
+    assert(rig.drive.mode() == Mode::FAULT);
+    rig.checkBrake("MOVEMENT_AFTER_BRAKE_RELEASE");
+  }
+
+  // Simultaneous movement of both wheels is not
+  // classified as a single encoder edge.
+  {
+    Rig rig(&loaded);
+    prepare(rig);
+
+    rig.tick(20, 1, -1);
+
+    assert(rig.drive.mode() == Mode::FAULT);
+    rig.checkBrake("MOVEMENT_AFTER_BRAKE_RELEASE");
+  }
+
+  // No second retry, including after a repeated STOP.
+  {
+    Rig rig(&loaded);
+    prepare(rig);
+
+    rig.tick(20, 1, 0);
+    rig.drive.priorityStop(rig.now);
+
+    for (int i = 0; i < 20; ++i)
+      rig.tick();
+
+    assert(rig.drive.mode() == Mode::COAST_SETTLING);
+
+    rig.tick(20, 1, 0);
+
+    assert(rig.drive.mode() == Mode::FAULT);
+    rig.checkBrake("MOVEMENT_AFTER_BRAKE_RELEASE");
+  }
+
+  // The retry must not extend the absolute STOP deadline.
+  {
+    Rig rig(&loaded);
+    prepare(rig);
+
+    rig.tick(20, 1, 0);
+
+    const auto until = rig.now + 780;
+
+    while (rig.now < until &&
+           rig.drive.mode() != Mode::FAULT) {
+
+      if (rig.now == until - 400)
+        rig.drive.priorityStop(rig.now);
+
+      rig.tick(20, 1, 0);
+    }
+
+    assert(rig.drive.mode() == Mode::FAULT);
+    rig.checkBrake("STOP_SETTLE_TIMEOUT");
+  }
+}
+
+
+void adaptive_velocity() {
+  auto profile = loaded;
+  profile.start_pwm = 210;
+  profile.adaptive_load = true;
+
+  auto prepare = [&](Rig &rig) {
+    rig.powered_output = true;
+    rig.enter();
+    rig.arm();
+    rig.targets(250, 250);
+    rig.tick();
+
+    assert(rig.drive.output().right.pwm == 210);
+    assert(rig.drive.output().left.pwm == 210);
+
+    for (int i = 0; i < 15; ++i) {
+      rig.targets(250, 250);
+      rig.tick(20, 1, 1);
+      assert(rig.drive.mode() == Mode::ARMED);
+    }
+  };
+
+  // Both wheels remain moving, but below requested speed.
+  // Compensation must increase before either wheel stalls.
+  {
+    Rig rig(&profile);
+    prepare(rig);
+
+    for (int i = 0; i < 20; ++i) {
+      rig.targets(250, 250);
+      rig.tick(20, 1, 1);
+
+      assert(rig.drive.mode() == Mode::ARMED);
+      assert(rig.drive.output().right.pwm <= 235);
+      assert(rig.drive.output().left.pwm <= 235);
+    }
+
+    assert(rig.drive.output().right.pwm >= 225);
+    assert(rig.drive.output().left.pwm >= 225);
+
+    // Reduce the requested speed: discard accumulated effort.
+    rig.targets(100, 100);
+    rig.tick(20, 1, 1);
+
+    assert(rig.drive.output().right.pwm < 235);
+    assert(rig.drive.output().left.pwm < 235);
+
+    rig.drive.priorityStop(rig.now);
+    rig.checkBrake("STOP_REQUESTED");
+  }
+
+  // Illustrative PWM-dependent response to increased load.
+  // This is a synthetic plant, not a calibrated motor model.
+  {
+    Rig rig(&profile);
+    prepare(rig);
+
+    bool right_recovered = false;
+    bool left_recovered = false;
+
+    for (int i = 0; i < 40; ++i) {
+      const auto out = rig.drive.output();
+
+      const int r = out.right.mode == Pins::DRIVE
+          ? (out.right.pwm >= 225 ? 5 : 1) : 0;
+      const int l = out.left.mode == Pins::DRIVE
+          ? (out.left.pwm >= 225 ? 5 : 1) : 0;
+
+      right_recovered |= r == 5;
+      left_recovered |= l == 5;
+
+      rig.targets(250, 250);
+      rig.tick(20, r, l);
+
+      assert(rig.drive.mode() == Mode::ARMED);
+      assert(rig.drive.output().right.pwm <= 235);
+      assert(rig.drive.output().left.pwm <= 235);
+    }
+
+    assert(right_recovered && left_recovered);
+
+    // Simulated overspeed must take priority over extra effort.
+    for (int i = 0; i < 10; ++i) {
+      rig.targets(250, 250);
+      rig.tick(20, 8, 8);
+    }
+
+    assert(rig.drive.output().right.mode == Pins::COAST);
+    assert(rig.drive.output().left.mode == Pins::COAST);
+
+    rig.drive.priorityStop(rig.now);
+    rig.checkBrake("STOP_REQUESTED");
+  }
+
+  // A true jam must still latch FAULT within the existing budget.
+  {
+    Rig rig(&profile);
+    prepare(rig);
+
+    const auto jam_started = rig.now;
+
+    for (int i = 0;
+         i < 15 && rig.drive.mode() == Mode::ARMED;
+         ++i) {
+      rig.targets(250, 250);
+      rig.tick(20, 0, 5);
+    }
+
+    assert(rig.drive.mode() == Mode::FAULT);
+    assert(rig.now - jam_started <= 300);
+    assert(std::strcmp(rig.drive.faultWheel(), "RIGHT") == 0);
+    rig.checkBrake("WHEEL_PROGRESS_MISSING");
+  }
+
+  // No renewed commands: firmware watchdog remains independent.
+  {
+    Rig rig(&profile);
+    prepare(rig);
+
+    while (rig.drive.mode() == Mode::ARMED)
+      rig.tick(20, 1, 1);
+
+    rig.checkBrake("COMMAND_WATCHDOG");
+  }
+}
+
+
+void smooth_velocity_control() {
+  auto profile = loaded;
+  profile.start_pwm = 210;
+  profile.smooth_velocity = true;
+
+  auto prepare = [&](Rig &rig) {
+    rig.powered_output = true;
+    rig.enter();
+    rig.arm();
+    rig.targets(250, 250);
+    rig.tick();
+
+    assert(rig.drive.output().right.pwm == 210);
+    assert(rig.drive.output().left.pwm == 210);
+
+    for (int i = 0; i < 19; ++i) {
+      rig.targets(250, 250);
+      rig.tick(20, 5, 5);
+      assert(rig.drive.mode() == Mode::ARMED);
+    }
+
+    assert(rig.drive.output().right.mode == Pins::DRIVE);
+    assert(rig.drive.output().left.mode == Pins::DRIVE);
+  };
+
+  // Stable measured speed retains the learned effort.
+  {
+    Rig rig(&profile);
+    prepare(rig);
+
+    const int r = rig.drive.output().right.pwm;
+    const int l = rig.drive.output().left.pwm;
+
+    for (int i = 0; i < 20; ++i) {
+      rig.targets(250, 250);
+      rig.tick(20, 5, 5);
+      assert(rig.drive.output().right.mode == Pins::DRIVE);
+      assert(rig.drive.output().left.mode == Pins::DRIVE);
+      assert(rig.drive.output().right.pwm == r);
+      assert(rig.drive.output().left.pwm == l);
+    }
+
+    // Existing relative overspeed guard still requests Coast.
+    for (int i = 0; i < 10; ++i) {
+      rig.targets(250, 250);
+      rig.tick(20, 6, 6);
+    }
+
+    assert(rig.drive.output().right.mode == Pins::COAST);
+    assert(rig.drive.output().left.mode == Pins::COAST);
+
+    // Return from Coast without repeating full breakaway effort.
+    for (int i = 0; i < 10; ++i) {
+      rig.targets(250, 250);
+      rig.tick(20, 5, 5);
+    }
+
+    assert(rig.drive.output().right.mode == Pins::DRIVE);
+    assert(rig.drive.output().left.mode == Pins::DRIVE);
+    assert(rig.drive.output().right.pwm < r);
+    assert(rig.drive.output().left.pwm < l);
+
+    const int before = rig.drive.output().right.pwm;
+
+    rig.targets(100, 100);
+    rig.tick(20, 2, 2);
+
+    assert(rig.drive.output().right.pwm < before);
+
+    rig.drive.priorityStop(rig.now);
+    rig.checkBrake("STOP_REQUESTED");
+  }
+
+  // Asymmetric load: increase effort for the slower wheel,
+  // while retaining a distinct target for each wheel.
+  {
+    Rig rig(&profile);
+    prepare(rig);
+
+    const int before = rig.drive.output().right.pwm;
+
+    for (int i = 0; i < 30; ++i) {
+      rig.targets(250, 250);
+      rig.tick(20, 1, 5);
+
+      assert(rig.drive.mode() == Mode::ARMED);
+      assert(rig.drive.output().right.pwm <= 235);
+      assert(rig.drive.output().left.pwm <= 235);
+    }
+
+    assert(rig.drive.output().right.pwm > before);
+    assert(rig.drive.output().right.pwm >= 225);
+
+    // True jam remains a fault under the old time budget.
+    const auto jam_at = rig.now;
+
+    for (int i = 0;
+         i < 15 && rig.drive.mode() == Mode::ARMED;
+         ++i) {
+      rig.targets(250, 250);
+      rig.tick(20, 0, 5);
+    }
+
+    assert(rig.drive.mode() == Mode::FAULT);
+    assert(rig.now - jam_at <= 300);
+    assert(std::strcmp(rig.drive.faultWheel(), "RIGHT") == 0);
+    rig.checkBrake("WHEEL_PROGRESS_MISSING");
+  }
+
+  // Independent command watchdog.
+  {
+    Rig rig(&profile);
+    prepare(rig);
+
+    while (rig.drive.mode() == Mode::ARMED)
+      rig.tick(20, 5, 5);
+
+    rig.checkBrake("COMMAND_WATCHDOG");
+  }
+
+  // Zero target remains an immediate Brake.
+  {
+    Rig rig(&profile);
+    prepare(rig);
+
+    rig.targets(0, 0);
+
+    assert(rig.drive.output().right.mode == Pins::BRAKE);
+    assert(rig.drive.output().left.mode == Pins::BRAKE);
+  }
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *test = argv[1];
@@ -391,5 +886,9 @@ int main(int argc, char **argv) {
   else if (std::strcmp(test, "loaded") == 0) loaded_breakaway_and_run();
   else if (std::strcmp(test, "loaded_protection") == 0) loaded_stall_and_turn();
   else if (std::strcmp(test, "telemetry") == 0) telemetry_sequence();
+  else if (std::strcmp(test, "rate_guard") == 0) rate_guard();
+  else if (std::strcmp(test, "stop_settle_retry") == 0) stop_settle_retry();
+  else if (std::strcmp(test, "adaptive_velocity") == 0) adaptive_velocity();
+  else if (std::strcmp(test, "smooth_velocity") == 0) smooth_velocity_control();
   else return 2;
 }

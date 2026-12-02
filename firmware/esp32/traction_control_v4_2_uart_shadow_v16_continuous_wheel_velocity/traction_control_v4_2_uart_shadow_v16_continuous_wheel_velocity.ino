@@ -42,7 +42,7 @@
 #include "continuous_wheel_control.h"
 
 #if defined(SIE_STEP76_4_POWERED) && SIE_STEP76_4_POWERED
-constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_4_continuous_traction";
+constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_4_velocity_smooth";
 constexpr bool CONTINUOUS_DRIVE_OUTPUT_ENABLED = true;
 #else
 constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_1_disarmed_relocation";
@@ -260,7 +260,14 @@ constexpr ContinuousWheelControl::LoadedProfile LOADED_CONTINUOUS_PROFILE{
     SYNC_GAIN, MAX_SYNC_CORRECTION_M_S, SYNC_PWM_GAIN_PER_M, MAX_SYNC_PWM_BOOST,
     CONTROL_PERIOD_MS, CONTROL_PERIOD_MS * STALL_CYCLES_LIMIT,
 };
-ContinuousWheelControl continuous(CONTINUOUS_DRIVE_OUTPUT_ENABLED ? &LOADED_CONTINUOUS_PROFILE : nullptr);
+auto continuousRuntimeProfile = [] {
+  auto profile = LOADED_CONTINUOUS_PROFILE;
+  profile.start_pwm = 210;
+  profile.adaptive_load = false;
+  profile.smooth_velocity = true;
+  return profile;
+}();
+ContinuousWheelControl continuous(CONTINUOUS_DRIVE_OUTPUT_ENABLED ? &continuousRuntimeProfile : nullptr);
 
 // ---------------------------------------------------------------------------
 // Runtime state
@@ -5540,6 +5547,22 @@ void sendContinuousStatus()
     sendJson(500, "{\"reason\":\"CONTINUOUS_STATUS_FORMAT_ERROR\"}");
     return;
   }
+  {
+    const size_t remaining = sizeof(body) - static_cast<size_t>(length - 1);
+    const int extra = snprintf(
+        body + length - 1, remaining,
+        ",\"direct_pwm_mode\":%s,\"right_direct_pwm\":%" PRId32
+        ",\"left_direct_pwm\":%" PRId32 "}",
+        controller.directPwm() ? "true" : "false",
+        controller.rightDirectPwm(),
+        controller.leftDirectPwm());
+
+    if (extra < 0 || static_cast<size_t>(extra) >= remaining) {
+      sendJson(500, "{\"reason\":\"CONTINUOUS_STATUS_FORMAT_ERROR\"}");
+      return;
+    }
+    length += extra - 1;
+  }
   if (controller.mode() == ContinuousWheelControl::Mode::FAULT) {
     // Fault-only details: do not enlarge routine active status transactions.
     const auto &fault = controller.faultSnapshot();
@@ -5589,6 +5612,7 @@ void handleContinuousRequest(const String (&fields)[9], uint8_t count)
 {
   const bool enter = fields[2] == "CENTRY_V1";
   const bool arm = fields[2] == "CARM_V1";
+  const bool direct = fields[2] == "CPWM_DRIVE_V1";
   uint32_t epoch = 0, seq = 0;
   uint64_t deadline = 0;
   int32_t right = 0, left = 0;
@@ -5623,7 +5647,8 @@ void handleContinuousRequest(const String (&fields)[9], uint8_t count)
   } else if (continuousOwnsMotors.load() && continuousIndependentGuardsClear()) {
     if (arm) accepted = continuous.arm(now, epoch, deadline);
     else {
-      accepted = continuous.target(now, epoch, seq, deadline, right, left);
+      accepted = continuous.target(
+          now, epoch, seq, deadline, right, left, direct);
       if (!accepted) targetRefusal = continuous.targetRefusal();
     }
   }
@@ -5667,6 +5692,66 @@ void sendWheelEncoderTelemetry()
   sendJson(200, String(body));
 }
 
+void handleContinuousPwm(const String (&fields)[9], uint8_t count)
+{
+  const bool write = fields[2] == "CPWM_SET_V1";
+  uint32_t epoch = 0, forward = 0, turn = 0;
+  uint64_t deadline = 0;
+
+  if (write &&
+      (count != 8 ||
+       fields[3] != bootSessionId ||
+       !parseUint32Strict(fields[4], epoch) ||
+       !parseContinuousDeadline(fields[5], deadline) ||
+       !parseUint32Strict(fields[6], forward) ||
+       !parseUint32Strict(fields[7], turn) ||
+       forward < BREAKAWAY_START_PWM ||
+       turn < SHADOW_TURN_BREAKAWAY_START_PWM ||
+       forward > BREAKAWAY_MAX_PWM ||
+       turn > BREAKAWAY_MAX_PWM)) {
+    sendJson(409, "{\"accepted\":false,\"reason\":\"INVALID_PWM_CONFIG\"}");
+    return;
+  }
+
+  xSemaphoreTake(continuousMutex, portMAX_DELAY);
+
+  const uint64_t now = continuousNowMs();
+
+  const bool allowed =
+      CONTINUOUS_DRIVE_OUTPUT_ENABLED &&
+      continuousOwnsMotors.load() &&
+      continuousIndependentGuardsClear() &&
+      continuous.armReady(now) &&
+      continuous.epoch() == epoch &&
+      ContinuousWheelControl::fresh(now, deadline) &&
+      continuousApplied.right.mode == ContinuousWheelControl::PinMode::COAST &&
+      continuousApplied.left.mode == ContinuousWheelControl::PinMode::COAST &&
+      continuousApplied.right.pwm == 0 &&
+      continuousApplied.left.pwm == 0;
+
+  if (write && allowed) {
+    continuousRuntimeProfile.start_pwm = static_cast<int>(forward);
+    continuousRuntimeProfile.turn_start_pwm = static_cast<int>(turn);
+  }
+
+  const int currentForward = continuousRuntimeProfile.start_pwm;
+  const int currentTurn = continuousRuntimeProfile.turn_start_pwm;
+
+  xSemaphoreGive(continuousMutex);
+
+  if (write && !allowed) {
+    sendJson(409, "{\"accepted\":false,\"reason\":\"PWM_CONFIG_REQUIRES_STOPPED\"}");
+    return;
+  }
+
+  char body[160];
+  snprintf(body, sizeof(body),
+      "{\"accepted\":true,\"start_pwm\":%d,\"turn_start_pwm\":%d,\"maximum_pwm\":%d}",
+      currentForward, currentTurn, BREAKAWAY_MAX_PWM);
+
+  sendJson(write ? 202 : 200, String(body));
+}
+
 void handleUartFrame(const String &line)
 {
   const int lastPipe = line.lastIndexOf('|');
@@ -5696,9 +5781,13 @@ void handleUartFrame(const String &line)
     handleFaultDiagnostics();
   } else if (fields[2] == "STOP" && count == 3) {
     handleStop();
+  } else if ((fields[2] == "CPWM_GET_V1" && count == 3) ||
+             fields[2] == "CPWM_SET_V1") {
+    handleContinuousPwm(fields, count);
   } else if (fields[2] == "CSTATUS_V1" && count == 3) {
     sendContinuousStatus();
-  } else if (fields[2] == "CENTRY_V1" || fields[2] == "CARM_V1" || fields[2] == "CVEL_V1") {
+  } else if (fields[2] == "CENTRY_V1" || fields[2] == "CARM_V1" || fields[2] == "CVEL_V1" ||
+             fields[2] == "CPWM_DRIVE_V1") {
     handleContinuousRequest(fields, count);
   } else if (continuousOwnsMotors.load()) {
     sendJson(409, "{\"accepted\":false,\"reason\":\"CONTINUOUS_OWNS_MOTORS\"}");

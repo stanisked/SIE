@@ -277,3 +277,24 @@ live ROS run in the review container. Compile locally with the existing
 board/core/flags, bind the actual new application SHA-256, then resume
 this same supervised trial only after owner authorization. Do not flash
 or energize from an unbound source candidate.
+
+## Velocity Smooth working baseline (2026-12-02)
+
+**FACT / DECISION.** The final supervised session returned
+CAPTURE_COMPLETE, 3976 odometry publications, no refusals,
+and final controller mode STOPPED.
+
+The operator confirmed that pronounced jerks disappeared
+and in-place turns were confident.
+
+The owner accepted VELOCITY_SMOOTH_WORKING_BASELINE.
+Native regression and existing plant tests: 21/21 PASS.
+Host regression: 65/65 PASS.
+
+Prior FAIL verdicts remain unchanged.
+Physical-stop verification remains open.
+The general navigation and powered-motion flags remain false.
+
+See the [current handoff](../handoffs/SIEE_VELOCITY_SMOOTH_HANDOFF_20261202.md)
+for exact application identity, source provenance,
+evidence manifest, recovery procedure and next task.

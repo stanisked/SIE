@@ -82,7 +82,10 @@ class Device:
                              left_requested_pwm=left // 2, right_applied_pwm=output_right, left_applied_pwm=output_left,
                              right_applied_mode="DRIVE" if output_right else "BRAKE" if brake else "COAST",
                              left_applied_mode="DRIVE" if output_left else "BRAKE" if brake else "COAST",
-                             right_measured_ticks_s=self.measured[0], left_measured_ticks_s=self.measured[1])
+                             right_measured_ticks_s=self.measured[0], left_measured_ticks_s=self.measured[1],
+                             **({"direct_pwm_mode": False,
+                                 "right_direct_pwm": 0,
+                                 "left_direct_pwm": 0} if powered else {}))
         if op == "STOP":
             if self.mode == "FAULT":
                 return 202, {"accepted": True, "stopped": False, "basis": "CONTINUOUS_STOP_REQUEST"}

@@ -1,5 +1,7 @@
 # SIEE — Step 76.4 continuous traction handoff (2026-12-01)
 
+**Historical checkpoint superseded on 2026-12-02.** Use the [Velocity Smooth working baseline](SIEE_VELOCITY_SMOOTH_HANDOFF_20261202.md) for current continuation. Original failures and candidate history remain below.
+
 ## Recovery first
 
 **DECISION — owner, 2026-12-01:** Continue without Codex. ChatGPT reviews sources/evidence, prepares and verifies changes; the operator executes local build/SSH/physical procedures. Use one checkable step at a time. Start a new chat with `восстанови память SIEE`. Read current PROJECT_CONTEXT.md, AI_CONTEXT.md, AGENTS.md, README.md, WORKING_BASELINE, Graphify handoff, spatial navigation handoff, applicable ES/Data Contracts and this document. Verify current GitHub branch and local state; separate FACT / DECISION / HYPOTHESIS / OPEN. Do not run hardware or modify source merely for memory recovery.

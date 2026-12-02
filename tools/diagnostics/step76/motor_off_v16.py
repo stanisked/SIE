@@ -21,7 +21,7 @@ STATE_DIR = Path.home() / ".local/state/sie"
 TIMEOUT_S = 0.25
 LEASE_MS = 250
 POLL_PERIOD_S = 0.10
-ARG_COUNTS = {"STATUS": 0, "CSTATUS_V1": 0, "WHEEL_ENCODERS_V1": 0, "STOP": 0,
+ARG_COUNTS = {"CPWM_DRIVE_V1": 6, "CPWM_GET_V1": 0, "CPWM_SET_V1": 5, "STATUS": 0, "CSTATUS_V1": 0, "WHEEL_ENCODERS_V1": 0, "STOP": 0,
               "CENTRY_V1": 3, "CARM_V1": 3, "CVEL_V1": 6, "MOVE": 3, "STEER": 4}
 
 
