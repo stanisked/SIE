@@ -1,0 +1,284 @@
+"""Exercise the ROS-facing adapter through the existing CRC/framing fixture."""
+from dataclasses import asdict, is_dataclass
+from io import StringIO
+import json
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("rclpy")
+from geometry_msgs.msg import TwistStamped
+from nav_msgs.msg import Odometry
+from sie_ros2.wheel_odometry import WheelGeometry
+from sie_ros2.wheel_odometry_node import Covariance, ReceiptClock
+from tf2_msgs.msg import TFMessage
+
+from test_step76_4_supervised import MovingDevice
+from tools.diagnostics.step76 import motor_off_v16 as wire
+from tools.diagnostics.step76.nav2 import Nav2UnifiedUart
+from tools.diagnostics.step76.unified_uart import MS, REVERSAL_REASON
+
+
+def endpoint(name, topic_type, gid):
+    return SimpleNamespace(node_namespace="/", node_name=name, topic_type=topic_type, endpoint_gid=gid)
+
+
+class FixtureNode:
+    def __init__(self):
+        self.command = endpoint("controller_server", "geometry_msgs/msg/TwistStamped", b"nav2")
+        self.endpoints = {
+            "/planner_command": [self.command],
+            "/tf": [endpoint("slam_toolbox", "tf2_msgs/msg/TFMessage", b"map")],
+            "/tf_static": [endpoint("ld19_mount", "tf2_msgs/msg/TFMessage", b"mount")],
+        }
+        self.published = {}
+
+    def resolve_topic_name(self, topic, **_):
+        return "/planner_command" if topic == "cmd_vel" else topic
+
+    def get_fully_qualified_name(self):
+        return "/unified"
+
+    def get_publishers_info_by_topic(self, topic):
+        return self.endpoints.get(topic, [])
+
+    def create_publisher(self, message_type, topic, qos, **_):
+        self.endpoints.setdefault(topic, []).append(
+            endpoint("unified", f"{message_type.__module__.split('.')[0]}/msg/{message_type.__name__}",
+                     topic.encode()))
+        messages = self.published[topic] = []
+        return SimpleNamespace(publish=messages.append)
+
+    def create_subscription(self, message_type, topic, callback, qos):
+        assert message_type is TwistStamped and topic == "cmd_vel"
+        self.callback = callback
+        return object()
+
+    def get_clock(self):
+        return SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=self.ros_ns()))
+
+
+class Fixture:
+    def __init__(self, monkeypatch, node=None):
+        self.device = MovingDevice()
+        self.device.build = wire.uart.V16_SUPERVISED_BUILD
+        self.device.mode = "STOPPED"
+        self.device.reason = "STOP_REQUESTED"
+        self.journal = StringIO()
+        self.events = []
+        self.node = node or FixtureNode()
+        self.node.ros_ns = self.ros_ns
+        monkeypatch.setattr(wire.uart, "exchange_frame", self.device.exchange)
+        binding = Nav2UnifiedUart(self.node, wire.Session(100, self.journal), WheelGeometry(),
+                                  covariance=Covariance(), timing=ReceiptClock(.35, .1),
+                                  acquisition_hz=10, max_interval_us=350000,
+                                  emit=self.emit, now=self.now)
+        self.owner = binding.owner
+        self.owner.initialize()
+        self.owner.step()
+        self.device.advance(.10)
+        self.owner.step()
+
+    def now(self):
+        return int(self.device.now * MS)
+
+    def ros_ns(self):
+        return 2_000_000_000 + self.now()
+
+    def emit(self, event, **data):
+        self.events.append(dict(event=event,
+                                **{k: asdict(v) if is_dataclass(v) else v for k, v in data.items()}))
+
+    def command(self, v=.08, w=0., *, age_ns=0, frame="base_link", linear_y=0., info=None):
+        message = TwistStamped()
+        message.header.frame_id = frame
+        message.header.stamp.sec, message.header.stamp.nanosec = divmod(self.ros_ns() - age_ns, 10**9)
+        message.twist.linear.x = v
+        message.twist.linear.y = linear_y
+        message.twist.angular.z = w
+        self.node.callback(message, {} if info is None else info)
+        return message
+
+    def deliver(self):
+        previous = self.device.operations.count("CVEL_V1")
+        for _ in range(35):
+            self.step(.002)
+            if self.device.operations.count("CVEL_V1") > previous:
+                return
+        pytest.fail("No wire target was delivered")
+
+    def step(self, elapsed):
+        self.owner.step()
+        self.device.advance(elapsed)
+
+
+def test_stamped_command_uses_one_wire_and_publishes_matched_odometry_tf(monkeypatch):
+    fx = Fixture(monkeypatch)
+    fx.command()  # A packet is not an arm grant.
+    fx.step(.002)
+    assert "CARM_V1" not in fx.device.operations and "CVEL_V1" not in fx.device.operations
+    assert fx.owner.rearm()
+    fx.device.advance(.030)
+    receipt_ns, ros_ns = fx.now(), fx.ros_ns()
+    fx.command(.25, .6666666666666664, age_ns=25 * MS, info={"publisher_gid": {"data": b"nav2"}})
+    fx.deliver()
+    target = next(row for row in fx.events if row["event"] == "target_delivered")
+    assert target["source"]["stamp_ros_ns"] == ros_ns - 25 * MS
+    assert target["source"]["receipt_ros_ns"] == ros_ns
+    assert target["source"]["receipt_monotonic_ns"] == receipt_ns
+    assert target["source_deadline_ns"] == receipt_ns + 325 * MS
+    assert target["targets"] == fx.device.targets == (300, 132)
+    assert not any(op.startswith("CPWM_") for op in fx.device.operations)
+    fx.step(.105)
+    fx.step(.002)
+    assert fx.node.published["/odom"][-1].pose.pose.position.x > 0
+    for odom, tf in zip(fx.node.published["/odom"], fx.node.published["/tf"], strict=True):
+        assert isinstance(odom, Odometry) and isinstance(tf, TFMessage)
+        transform, = tf.transforms
+        assert (transform.header.frame_id, transform.child_frame_id) == ("odom", "base_link")
+        assert odom.header == transform.header and odom.child_frame_id == transform.child_frame_id
+    assert len(fx.node.endpoints["/tf"]) == 2  # Unified odom and SLAM map transform.
+    assert len(fx.node.endpoints["/tf_static"]) == 1
+    transactions = [json.loads(row) for row in fx.journal.getvalue().splitlines()]
+    assert len({row["request_id"] for row in transactions}) == len(transactions)
+    assert {"CVEL_V1", "WHEEL_ENCODERS_V1"} <= {row["operation"] for row in transactions}
+
+
+def test_queued_pre_arm_command_does_not_cross_explicit_rearm(monkeypatch):
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    fx.command()
+    fx.deliver()
+    fx.owner.request_stop()
+    fx.step(.002)
+    for _ in range(25):
+        fx.step(.02)
+        if fx.device.mode == "STOPPED":
+            break
+    assert fx.device.mode == "STOPPED"
+    # This distinct stamp was generated with the device disarmed.
+    queued_stamp = fx.ros_ns()
+    assert fx.owner.rearm()
+    fx.command(age_ns=fx.ros_ns() - queued_stamp)
+    assert fx.owner.pending is None
+    assert fx.events[-1]["event"] == "nav2_velocity_before_arm"
+    assert fx.device.operations.count("CVEL_V1") == 1
+    assert fx.device.operations.count("STOP") == 1
+    fx.device.advance(.002)
+    fx.command()
+    fx.deliver()
+    assert fx.device.operations.count("CVEL_V1") == 2
+    assert fx.device.targets == (81, 80)
+
+
+@pytest.mark.parametrize(("changes", "reason"), [
+    ({"frame": "map"}, "NAV2_VELOCITY_FRAME_MISMATCH"),
+    ({"linear_y": .1}, "NAV2_INVALID_DIFFERENTIAL_DRIVE_TWIST"),
+    ({"w": float("nan")}, "NAV2_INVALID_DIFFERENTIAL_DRIVE_TWIST"),
+    ({"age_ns": -1}, "SOURCE_VELOCITY_STALE_OR_FUTURE"),
+    ({"age_ns": 350 * MS}, "SOURCE_VELOCITY_STALE_OR_FUTURE"),
+    ({"info": {"publisher_gid": {"data": b"other"}}}, "NAV2_VELOCITY_PUBLISHER_GID_MISMATCH"),
+])
+def test_invalid_packet_clears_pending_through_priority_stop(monkeypatch, changes, reason):
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    fx.command()
+    fx.device.advance(.002)
+    fx.command(**changes)
+    assert fx.owner.pending is None
+    fx.step(.002)
+    assert fx.owner.stop_reason == reason
+    assert "STOP" in fx.device.operations and "CVEL_V1" not in fx.device.operations
+
+
+def test_foreign_publisher_cannot_submit_velocity(monkeypatch):
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    fx.node.endpoints["/planner_command"].append(
+        endpoint("teleop", "geometry_msgs/msg/TwistStamped", b"foreign"))
+    fx.command()
+    fx.step(.002)
+    assert fx.owner.stop_reason == "NAV2_VELOCITY_AUTHORITY_MISMATCH"
+    assert "CVEL_V1" not in fx.device.operations
+
+
+def test_existing_odometry_authority_blocks_even_when_mapper_is_allowed(monkeypatch):
+    node = FixtureNode()
+    node.endpoints["/odom"] = [endpoint("old_wheel_node", "nav_msgs/msg/Odometry", b"old")]
+    with pytest.raises(RuntimeError, match="NAV2_ODOMETRY_ALREADY_OWNED"):
+        Fixture(monkeypatch, node)
+    assert not node.published
+
+
+def test_new_odometry_authority_stops_and_suppresses_duplicate_output(monkeypatch):
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    before = len(fx.node.published["/odom"])
+    fx.node.endpoints["/odom"].append(endpoint("old_wheel_node", "nav_msgs/msg/Odometry", b"old"))
+    fx.device.advance(.10)
+    fx.step(.002)
+    fx.step(.002)
+    assert len(fx.node.published["/odom"]) == before
+    assert fx.owner.stop_reason == "NAV2_ODOMETRY_AUTHORITY_CHANGED"
+
+
+def test_fresh_zero_and_command_loss_use_existing_safety_paths(monkeypatch):
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    fx.command()
+    fx.deliver()
+    fx.command(0.)
+    fx.deliver()
+    assert fx.owner.armed and fx.device.targets == (0, 0)
+    assert "STOP" not in fx.device.operations
+    for _ in range(125):
+        fx.step(.002)
+        if not fx.owner.armed:
+            break
+    assert fx.owner.stop_reason == "COMMAND_LEASE_STALE"
+    assert fx.device.targets == (0, 0)
+    fx.command()
+    assert fx.owner.pending is None
+    assert fx.device.operations.count("CARM_V1") == 1
+
+
+def test_device_watchdog_can_win_during_host_pause(monkeypatch):
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    fx.command()
+    fx.deliver()
+    fx.device.advance(.26)
+    assert fx.device.reason == "COMMAND_WATCHDOG" and fx.device.targets == (0, 0)
+    # STOP still goes to the wire. The unexpected epoch is terminal for the
+    # host, including when it results from a watchdog before that STOP.
+    with pytest.raises(ValueError, match="CONTINUOUS_EPOCH_CHANGED"):
+        fx.owner.step()
+    assert fx.owner.fatal and fx.owner.cleanup()
+    fx.command()
+    assert fx.owner.pending is None
+    assert fx.device.operations.count("CARM_V1") == 1
+
+
+def test_stamped_reversal_ignores_pre_settle_command(monkeypatch):
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    fx.command()
+    fx.deliver()
+    fx.command(0., .35)
+    fx.step(.002)
+    assert fx.owner.transition and fx.owner.stop_reason == REVERSAL_REASON
+    for _ in range(40):
+        fx.command(0., .35)
+        fx.step(.02)
+        if fx.owner.transition_ready_ns is not None:
+            break
+    ready = fx.owner.transition_ready_ns
+    assert ready is not None
+    fx.command(0., .35, age_ns=fx.now() - ready + 1)
+    assert fx.owner.pending is None
+    assert fx.device.operations.count("CARM_V1") == 1
+    fx.device.advance(.002)
+    fx.command(0., .35)
+    fx.deliver()
+    assert fx.device.targets[0] > 0 > fx.device.targets[1]
+    assert fx.device.operations.count("CARM_V1") == 2
