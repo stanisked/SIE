@@ -9,13 +9,14 @@ The owner requests Nav2 integration in a new ChatGPT chat and allows Codex for t
 ## Authoritative baseline
 - Repository: stanisked/SIE.
 - Branch: codex/siee-three-sensor-spatial-association-v1-20261126.
-- Last executable source: 445c994854cc44f06ec1ca7056e12a3408d489d5. Subsequent documentation-only commits do not identify a different application.
+- Step 77.2 software-verified host source: `95a5ce14d39cb785b8a69930bdb75031e90d456a`, based on `9e73b8d6f197cd8d55b66b09fbcb956f54b8b3a3`.
+- Velocity Smooth firmware source remains `445c994854cc44f06ec1ca7056e12a3408d489d5`.
 - Firmware: v4_2_uart_shadow_v16_4_velocity_smooth.
 - Application SHA-256: 55f4c397d019210bbfe1072203dce34e032e27a00ab7785fb73fc9db2fb73e57.
 - Tested host archive SHA-256: 0bbee7e0eb46ef572dc789e37a6a97264fb660edb6864277a6d45c406ebc6053.
 - Exact tested powered source, binary and host archive backup: /home/kestabor/SIEE_backups/velocity_smooth_baseline_20261202.Xnqv82.
 - Published source defaults to inhibited continuous drive; installed application is the separately tested powered build. Host compatibility/provenance publication changes passed regression, not another powered trial.
-- Laptop local HEAD was 445c994854cc44f06ec1ca7056e12a3408d489d5 at publication; only reported untracked item was firmware build/. Verify branch and local/remote HEAD; fast-forward only where appropriate. Preserve local work, no reset/clean/force push or merge to main. PR #13 remains draft and unchanged.
+- Laptop local HEAD at the Velocity Smooth handoff was `445c994854cc44f06ec1ca7056e12a3408d489d5`. The untracked firmware `build/` was preserved during Step 77.2. Verify branch and local/remote HEAD before further work. Keep PR #13 separate.
 - Pi piecake, SSH elwis@100.70.100.29, ROS 2 Jazzy. Laptop ROS 2 Lyrical / Python 3.14.4. Last diagnostic domain 199/LOCALHOST; verify actual runtime settings rather than freezing diagnostic settings as mission policy.
 
 [Full Velocity Smooth baseline, evidence and recovery](SIEE_VELOCITY_SMOOTH_HANDOFF_20261202.md).
@@ -26,7 +27,7 @@ Evidence: /home/elwis/.local/state/sie/evidence/step76_velocity_smooth.b_c53zt5;
 Reuse scoped milestones: 75.5c Mount v2 manual motor-off mapping, 75.6c planning, 75.6d shutdown correction (original physical FAIL preserved), 75.6e Controller Server recorder-only, Step 76 motor-off mock, 76.2 motor-off firmware, 76.3 unified UART/odometry. Recorder-only is not live Nav2 actuation. Preserve all earlier FAIL evidence.
 **OPEN:** live Nav2 actuation, independent stopping/braking evidence, legacy v13 bounded braking fault (assess relevance from evidence), below-LD19-plane obstacles (nominal plane 465 mm), scan-time TF availability, autonomous exploration. General navigation_admitted=false; powered_motion_authorized=false. Maintain applicable existing authorization and physical safety; no powered motion merely to recover context.
 
-## First engineering task
+## Step 77.2 review inputs and original task
 Read current PROJECT_CONTEXT.md, AI_CONTEXT.md, AGENTS.md, README.md, docs/architecture/SIE_RULES.md and applicable ES/Data Contracts, WORKING_BASELINE.md, this handoff, Velocity Smooth handoff, SIE_SPATIAL_NAVIGATION_HANDOFF_20261127.md and SIEE_GRAPHIFY_MVP_HANDOFF_20261112.md. Review ../diagnostics/nav2_controller_step75_6e.md, continuous_motion_step76.md, unified_uart_step76_3.md, physical_continuous_motion_step76_4.md.
 Inspect tools/diagnostics/step76/{execution,unified_uart,qualify_unified,motor_off_v16,keyboard_drive}.py and launch-unified-from-laptop.sh; ros2/sie_ros2/sie_ros2/wheel_odometry_uart.py; existing Nav2/SLAM/TF/config/recorder modules and tests. Discover exact topic names and message types from actual code and target graph; do not assume /cmd_vel type. Historical Graphify AST last verified 2026-11-16/db8097ea4239dcf45ef7598c831a45648d2498fd; stale for current code. Use as index and verify source; refresh if available/useful. No refresh claimed here.
 
@@ -34,8 +35,91 @@ First checkable deliverable: read-only audit of current Nav2 command topic/type,
 **Proposed integration, not frozen contract:** Nav2 velocity output -> existing authorized execution boundary -> UnifiedUart -> CVEL_V1 -> Velocity Smooth. Encoder feedback -> same UART owner -> odometry/TF -> SLAM/localization and Nav2. Nav2 is replaceable; World State Manager sole writer; Decision Engine operates on World State. No parallel execution authority.
 If needed, motor-off/simulated wiring regression on target Pi Jazzy before authorized supervised motion; no gratuitous repeat of closed transport or traction tests. Physical cutoff and applicable stopping/obstacle safeguards required for powered trial. Preserve ARCH-014 NO RESTRICTIONS, Challenge Before Acceptance, Task-Sufficient Accuracy, Hardware Independence, Evidence Graph, Data Contracts and versioned calibration.
 
-## New chat
+## Step 77.2 — Nav2 + UnifiedUart software integration
+
+**FACT — interfaces.** Step 77.1 dependency and runtime readiness PASS is
+operator-reported. The Jazzy Controller Server 1.3.14 supplies body-frame
+velocity and sets the source stamp on normal and zero commands. In the
+existing Controller Server YAML, `enable_stamped_cmd_vel: true` selects
+`geometry_msgs/msg/TwistStamped`. The bridge binds the Controller Server's
+`cmd_vel` output through normal ROS remapping. The Step 75.6e recorder
+uses its separate diagnostic remap.
+[Nav2 1.3.14 source](https://github.com/ros-navigation/navigation2/blob/1.3.14/nav2_controller/src/controller_server.cpp#L597-L667)
+· [Recorder configuration](../../tools/diagnostics/step75_6e/controller.yaml)
+
+**DECISION — integration wiring.** Construct
+[`Nav2UnifiedUart`](../../tools/diagnostics/step76/nav2.py) on the caller's
+ROS node using the existing exclusively leased `Session`, wheel geometry,
+covariance, acquisition settings and `ReceiptClock`. Acquire the existing
+UART and odometry authority leases before creating the binding. Use
+`binding.owner` as the sole `UnifiedUart`; the caller owns initialization,
+claim, explicit arming under separately granted execution authority, the
+ROS spin / `owner.step()` loop on its owner thread, and STOP/cleanup
+before releasing the leases. The binding creates no serial session,
+second loop, auto-arm, goal sender or DirectPWM command path. The default
+source is `/controller_server`; pass its fully qualified name for a
+namespaced graph. Use the same ROS clock as the Controller Server. The
+adapter keeps the command header stamp and captures ROS and monotonic
+receipt times separately. Existing freshness, scaling, reversal,
+priority STOP and watchdog behavior apply.
+The adapter discards a still-fresh ROS packet issued before explicit
+arming if it is delivered after the arm. It uses the original stamp
+and preserves the executor's existing stale/future refusal and planned
+reversal behavior. STOP clears pending velocity, then takes the next
+UART slot after an already selected or in-flight frame.
+
+| Output | Sole intended authority |
+| --- | --- |
+| `/odom` and dynamic `odom → base_link` | UnifiedUart's encoder estimate, with the same stamp in both messages |
+| Dynamic `map → odom` and `/map` | SLAM Toolbox |
+| Static `base_link → ld19_sensor` | Existing Mount v2 static broadcaster |
+
+Use the existing SLAM configuration and static mount without running the
+historical wheel adapter or its TF relay alongside UnifiedUart. The
+binding checks competing `/odom` and velocity publishers on their own
+topics. It permits shared `/tf` and uses the caller's domain and discovery
+settings. The historical qualification's empty-graph, domain 199,
+LOCALHOST and recorder-only checks still apply to those separate
+diagnostic scenarios. The binding correlates velocity publisher GID when
+available. On Jazzy `rclpy` may omit it, so the velocity-source check
+there uses discovered topic type and endpoint owner.
+
+**FACT — verification scope.** The offline regression exercises real ROS
+message classes with the existing mock UART framing and timing. A
+separate local Lyrical smoke test used real ROS callbacks and synthetic
+mapper/mount transforms to verify the complete TF chain, one odometry
+publisher and a received velocity reaching mock `CVEL_V1`. No Pi trial
+or hardware execution took place.
+
+- The owner accepted the initial 13 adapter and 65 execution cases. The
+  final review added a pre-arm queue regression case. Final focused
+  result: 14/14 adapter and 65/65 execution cases passed.
+- Original broader run: 205 passed, 1 opt-in FollowPath case skipped,
+  4 failed. All four failed cases reproduced with the same causes in a
+  separate archive of starting HEAD `9e73b8d6f197cd8d55b66b09fbcb956f54b8b3a3`
+  using local Lyrical, Python 3.14 and the same sandbox. The two PTY
+  variants reported `UART_OWNERSHIP_CHECK_FAILED` because `fuser` could
+  not open a sandboxed network socket. The two native UART dispatcher
+  variants failed C++ compilation because their fixture omits
+  `handleContinuousPwm`. The broad suite was not repeated and the four
+  historical FAILs remain recorded.
+
+**HYPOTHESIS.** This wiring should compose with the target Jazzy services
+using the same frame and topic assignments. The local synthetic test
+does not establish target discovery, scan-time TF coverage, lifecycle
+timing or physical stopping.
+
+**OPEN.** Target graph and per-edge publisher attribution remain to be
+verified on Pi with the existing native TF audit. The bridge's
+`/odom` check is distinct from a message-level audit of `/tf`. Live
+FollowPath actuation, independent stopping, below-plane obstacles and
+autonomous exploration are open. `navigation_admitted=false` and
+`powered_motion_authorized=false`. No new mission limits or changes to
+firmware, Velocity Smooth parameters, calibration, canonical Data
+Contracts, Evidence Graph or World State ownership are introduced.
+
+## Original transition prompt
 Title: SIEE | Autonomous Spatial Exploration | Nav2 + UnifiedUart | 02.12.2026.
 Prompt: Restore SIEE from GitHub using this handoff, verify current branch HEAD and last executable source. Recover Velocity Smooth baseline, navigation-first/cameras-second decision, open safety issues. Begin with the read-only interface/ownership audit above. Do not redo traction tuning, reflash, reset calibration, repeat closed experiments or start powered motion for context recovery. Work one verifiable step at a time; distinguish FACT / DECISION / HYPOTHESIS / OPEN.
 
-Documentation-only transition. No executable source changes, hardware actions, Graphify refresh, PR #13 changes or Drive synchronization claimed.
+The original transition was documentation-only. Step 77.2 adds the host adapter and its tests. There was no Pi deployment, firmware rebuild, flash, motor test, Graphify refresh or Drive synchronization in Step 77.2.
