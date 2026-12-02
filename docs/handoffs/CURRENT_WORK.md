@@ -1,5 +1,7 @@
 # Current bounded-motion MVP handoff
 
+**CURRENT CONTINUATION — 2026-12-02.** [Nav2 integration handoff](SIEE_NAV2_UNIFIED_UART_HANDOFF_20261202.md). Velocity Smooth is the owner-accepted working baseline (source `445c994854cc44f06ec1ca7056e12a3408d489d5`). Next: Nav2 integration and autonomous LiDAR/SLAM exploration of the entire accessible apartment, then return RGB/stereo object detection and distance measurement after confident autonomous movement. Historical checkpoints, original failures and qualification limits below remain unchanged. No general navigation or powered-motion admission.
+
 ## 2026-10-26: active V7 turn-only checkpoint
 
 Use branch `codex/sie-ros2-integration-v1`, latest pre-handoff commit

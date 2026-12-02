@@ -1,5 +1,7 @@
 # SIE | Step 75.1 Spatial Navigation Architecture Audit
 
+**CURRENT CONTINUATION — 2026-12-02.** [Nav2 integration handoff](SIEE_NAV2_UNIFIED_UART_HANDOFF_20261202.md). Velocity Smooth is the owner-accepted working baseline (source `445c994854cc44f06ec1ca7056e12a3408d489d5`). Next: Nav2 integration and autonomous LiDAR/SLAM exploration of the entire accessible apartment, then return RGB/stereo object detection and distance measurement after confident autonomous movement. Historical checkpoints, original failures and qualification limits below remain unchanged. No general navigation or powered-motion admission.
+
 **DECISION — `OWNER_APPROVED`, 2026-11-27.** Close Step 74 as
 `LIVE_ENTITY_CENTRIC_DIAGNOSTIC_INTEGRATION_COMPLETE` and start Step 75, ROS 2
 Spatial Navigation Integration. The immediate goal is the shortest defensible

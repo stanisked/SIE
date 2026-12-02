@@ -1,5 +1,7 @@
 # Step 76.4 — Supervised physical continuous motion
 
+**CURRENT CONTINUATION — 2026-12-02.** [Nav2 integration handoff](../handoffs/SIEE_NAV2_UNIFIED_UART_HANDOFF_20261202.md). Velocity Smooth is the owner-accepted working baseline (source `445c994854cc44f06ec1ca7056e12a3408d489d5`). Next task: integrate live Nav2 with the existing UnifiedUart. Historical test scopes, results and FAIL evidence below are unchanged. Independent physical stopping and navigation admission remain open.
+
 **FACT — first Step 76.4 trial FAILED.** The operator observed no cart
 movement. The original source was `a547d0013e62c479256425e10834d536c0e54fb2`
 and application SHA-256 was

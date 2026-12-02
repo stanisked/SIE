@@ -1,5 +1,7 @@
 # Step 76.3 — Unified UART motion and odometry
 
+**CURRENT CONTINUATION — 2026-12-02.** [Nav2 integration handoff](../handoffs/SIEE_NAV2_UNIFIED_UART_HANDOFF_20261202.md). Velocity Smooth is the owner-accepted working baseline (source `445c994854cc44f06ec1ca7056e12a3408d489d5`). Next task: integrate live Nav2 with the existing UnifiedUart. Historical test scopes, results and FAIL evidence below are unchanged. Independent physical stopping and navigation admission remain open.
+
 **DECISION — motor-off diagnostic.** Step 76.2 qualified the deployed
 original v16 application under traction power disconnection. Step 76.3
 uses the v16.1 disarmed-relocation correction with continuous drive PWM
