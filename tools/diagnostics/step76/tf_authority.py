@@ -17,9 +17,23 @@ class TfAuthority:
         self.expected = expected
         self.edges = {}
         self.pending = set()
+        # Discovery can lag a receipt. Keep the latest undiscovered GID
+        # per protected edge, independent of how many endpoints appear.
+        self.undiscovered = {}
+        self.superseded_undiscovered = 0
+        self.delayed_attributions = 0
+
+    def pending_topics(self):
+        return {key[0] for key in self.pending} | {key[0] for key in self.undiscovered}
 
     def refresh(self, topic, owners):
-        """Reconcile witnesses only while their writer remains discoverable."""
+        """Resolve retained receipt identity, never historical concurrency."""
+        for key, gid in tuple(self.undiscovered.items()):
+            receipt_topic, pair = key
+            if receipt_topic == topic and gid in owners:
+                del self.undiscovered[key]
+                self.pending.add((topic, pair, gid))
+        conflict = None
         for key in tuple(self.pending):
             receipt_topic, pair, gid = key
             if receipt_topic != topic:
@@ -27,21 +41,31 @@ class TfAuthority:
             if gid in owners and owners[gid] is None:
                 continue
             self.pending.remove(key)
-            if gid in owners and owners[gid] != self.expected[topic][pair]:
-                return f"UNEXPECTED_TF_AUTHORITY:{pair}:{owners[gid]}"
+            if gid not in owners:
+                continue
+            self.delayed_attributions += 1
+            if owners[gid] != self.expected[topic][pair] and conflict is None:
+                conflict = f"UNEXPECTED_TF_AUTHORITY:{pair}:{owners[gid]}"
             # A delayed expected-owner receipt predates the resolved
             # discovery state and cannot prove concurrent publication.
-        return None
+        return conflict
 
     def inspect(self, topic, pair, gid, owners):
         """Use a current discovery snapshot, never a lifetime set of GIDs."""
         expected_owner = self.expected.get(topic, {}).get(pair)
-        if expected_owner is None or not gid or gid not in owners:
+        if expected_owner is None or not gid:
+            return None
+        if gid not in owners:
+            key = topic, pair
+            previous = self.undiscovered.get(key)
+            if previous is not None and previous != gid:
+                self.superseded_undiscovered += 1
+            self.undiscovered[key] = gid
             return None
         owner = owners[gid]
         if owner is None:
-            # Keep one witness per discovered unresolved endpoint and edge.
-            # An endpoint absent from discovery is not retained indefinitely.
+            # Keep one witness per currently discovered unresolved writer
+            # and protected edge; refresh prunes departed writers.
             self.pending.add((topic, pair, gid))
             return None
         if owner != expected_owner:

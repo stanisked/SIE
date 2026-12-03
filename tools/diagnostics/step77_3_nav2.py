@@ -326,19 +326,26 @@ def activate(check, processes, started, lifecycle, pump, label, owner, command):
 
 
 def poll_operational_tf(check, live_tf, status):
-    snapshots = {}
-    try:
-        for topic, pair, gid in live_tf.poll():
-            if pair not in check.tf_authorities.get(topic, {}):
-                continue
-            if topic not in snapshots:
-                snapshots[topic] = check.refresh_tf_authority(topic)
-            check.inspect_tf_receipt(topic, pair, gid, snapshots[topic])
-    except OSError as exc:
-        live_tf.ended = True
-        status["native_error"] = str(exc)
-    status.update(native_received=live_tf.received, invalid=live_tf.invalid,
-                       native_ended=live_tf.ended)
+    # Discovery can complete without another TF message arriving. Refresh
+    # only topics with pending operational attribution.
+    monitor = check.operational_tf
+    snapshots = {topic: check.refresh_tf_authority(topic) for topic in monitor.pending_topics()}
+    if live_tf is not None:
+        try:
+            for topic, pair, gid in live_tf.poll():
+                if pair not in check.tf_authorities.get(topic, {}):
+                    continue
+                if topic not in snapshots:
+                    snapshots[topic] = check.refresh_tf_authority(topic)
+                check.inspect_tf_receipt(topic, pair, gid, snapshots[topic])
+        except OSError as exc:
+            live_tf.ended = True
+            status["native_error"] = str(exc)
+        status.update(native_received=live_tf.received, invalid=live_tf.invalid,
+                      native_ended=live_tf.ended)
+    status.update(delayed_attributions=monitor.delayed_attributions,
+                  undiscovered_pending=len(monitor.undiscovered),
+                  superseded_undiscovered=monitor.superseded_undiscovered)
 
 
 def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_timeout, native, ld19,
@@ -514,7 +521,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
                 raise worker.failure
         else:
             owner.step()
-        if live_tf is not None:
+        if supervised:
             poll_operational_tf(check, live_tf, live_status)
         check.update_scan_tf(tf_timeout)
 

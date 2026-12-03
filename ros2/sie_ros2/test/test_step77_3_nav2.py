@@ -309,3 +309,28 @@ def test_native_dynamic_conflict_requests_priority_stop_without_evidence(tmp_pat
     assert stopped == failures == [f"MULTIPLE_TF_AUTHORITIES:{pair}"]
     assert status["native_received"] == 2
     assert not list(tmp_path.iterdir())
+
+
+def test_operational_attribution_rechecks_discovery_without_another_receipt():
+    from tools.diagnostics.step76.tf_authority import TfAuthority
+
+    pair = ("map", "odom")
+    owners = {}
+    stopped = []
+    check = SimpleNamespace(
+        tf_authorities={"/tf": {pair: "/slam_toolbox"}},
+        operational_tf=TfAuthority({"/tf": {pair: "/slam_toolbox"}}),
+        current_tf_owners=lambda _: owners,
+        uart_worker=SimpleNamespace(armed=True, transition=False, request_stop=stopped.append),
+        refuse=lambda _: None,
+    )
+    for method in ("inspect_tf_receipt", "refresh_tf_authority", "refuse_tf_conflict"):
+        setattr(check, method, getattr(live.Observer, method).__get__(check))
+    check.inspect_tf_receipt("/tf", pair, "01", owners)
+    live.poll_operational_tf(check, None, {})
+    assert not stopped
+    owners["01"] = "/foreign"
+    status = {}
+    live.poll_operational_tf(check, None, status)
+    assert stopped == [f"UNEXPECTED_TF_AUTHORITY:{pair}:/foreign"]
+    assert status["delayed_attributions"] == 1

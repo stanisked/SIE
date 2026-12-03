@@ -67,3 +67,25 @@ def test_private_pipe_reassembles_records_and_handles_exit():
             assert stream.ended
         finally:
             os.close(fd)
+
+
+def test_one_shot_before_discovery_can_reveal_foreign_writer():
+    check = authority()
+    assert check.inspect(TF, MAP, "01", {}) is None
+    assert check.pending_topics() == {TF}
+    assert check.refresh(TF, {}) is None
+    assert check.refresh(TF, {"01": None}) is None
+    assert check.refresh(TF, {"01": "/foreign"}) == f"UNEXPECTED_TF_AUTHORITY:{MAP}:/foreign"
+    assert check.delayed_attributions == 1
+    assert not check.pending_topics()
+
+
+def test_pending_one_shot_is_bounded_and_does_not_prove_restart_overlap():
+    check = authority()
+    for gid in range(1, 200):
+        assert check.inspect(TF, MAP, f"{gid:02x}", {}) is None
+    assert check.undiscovered == {(TF, MAP): "c7"}
+    assert check.superseded_undiscovered == 198
+    assert check.refresh(TF, {"c7": "/slam", "01": "/slam"}) is None
+    assert check.inspect(TF, MAP, "01", {"c7": "/slam", "01": "/slam"}) is None
+    assert check.delayed_attributions == 1
