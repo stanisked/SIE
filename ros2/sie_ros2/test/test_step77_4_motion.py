@@ -17,7 +17,7 @@ def future(value, *, done=lambda: True):
     return SimpleNamespace(done=done, result=lambda: value)
 
 
-@pytest.mark.parametrize("exit_reason", ["goal", "nav2_abort", "operator_cancel", "input_loss"])
+@pytest.mark.parametrize("exit_reason", ["goal", "nav2_abort", "operator_cancel", "input_loss", "feedback_stale"])
 def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reason):
     fx = Fixture(monkeypatch)
     owner = fx.owner
@@ -43,7 +43,8 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
                                   else GoalStatus.STATUS_SUCCEEDED,
                                   result=SimpleNamespace(error_code=106 if exit_reason == "nav2_abort" else 0,
                                                          error_msg=""))
-        result = future(outcome, done=lambda: exit_reason in {"goal", "nav2_abort"} and "CVEL_V1" in fx.device.operations)
+        result = future(outcome, done=lambda: ("CVEL_V1" in fx.device.operations and exit_reason in {"goal", "nav2_abort"}
+                                          or bool(canceled) and exit_reason == "feedback_stale"))
         return future(SimpleNamespace(accepted=True, get_result_async=lambda: result, cancel_goal_async=cancel))
 
     def pump(seconds, ready):
@@ -65,6 +66,9 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
             return
         if exit_reason == "operator_cancel":
             raise motion.OperatorCancel("OPERATOR_CANCELLED")
+        if exit_reason == "feedback_stale" and owner.armed:
+            owner.request_stop("ENCODER_ODOMETRY_STALE")
+            owner.step()
         if exit_reason == "input_loss":
             raise ValueError("MOTION_INPUTS_LOST")
 
@@ -77,6 +81,9 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
     elif exit_reason == "nav2_abort":
         assert motion.execute_follow_path(check, owner, pump, report, action, path, guard) == "FOLLOW_PATH_FAILED"
         assert not canceled
+    elif exit_reason == "feedback_stale":
+        assert motion.execute_follow_path(check, owner, pump, report, action, path, guard) == "ENCODER_ODOMETRY_STALE"
+        assert canceled and report["follow_path_terminated"]
     else:
         expected = motion.OperatorCancel if exit_reason == "operator_cancel" else ValueError
         with pytest.raises(expected):
@@ -127,7 +134,7 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
     check = SimpleNamespace(evidence=tmp_path, failure=None)
     owner = SimpleNamespace(claim_attempted=False)
     report = {"submitted_goals": 0}
-    inputs = iter(["START", "GOAL 0.5 0 0", "GOAL 0.6 0 0", "GOAL 2 0 0"])
+    inputs = iter(["START", "GOAL 0.4 0 0", "GOAL 0.5 0 0", "GOAL 0.6 0 0", "GOAL 2 0 0"])
     clients, destroyed, planned, followed = [], [], [], []
 
     def prompt(*args):
@@ -160,9 +167,9 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
     monkeypatch.setattr(motion, "read_operator", prompt)
     monkeypatch.setattr(motion, "operator_line", lambda: None)
     monkeypatch.setattr(motion, "ActionClient", client)
-    monkeypatch.setattr(motion, "live_inputs", lambda _: True)
     monkeypatch.setattr(motion, "verify_tf_owners", lambda _: None)
-    monkeypatch.setattr(motion, "localization", lambda _: ((0., 0., 0.), 123))
+    poses = iter([None, ((0., 0., 0.), 123), ((0., 0., 0.), 124), ((0., 0., 0.), 125)])
+    monkeypatch.setattr(motion, "localization", lambda _: next(poses))
     monkeypatch.setattr(motion.planner, "submit", submit)
     monkeypatch.setattr(motion, "execute_follow_path", follow)
     monkeypatch.setattr(motion, "settle", lambda *_: {"mode": "STOPPED"})
@@ -171,5 +178,6 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
     assert report["operator_session_authorized"] and report["motion_outcome"] == "OPERATOR_CANCELLED"
     assert len(planned) == 3 and len(followed) == 2 and len(clients) == len(destroyed) == 2
     rows = [json.loads(line) for line in (tmp_path / "navigation_goals.jsonl").read_text().splitlines()]
+    assert rows[0]["event"] == "GOAL_DEFERRED"
     assert [row["outcome"] for row in rows if row["event"] == "FOLLOW_PATH_RESULT"] == [
         "FOLLOW_PATH_FAILED", "FOLLOW_PATH_SUCCEEDED"]

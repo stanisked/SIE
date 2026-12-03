@@ -377,3 +377,25 @@ Title: SIEE | Autonomous Spatial Exploration | Nav2 + UnifiedUart | 02.12.2026.
 Prompt: Restore SIEE from GitHub using this handoff, verify current branch HEAD and last executable source. Recover Velocity Smooth baseline, navigation-first/cameras-second decision, open safety issues. Begin with the read-only interface/ownership audit above. Do not redo traction tuning, reflash, reset calibration, repeat closed experiments or start powered motion for context recovery. Work one verifiable step at a time; distinguish FACT / DECISION / HYPOTHESIS / OPEN.
 
 The original transition was documentation-only. Step 77.2 adds the host adapter and its tests. There was no Pi deployment, firmware rebuild, flash, motor test, Graphify refresh or Drive synchronization in Step 77.2.
+
+### Step 77.5 — motion input recovery
+
+**FACT.** Evidence `step77_4_nav2.uhNfpa` retains its FAIL. All 38 listed
+files verified. The pre-plan guard checked an aggregate of graph status,
+observer local costmap freshness, recent scan with scan-time TF and
+localization at the newest encoder stamp. It immediately repeated that
+check after the readiness wait. No per-input refusal snapshot was saved.
+The journal shows 772 scans across 77.8 seconds and 770 encoder reads
+with a maximum ROS receipt interval of 133.009 ms. The final scan
+initially exceeded the last available odometry TF by 27 ms. This alone
+cannot identify which predicate failed at the guard.
+
+**DECISION.** Use one captured fresh localization for each planning
+request. Leave scan and costmap readiness during control to Nav2.
+The input loop continues to pump ROS and the existing UART owner.
+A temporary localization gap returns to the goal prompt. A recoverable
+execution timeout or stale-command/feedback STOP terminates the current
+action before another goal may run. The next goal requires new input and
+fresh commands. Faulted UART, ownership or unconfirmed STOP/action
+termination remain failures. No changes to firmware or native collision
+checking.

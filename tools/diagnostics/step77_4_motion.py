@@ -14,11 +14,11 @@ from tf2_ros import TransformException
 
 from . import step75_5a_slam as slam
 from .step75_6b import diagnostic as planner
-from .step75_6d import local_costmap
 from .step75_6e import controller
 from .step76.motor_off_v16 import record, require
 
 FOLLOW_PATH = "/sie/diagnostics/step77_4/follow_path"
+RECOVERABLE_STOPS = {"ENCODER_ODOMETRY_STALE", "COMMAND_LEASE_STALE", "REVERSAL_SOURCE_EXPIRED"}
 
 
 class OperatorCancel(RuntimeError):
@@ -63,22 +63,6 @@ def localization(check):
     return (*position[:2], planner.planar_yaw(planner.xyzw(pose.rotation))), stamp
 
 
-def live_inputs(check):
-    now, now_ros = time.monotonic(), check.get_clock().now().nanoseconds
-    local = check.grids.get(local_costmap.TOPIC)
-    if not local or not controller.input_is_fresh(check.grid_receipt_s[local_costmap.TOPIC],
-                                                 local["stamp_ns"], now, now_ros,
-                                                 controller.COSTMAP_MAX_AGE_S):
-        return False
-    for stamp, row in reversed(check.scans.items()):
-        if now_ros - stamp > controller.INPUT_MAX_AGE_S * slam.NS:
-            break
-        if row["input_tf"] == "AVAILABLE" and controller.input_is_fresh(
-                row["receipt_monotonic_ns"] / slam.NS, stamp, now, now_ros):
-            return localization(check) is not None
-    return False
-
-
 def wait_future(pump, future, seconds, reason):
     require(pump(seconds, future.done), reason)
     return future.result()
@@ -117,11 +101,14 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
     handle = result = request = None
     report.pop("priority_stop_verified", None)
     report.pop("follow_path_cancel_acknowledged", None)
+    report.pop("follow_path_terminated", None)
     stop_reason = "FOLLOW_PATH_INTERRUPTED"
     try:
         require(pump(5, action.server_is_ready), "FOLLOW_PATH_UNAVAILABLE")
         if owner.mode == "LEGACY":
-            require(owner.quiet_feedback(), "CLAIM_REQUIRES_FRESH_QUIET_FEEDBACK")
+            if not pump(5, owner.quiet_feedback):
+                report["follow_path"] = {"submitted": False, "reason": "FRESH_QUIET_FEEDBACK_MISSING"}
+                return "FRESH_QUIET_FEEDBACK_MISSING"
             owner.claim()
             settle(owner, pump)
         goal = FollowPath.Goal()
@@ -148,20 +135,30 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
             report["follow_path"] = {"accepted": False}
             stop_reason = "FOLLOW_PATH_REJECTED"
         else:
-            require(pump(5, nav2_ready), "FRESH_NAV2_COMMAND_OR_QUIET_FEEDBACK_MISSING")
-            if not result.done():
+            ready = pump(5, nav2_ready)
+            if not ready:
+                stop_reason = "FRESH_NAV2_COMMAND_OR_QUIET_FEEDBACK_MISSING"
+            elif not result.done():
                 guard()
-                require(owner.rearm(), "CONTINUOUS_ARM_NOT_READY")
-                report["armed_epoch"] = owner.epoch
-            while not result.done():
+                ready = owner.rearm()
+                if ready:
+                    report["armed_epoch"] = owner.epoch
+                else:
+                    stop_reason = "CONTINUOUS_ARM_NOT_READY"
+            while ready and not result.done():
                 guard()
-                require(owner.armed or owner.transition, f"DRIVE_DISARMED:{owner.stop_reason}")
+                if not owner.armed and not owner.transition:
+                    require(owner.stop_reason in RECOVERABLE_STOPS, f"DRIVE_DISARMED:{owner.stop_reason}")
+                    stop_reason = owner.stop_reason
+                    break
                 pump(.05, result.done)
-            response = result.result()
-            report["follow_path"] = {"status": response.status, "error_code": response.result.error_code,
-                                     "error_msg": getattr(response.result, "error_msg", "")}
-            stop_reason = ("FOLLOW_PATH_SUCCEEDED" if response.status == GoalStatus.STATUS_SUCCEEDED
-                           and response.result.error_code == 0 else "FOLLOW_PATH_FAILED")
+            if result.done():
+                response = result.result()
+                report["follow_path"] = {"status": response.status, "error_code": response.result.error_code,
+                                         "error_msg": getattr(response.result, "error_msg", "")}
+                if stop_reason == "FOLLOW_PATH_INTERRUPTED":
+                    stop_reason = ("FOLLOW_PATH_SUCCEEDED" if response.status == GoalStatus.STATUS_SUCCEEDED
+                                   and response.result.error_code == 0 else "FOLLOW_PATH_FAILED")
     except (OperatorCancel, KeyboardInterrupt):
         stop_reason = "OPERATOR_STOP"
         raise
@@ -185,7 +182,13 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
                 cancel = handle.cancel_goal_async()
                 rclpy.spin_until_future_complete(check, cancel, timeout_sec=3)
                 report["follow_path_cancel_acknowledged"] = bool(cancel.done() and cancel.result().goals_canceling)
+                if report["follow_path_cancel_acknowledged"]:
+                    if result is None:
+                        result = handle.get_result_async()
+                    rclpy.spin_until_future_complete(check, result, timeout_sec=3)
+                report["follow_path_terminated"] = result is not None and result.done()
     require(report.get("priority_stop_verified"), "PRIORITY_STOP_UNVERIFIED")
+    require(report.get("follow_path_terminated") is not False, "FOLLOW_PATH_TERMINATION_UNVERIFIED")
     return stop_reason
 
 
@@ -206,7 +209,7 @@ def exercise(check, owner, pump, report, verify_graph):
 
     def guard():
         nonlocal next_graph_check
-        require(not check.failure and live_inputs(check), "MOTION_INPUTS_LOST")
+        require(not check.failure, "MOTION_GRAPH_FAILURE")
         now = time.monotonic_ns()
         if now >= next_graph_check:
             require(verify_graph(check) is not None, "MOTION_GRAPH_AUTHORITY_LOST")
@@ -231,10 +234,20 @@ def exercise(check, owner, pump, report, verify_graph):
                 except ValueError:
                     print("Enter GOAL x y yaw or CANCEL.", flush=True)
                     continue
-                require(active_pump(5, lambda: live_inputs(check)), "LIVE_INPUTS_UNVERIFIED")
+                current = None
+
+                def localized():
+                    nonlocal current
+                    current = localization(check)
+                    return current is not None
+
+                if not active_pump(5, localized):
+                    record(journal, {"event": "GOAL_DEFERRED", "goal": goal, "reason": "LOCALIZATION_UNAVAILABLE"})
+                    print("Localization unavailable. Submit a new goal when localization recovers.", flush=True)
+                    continue
                 verify_tf_owners(check)
                 guard()
-                start, stamp = localization(check)
+                start, stamp = current
                 paths = []
                 row = planner.submit(check, plan, start, goal, "step77_5",
                                      start_stamp=Time(nanoseconds=stamp).to_msg(),
@@ -247,9 +260,10 @@ def exercise(check, owner, pump, report, verify_graph):
                         "INVALID_NAV2_PATH_PAYLOAD")
                 report.pop("follow_path", None)
                 outcome = execute_follow_path(check, owner, active_pump, report, action, paths[0], guard)
-                report["post_stop_controller"] = settle(owner, active_pump)
+                if owner.claim_attempted:
+                    report["post_stop_controller"] = settle(owner, active_pump)
                 record(journal, {"event": "FOLLOW_PATH_RESULT", "goal": goal, "outcome": outcome,
-                                 "action": report["follow_path"], "stop": report["post_stop_controller"]})
+                                 "action": report.get("follow_path"), "stop": report.get("post_stop_controller")})
                 print(f"{outcome}. Choose another goal or CANCEL.", flush=True)
     except OperatorCancel:
         report["motion_outcome"] = "OPERATOR_CANCELLED"
