@@ -403,6 +403,11 @@ Existing approved architecture, authorization boundaries, and physical
 safety requirements continue to apply.
 [Owner decision](../../PROJECT_CONTEXT.md#no-restrictions)
 
+**Implementation status — 2026-12-03.** Audit completed, remediation partial,
+compliance open. The register records known exceptions and their decisions.
+This status does not amend the MUST requirement or authorize motion.
+[Current ARCH-014 handoff](../handoffs/SIEE_ARCH014_HANDOFF_20261203.md)
+
 ---
 
 # 5. Data Model Rules

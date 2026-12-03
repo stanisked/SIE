@@ -1,6 +1,6 @@
 # SIEE — Nav2 + UnifiedUart + Velocity Smooth handoff
 
-**ARCH-014 remediation checkpoint.** The supervised navigation candidate separates optional evidence from goal admission and command execution. STOP, single UART ownership, native obstacle checking and the approved Precision Approach configuration remain. Local software checks passed. Full remediation and live Jazzy verification remain open. [Per-item review, scope and deployment](../diagnostics/arch014_remediation_e204cd5.md)
+**Current continuation — 2026-12-03.** ARCH-014 audit completed, remediation partial, compliance open. Executable revision `9df383751ea2cc8e06eee274b28ba8a2239b09bc` passed 130/130 software tests, including the m2Z9MY mock regression. This revision has no Pi deployment or physical validation. Firmware and Precision Approach are unchanged. [Current handoff](SIEE_ARCH014_HANDOFF_20261203.md)
 Date: 2026-12-02
 
 ## Owner-approved development order

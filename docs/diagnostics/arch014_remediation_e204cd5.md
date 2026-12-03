@@ -1,5 +1,7 @@
 # ARCH-014 remediation register
 
+[Final checkpoint and open IDs](../handoffs/SIEE_ARCH014_HANDOFF_20261203.md) · [Original audit snapshot](ARCH-014-audit-e204cd5.md)
+
 Baseline `e204cd5378b718ca85295096804aa245a6de9634`. Executable revision `9df383751ea2cc8e06eee274b28ba8a2239b09bc`.
 This register follows the original 127 IDs. “—” in the baseline approval column
 means no individual owner approval was located. A qualified intervention
