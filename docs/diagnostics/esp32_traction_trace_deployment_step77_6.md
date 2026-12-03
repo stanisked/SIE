@@ -46,6 +46,46 @@ bash tools/diagnostics/step76/upload-traction-trace.sh low-speed-correction \
   "$HOME/Documents/Codex/2026-11-26/implement-siee-live-temporal-association-shadow-2/step77_6_3_traction_artifact/sie_step77_6_3_traction_trace.ino.bin"
 ```
 
+## Step 77.6.4 — hardware-aware traction candidate
+
+**FACT — operator observation.** Under load, PWM below 170 caused audible
+motor noise and inadequate traction. The 9epocH trial of Step 77.6.3
+remains FAIL. The right wheel made no positive progress while recovery
+rose from PWM 117 to 152 and the existing 300 ms no-progress deadline
+expired. The historical ClPASt and 9epocH evidence remains intact.
+
+**DECISION.** Use PWM 170 as the minimum magnitude of energized drive for
+both wheels in the powered Velocity Smooth CVEL profile. Straight
+breakaway remains 210, and pivot breakaway remains 205. Stationary
+recovery starts at the corresponding breakaway effort or the last
+applied drive effort, whichever is higher. While the wheel is still
+rolling, re-entry after overspeed coast uses rolling effort and keeps
+any existing recovery progress and deadlines. Synchronization acts
+on the speed target before the rolling PWM clamp. The 235 ceiling,
+zero effort during coast, STOP, brake and watchdog remain in effect.
+Legacy bounded motion, explicit DirectPWM and motor-off profiles keep
+their existing behavior.
+
+**FACT — software verification.** Source
+`d9fd5d31ff200c8450d11dce2ac7a5e06257f4bc` passed 20 targeted tests.
+Two historical UART dispatch harness cases were excluded. Native
+regressions replay the 50 ClPASt and 35 9epocH accepted target pairs
+in order with controlled encoder feedback. The 9epocH regression
+checks that the right wheel receives breakaway effort during recovery
+and still faults at the original 300 ms deadline if it makes no progress.
+The ESP32 build retained internal traction tracing. Binary SHA-256
+`64d45339daf8440b2a5e384decd0fb649f9769effe0904ed831c15864fcbbd15`.
+
+**OPEN.** Physical approach smoothness and the lowest sustainable speed
+under load remain unverified.
+
+With traction power physically disconnected, upload from the repository root.
+
+```bash
+bash tools/diagnostics/step76/upload-traction-trace.sh hardware-aware \
+  "$HOME/Documents/Codex/2026-11-26/implement-siee-live-temporal-association-shadow-2/step77_6_4_traction_artifact/sie_step77_6_4_traction_trace.ino.bin"
+```
+
 ## Upload and recovery
 
 Physically disconnect traction power before either upload. Use the existing
