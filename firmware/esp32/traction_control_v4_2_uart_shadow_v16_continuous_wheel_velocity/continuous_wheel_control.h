@@ -600,11 +600,25 @@ class ContinuousWheelControl {
 
       // An intentionally coasting wheel is not a stalled powered wheel.
       // Overspeed always has priority over requesting more traction.
-      if (target_mps == 0.f || loaded_rate_mps > target_mps + profile.coast_margin_mps) {
+      const bool at_rolling_floor = profile.smooth_velocity && !recovering &&
+          smooth_pwm <= rolling_pwm;
+      // At minimum effort the actuator can only add torque or coast. Cut
+      // drive at the target rather than using the overspeed margin as a bias.
+      const float coast_limit = target_mps + (at_rolling_floor ? 0.f : profile.coast_margin_mps);
+      if (target_mps == 0.f || loaded_rate_mps > coast_limit) {
         if (speed_update) integral *= 0.8f;
         adaptive_effort_pwm = 0;
         traction = Traction::COASTING;
         return {};
+      }
+      if (traction == Traction::COASTING && profile.smooth_velocity) {
+        // A held estimate cannot justify reversing a coast decision after
+        // a command or synchronization update. One encoder count separates
+        // cutoff from re-entry. Zero feedback still allows restart.
+        if (!speed_update) return {};
+        const float quantum = cal.meters_per_tick / speed_dt;
+        const float resume_limit = fmaxf(0.f, coast_limit - quantum);
+        if (loaded_rate_mps > resume_limit) return {};
       }
       if (traction == Traction::COASTING && recovering &&
           profile.smooth_velocity && loaded_rate_mps > 0.f) {

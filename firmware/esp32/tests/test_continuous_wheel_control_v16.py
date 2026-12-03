@@ -38,6 +38,12 @@ def test_wheel_core(core, case):
     subprocess.run([core, case], check=True, timeout=5)
 
 
+def test_speed_hysteresis_recorded_replay(core):
+    fixture = Path(__file__).with_name("step77_6_sBSzs1_traction_replay.txt")
+    with fixture.open("rb") as inputs:
+        subprocess.run([core, "speed_hysteresis_replay"], stdin=inputs, check=True, timeout=5)
+
+
 def test_legacy_motion_and_guard_implementations_retained():
     old, new = sketch(V15), sketch(V16)
     for name in ("setDrivePwm", "stopMotors", "brakeMotorsWithTrace",

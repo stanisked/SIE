@@ -1,6 +1,7 @@
 #include <cassert>
 #include <cstring>
 #include <initializer_list>
+#include <iostream>
 
 #include "continuous_wheel_control.h"
 #include "continuous_traction_trace.h"
@@ -983,6 +984,46 @@ void low_speed_stall() {
   rig.checkBrake("WHEEL_PROGRESS_MISSING");
 }
 
+// Fixed-feedback sBSzs1 replay. It checks control decisions and does not
+// simulate how a changed PWM would affect vehicle dynamics.
+void speed_hysteresis_replay() {
+  auto profile = loaded;
+  profile.right.rolling_min_pwm = profile.left.rolling_min_pwm = 170;
+  profile.start_pwm = 210;
+  profile.smooth_velocity = true;
+  Rig rig(&profile);
+  rig.powered_output = true;
+  rig.enter();
+  rig.arm();
+  struct TransitionCount {
+    unsigned resumes = 0;
+    bool seen_drive = false;
+    bool driving = false;
+
+    void observe(Drive::WheelOutput output) {
+      const bool next = output.mode == Pins::DRIVE;
+      assert(next ? output.pwm >= 170 && output.pwm <= 235 : output.pwm == 0);
+      if (next && seen_drive && !driving) ++resumes;
+      seen_drive |= next;
+      driving = next;
+    }
+  } right, left;
+  int rt, lt, dr, dl;
+  unsigned frames = 0;
+  while (std::cin >> rt >> lt >> dr >> dl) {
+    rig.targets(rt, lt);
+    rig.tick(20, dr, dl);
+    assert(rig.drive.mode() == Mode::ARMED);
+    right.observe(rig.drive.output().right);
+    left.observe(rig.drive.output().left);
+    ++frames;
+  }
+  assert(frames == 148);
+  assert(right.resumes == 2 && left.resumes == 4);
+  rig.drive.priorityStop(rig.now);
+  rig.checkBrake("STOP_REQUESTED");
+}
+
 void traction_trace() {
   auto profile = loaded;
   profile.start_pwm = 210;
@@ -1068,6 +1109,7 @@ int main(int argc, char **argv) {
   else if (std::strcmp(test, "smooth_velocity") == 0) smooth_velocity_control();
   else if (std::strcmp(test, "low_speed_approach") == 0) low_speed_approach();
   else if (std::strcmp(test, "low_speed_stall") == 0) low_speed_stall();
+  else if (std::strcmp(test, "speed_hysteresis_replay") == 0) speed_hysteresis_replay();
   else if (std::strcmp(test, "traction_trace") == 0) traction_trace();
   else return 2;
 }
