@@ -312,9 +312,11 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     def ready():
         actions = dict(get_action_names_and_types(check))
         local = check.grids.get(costmap.TOPIC)
-        if not local or not any(value != 255 for value in local["data"]) or not controller.input_is_fresh(
+        if not local or not controller.input_is_fresh(
                 check.grid_receipt_s[costmap.TOPIC], local["stamp_ns"], time.monotonic(), binding.ros_now(),
                 controller.COSTMAP_MAX_AGE_S):
+            return False
+        if not supervised and all(value == 255 for value in local["data"]):
             return False
         routes = verify_graph(check)
         if (routes is None or planner.COSTMAP not in check.grids
@@ -335,7 +337,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     slam.json_file(evidence / "graph_active.json", planner.graph(check))
     if supervised:
         from .step77_4_motion import exercise
-        exercise(check, owner, pump, report, footprint, verify_graph)
+        exercise(check, owner, pump, report, verify_graph)
     check.collect = False
     # Resolve the trailing scans at their original timestamps while writers run.
     require(pump(max(2, tf_timeout) + 1, lambda: all(

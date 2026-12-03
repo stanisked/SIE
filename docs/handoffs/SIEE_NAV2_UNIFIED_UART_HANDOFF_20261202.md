@@ -216,6 +216,33 @@ Physical LD19 acquisition time remains UNKNOWN.
 physical stopping were outside Step 77.3. General navigation admission
 and powered-motion authorization remain false.
 
+## Step 77.5 — session-authorized navigation
+
+Use the existing staged launcher on the laptop.
+
+```bash
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh nav2-supervised-motion
+```
+
+Run the printed command in the Pi ROS shell for an operator-authorized
+session. Inspect the test area for obstacles below the LD19 scan plane
+and keep the independent traction cutoff within reach. Enter `START`
+once. Use the live map to select a `GOAL x y yaw` in metres and radians.
+Each goal requests a fresh Nav2 plan, and a successful result is passed
+to FollowPath. A planning refusal or a terminal controller failure
+returns to goal selection in the same graph, after verified STOP and
+settling if the controller was engaged. No goal count, route length or
+mission deadline is imposed. There is no automatic same-goal retry or
+apartment exploration goal producer in this launcher.
+
+Use `CANCEL`, `STOP` or Ctrl+C to end the session. Use the independent
+cutoff immediately when physical stopping is uncertain. UART, TF, scan
+and feedback failures remain execution faults. Native Nav2 collision
+checking and UNKNOWN policies stay configured. Plan and controller
+outcomes are journaled to `navigation_goals.jsonl`. Historical failures
+below remain on record. Software verification alone does not qualify
+physical motion or stopping.
+
 ## Step 77.4 — supervised live Nav2 motion
 
 **DECISION — scope.** Reuse the Step 77.3 integrated stack. The laptop
