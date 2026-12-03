@@ -20,7 +20,7 @@ NS = 1_000_000_000
 class CommandTrace:
     """Bounded handoff to a background JSONL writer. Trace loss is harmless."""
 
-    def __init__(self, path, capacity=4096):
+    def __init__(self, path, capacity=4096, *, goal_checker_frame=None):
         self.items = deque()
         self.capacity = capacity
         self.lock = Lock()
@@ -28,6 +28,8 @@ class CommandTrace:
         self.drops = 0
         self.error = None
         self.publisher_error = None
+        self.goal_checker_frame = goal_checker_frame
+        self.goal_check_sequence = self.goal_check_drops = 0
         self.publisher_sequence = self.publisher_drops = 0
         self.address = None
         self.directory = None
@@ -61,6 +63,7 @@ class CommandTrace:
         try:
             with path.open("x") as handle:
                 while True:
+                    closing = self.done.is_set()
                     with self.lock:
                         batch, self.items = self.items, deque()
                     for row in batch:
@@ -68,24 +71,31 @@ class CommandTrace:
                     if self.socket is not None:
                         for _ in range(self.capacity):
                             try:
-                                raw = self.socket.recv(512)
+                                raw = self.socket.recv(1024)
                             except BlockingIOError:
                                 break
                             try:
                                 row = json.loads(raw)
                                 seq = row["trace_sequence"]
-                                if row["event"] != "nav2_publication" or type(seq) is not int:
+                                event = row["event"]
+                                if event not in {"nav2_publication", "nav2_goal_check"} or type(seq) is not int:
                                     continue
                             except (ValueError, KeyError, TypeError):
                                 continue
-                            if seq > self.publisher_sequence:
+                            if event == "nav2_publication" and seq > self.publisher_sequence:
                                 self.publisher_drops += seq - self.publisher_sequence - 1
                                 self.publisher_sequence = seq
+                            elif event == "nav2_goal_check":
+                                row["frame"] = self.goal_checker_frame
+                                # The Jazzy GoalChecker call takes headerless Pose arguments.
+                                row["pose_stamp_provenance"] = "HEADERS_NOT_PASSED_BY_NAV2"
+                                if seq > self.goal_check_sequence:
+                                    self.goal_check_drops += seq - self.goal_check_sequence - 1
+                                    self.goal_check_sequence = seq
                             handle.write(json.dumps(row) + "\n")
-                    if self.done.wait(.05):
-                        with self.lock:
-                            if not self.items:
-                                break
+                    if closing:
+                        break
+                    self.done.wait(.05)
         except (OSError, ValueError) as exc:
             self.error = str(exc)
 

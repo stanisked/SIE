@@ -65,6 +65,32 @@ def localization(check):
     return (*position[:2], planner.planar_yaw(planner.xyzw(pose.rotation))), stamp
 
 
+def trace_stopped_pose(check, goal_index, goal, state):
+    trace = getattr(check, "motion_trace", None)
+    if trace is None:
+        return
+    stamp = check.last_encoder_stamp
+    frames = {}
+    for frame in ("odom", "map"):
+        requested = Time(nanoseconds=stamp) if stamp is not None else Time()
+        try:
+            row = check.tf_buffer.lookup_transform(frame, "base_link", requested)
+            resolution = "ENCODER_STAMP" if stamp is not None else "LATEST_NO_ENCODER_STAMP"
+        except TransformException as exc:
+            resolution = "LATEST_AFTER_EXACT_LOOKUP_FAILED"
+            try:
+                row = check.tf_buffer.lookup_transform(frame, "base_link", Time())
+            except TransformException as latest_exc:
+                frames[frame] = {"unavailable": str(latest_exc), "exact_lookup_error": str(exc)}
+                continue
+        frames[frame] = {"resolution": resolution, "stamp_ns": slam.stamp_ns(row.header.stamp),
+                         "position_m": planner.xyz(row.transform.translation),
+                         "orientation_xyzw": planner.xyzw(row.transform.rotation)}
+    trace.emit("post_stop_pose", goal_index=goal_index, requested_goal_map=goal,
+               expected_encoder_stamp_ns=stamp, boot_session_id=state.get("boot_session_id"),
+               stop_epoch=state.get("epoch"), poses=frames)
+
+
 def wait_future(pump, future, seconds, reason):
     require(pump(seconds, future.done), reason)
     return future.result()
@@ -235,6 +261,7 @@ def exercise(check, owner, pump, report, verify_graph):
             return ready()
         return pump(seconds, poll)
 
+    active_goal = None
     try:
         require(active_pump(5, plan.server_is_ready), "COMPUTE_PATH_TO_POSE_UNAVAILABLE")
         with (check.evidence / "navigation_goals.jsonl").open("x") as journal:
@@ -273,16 +300,24 @@ def exercise(check, owner, pump, report, verify_graph):
                 require(paths and paths[0].header.frame_id == "map" and paths[0].poses,
                         "INVALID_NAV2_PATH_PAYLOAD")
                 report.pop("follow_path", None)
+                goal_index = report["submitted_goals"] + 1
+                active_goal = (goal_index, goal)
+                trace = getattr(check, "motion_trace", None)
+                if trace is not None:
+                    trace.emit("follow_path_trace_start", goal_index=goal_index, requested_goal_map=goal,
+                               path_stamp_ns=slam.stamp_ns(paths[0].header.stamp))
                 try:
                     outcome = execute_follow_path(check, owner, active_pump, report, action, paths[0], guard)
                     if owner.claim_attempted:
                         report["post_stop_controller"] = settle(owner, active_pump)
+                        trace_stopped_pose(check, goal_index, goal, report["post_stop_controller"])
                 except (ValueError, RuntimeError, OSError) as exc:
                     record(journal, {"event": "FOLLOW_PATH_INTERRUPTED", "goal": goal, "reason": str(exc),
                                      "stop_reason": report.get("stop_request_reason")})
                     raise
                 record(journal, {"event": "FOLLOW_PATH_RESULT", "goal": goal, "outcome": outcome,
                                  "action": report.get("follow_path"), "stop": report.get("post_stop_controller")})
+                active_goal = None
                 print(f"{outcome}. Choose another goal or CANCEL.", flush=True)
     except OperatorCancel:
         report["motion_outcome"] = "OPERATOR_CANCELLED"
@@ -290,6 +325,8 @@ def exercise(check, owner, pump, report, verify_graph):
             require(report.get("priority_stop_verified"), "CANCEL_STOP_UNVERIFIED")
             require(report.get("follow_path_cancel_acknowledged") is not False, "FOLLOW_PATH_CANCEL_UNVERIFIED")
             report["post_stop_controller"] = settle(owner, pump)
+            if active_goal is not None and report["submitted_goals"] == active_goal[0]:
+                trace_stopped_pose(check, *active_goal, report["post_stop_controller"])
     finally:
         print("Session ended. Disconnect traction power with the independent cutoff.", flush=True)
         action.destroy()

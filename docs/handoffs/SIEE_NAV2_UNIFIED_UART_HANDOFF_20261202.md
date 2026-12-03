@@ -536,3 +536,31 @@ each physical jerk. The suggested approach-distance value is a
 candidate to review against stopping error, not a qualified setting.
 This commit changes no RPP, goal tolerance, firmware, geometry,
 calibration or UART execution parameters. No tests were run on the Pi.
+
+### Step 77.5 — spatial localization evidence
+
+The supervised launcher adds numeric `map → odom` and
+`odom → base_link` records to `navigation_command_trace.jsonl` using
+the existing TF observer. The TF header stamp and host receipt time
+are kept separately. Authority remains auditable through the existing
+native GID journal.
+
+Nav2 Jazzy does not publish both input poses to the goal decision.
+The existing optional native trace library now observes the call to
+the installed SimpleGoalChecker, forwards both arguments unchanged,
+and records the returned verdict, both numeric poses, XY distance and
+wrapped absolute yaw error. The frame is taken from the effective
+controller costmap configuration. The Jazzy checker takes headerless
+poses, so the trace carries the call's monotonic time and explicitly
+labels pose header stamps as unavailable. Qualification reports
+record the goal-check sequence and gaps separately from command
+publication coverage. Zero goal-check records means decision inputs
+were unobserved, even if the existing command publication hook worked.
+
+`follow_path_trace_start` links the per-goal trace window to the
+requested map goal and Path stamp. `post_stop_pose` records map and
+odom estimates after confirmed STOP and encoder settle, including
+operator cancellation of an active goal when settle is confirmed.
+The lookup first uses the last encoder stamp. Any latest-TF fallback
+or missing frame is labelled with its provenance. These pose
+observations never gate motion or change a Nav2 action result.

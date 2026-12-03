@@ -213,3 +213,30 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
     assert rows[0]["event"] == "GOAL_DEFERRED"
     assert [row["outcome"] for row in rows if row["event"] == "FOLLOW_PATH_RESULT"] == [
         "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT", "FOLLOW_PATH_SUCCEEDED"]
+
+
+def test_stopped_pose_trace_preserves_lookup_stamps_and_reports_missing_frame():
+    from geometry_msgs.msg import TransformStamped
+
+    rows = []
+    calls = []
+
+    def lookup(frame, child, time):
+        calls.append((frame, child, time.nanoseconds))
+        if frame == "map":
+            raise motion.TransformException("no map transform")
+        row = TransformStamped()
+        row.header.stamp.nanosec = 123
+        row.transform.translation.x = .42
+        row.transform.rotation.w = 1.
+        return row
+
+    check = SimpleNamespace(last_encoder_stamp=123, tf_buffer=SimpleNamespace(lookup_transform=lookup),
+                            motion_trace=SimpleNamespace(emit=lambda kind, **fields: rows.append((kind, fields))))
+    motion.trace_stopped_pose(check, 3, (0., 0., 0.), {"epoch": 5})
+    event, fields = rows[0]
+    assert event == "post_stop_pose" and fields["goal_index"] == 3 and fields["stop_epoch"] == 5
+    assert fields["poses"]["odom"]["stamp_ns"] == 123
+    assert fields["poses"]["odom"]["position_m"][0] == .42
+    assert "unavailable" in fields["poses"]["map"]
+    assert calls == [("odom", "base_link", 123), ("map", "base_link", 123), ("map", "base_link", 0)]

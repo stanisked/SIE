@@ -190,3 +190,22 @@ def test_supervised_navigation_counts_native_angular_progress(tmp_path):
     }
     assert {k: v for k, v in old.items() if k != "progress_checker"} == {
         k: v for k, v in new.items() if k != "progress_checker"}
+
+
+def test_spatial_trace_preserves_tf_header_and_numeric_values():
+    from geometry_msgs.msg import TransformStamped
+    from types import SimpleNamespace
+    from tools.diagnostics import step77_3_nav2 as live
+
+    row = TransformStamped()
+    row.header.stamp.sec, row.header.stamp.nanosec = 15, 123
+    row.transform.translation.x = -.3
+    row.transform.rotation.z, row.transform.rotation.w = .6, .8
+    events = []
+    trace = SimpleNamespace(emit=lambda event, **fields: events.append((event, fields)))
+    live.motion_transform(trace, row, ("map", "odom"), 42)
+    event, fields = events[0]
+    assert event == "spatial_tf" and (fields["parent"], fields["child"]) == ("map", "odom")
+    assert fields["stamp_ns"] == 15_000_000_123 and fields["receipt_monotonic_ns"] == 42
+    assert tuple(fields["translation_m"]) == (-.3, 0., 0.)
+    assert tuple(fields["rotation_xyzw"]) == (0., 0., .6, .8)

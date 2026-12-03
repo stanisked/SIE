@@ -369,18 +369,20 @@ def test_runtime_trace_records_native_publisher_and_counts_overflow(tmp_path, mo
     monkeypatch.setattr(nav2.socket, "socket", lambda *args: SimpleNamespace(
         bind=lambda _: None, recv=recv, close=lambda: None))
     path = tmp_path / "trace.jsonl"
-    trace = nav2.CommandTrace(path, capacity=2)
+    trace = nav2.CommandTrace(path, capacity=2, goal_checker_frame="odom")
     try:
         # Simulate contention with the writer: the producer must return.
         with trace.lock:
             trace.emit("lost")
         datagrams.append(b'{"event":"nav2_publication","trace_sequence":2}')
+        datagrams.append(b'{"event":"nav2_goal_check","trace_sequence":1,"reached":true}')
         trace.emit("nav2_callback", source_stamp_ns=123)
     finally:
         trace.close()
     assert trace.drops == 1 and trace.publisher_drops == 1
     rows = [json.loads(line) for line in path.read_text().splitlines()]
-    assert {row["event"] for row in rows} == {"nav2_publication", "nav2_callback"}
+    assert {row["event"] for row in rows} == {"nav2_publication", "nav2_callback", "nav2_goal_check"}
+    assert next(row for row in rows if row["event"] == "nav2_goal_check")["frame"] == "odom"
 
 
 def test_continuous_commands_leave_slots_for_status_and_due_feedback(monkeypatch):

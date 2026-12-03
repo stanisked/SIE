@@ -67,6 +67,13 @@ class MotorOffSession(Session):
         return super().request(phase, operation, *args)
 
 
+def motion_transform(trace, row, edge, receipt_ns):
+    trace.emit("spatial_tf", parent=edge[0], child=edge[1],
+               stamp_ns=slam.stamp_ns(row.header.stamp), receipt_monotonic_ns=receipt_ns,
+               translation_m=planner.xyz(row.transform.translation),
+               rotation_xyzw=planner.xyzw(row.transform.rotation))
+
+
 class Observer(slam.Check):
     def __init__(self, mount, evidence):
         super().__init__("step77_3", mount, evidence, None, native_tf_audit=True, node_name=NODE)
@@ -78,9 +85,20 @@ class Observer(slam.Check):
         self.live_map = None
         self.last_disarmed_velocity = None
         self.last_encoder_stamp = None
+        self.motion_trace = None
         qos = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         for topic in (costmap.TOPIC, planner.COSTMAP):
             self.create_subscription(Costmap, topic, partial(self.grid, topic), qos)
+
+    def on_tf(self, message, info):
+        super().on_tf(message, info)
+        if self.motion_trace is None:
+            return
+        receipt_ns = time.monotonic_ns()
+        for row in message.transforms:
+            edge = row.header.frame_id, row.child_frame_id
+            if edge in (slam.MAP_EDGE, slam.ODOM_EDGE):
+                motion_transform(self.motion_trace, row, edge, receipt_ns)
 
     def grid(self, topic, message):
         self.grids[topic] = planner.raw_costmap(message)
@@ -212,7 +230,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     require(params["uart_timeout_s"] == 0.25, "UART_TIMEOUT_CONFIG_MISMATCH")
     profile = yaml.safe_load((evidence / "robot_geometry_footprint_v2.json").read_text())
     footprint = planner.Footprint(profile["physical_footprint"]["vertices_xy_m"])
-    _, controller_yaml = controller.settings(
+    controller_config, controller_yaml = controller.settings(
         evidence, profile,
         ld19_expected_update_s=LD19_EXPECTED_UPDATE_S if supervised else None,
         progress_angle_rad=NAVIGATION_PROGRESS_ANGLE_RAD if supervised else None)
@@ -251,16 +269,23 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     report["wheel_odometry_config_sha256"] = sha256(wheel_path)
     report["encoder_valid_estimates"] = 0
 
-    trace = CommandTrace(evidence / "navigation_command_trace.jsonl") if supervised else None
+    trace = None
+    if supervised:
+        costmap_frame = controller_config[costmap.OWNER]["ros__parameters"]["global_frame"]
+        trace = CommandTrace(evidence / "navigation_command_trace.jsonl", goal_checker_frame=costmap_frame)
+        check.motion_trace = trace
 
     trace_library = os.environ.get("SIE_NAV2_TRACE_LIBRARY") if trace and trace.socket else None
 
     def close_trace():
+        check.motion_trace = None
         trace.close()
         report["command_trace"] = {"dropped": trace.drops, "error": trace.error,
                                    "publisher_socket_error": trace.publisher_error,
                                    "publisher_sequence": trace.publisher_sequence,
                                    "publisher_sequence_gaps": trace.publisher_drops,
+                                   "goal_check_sequence": trace.goal_check_sequence,
+                                   "goal_check_sequence_gaps": trace.goal_check_drops,
                                    "publisher_evidence": "RCL_PUBLISH" if trace.publisher_sequence
                                    else "DDS_METADATA_FOR_RECEIVED_SAMPLES"}
 
