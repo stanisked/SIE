@@ -5,6 +5,7 @@ from collections import Counter
 from contextlib import ExitStack
 from dataclasses import asdict, fields, is_dataclass
 from functools import partial
+import json
 import os
 from pathlib import Path
 import signal
@@ -63,6 +64,9 @@ class Observer(slam.Check):
         self.grids = {}
         self.grid_receipt_s = {}
         self.velocity = Counter()
+        self.live_map = None
+        self.last_disarmed_velocity = None
+        self.last_encoder_stamp = None
         qos = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         for topic in (costmap.TOPIC, planner.COSTMAP):
             self.create_subscription(Costmap, topic, partial(self.grid, topic), qos)
@@ -71,10 +75,23 @@ class Observer(slam.Check):
         self.grids[topic] = planner.raw_costmap(message)
         self.grid_receipt_s[topic] = time.monotonic()
 
+    def on_map(self, message):
+        count = len(self.map_summaries)
+        super().on_map(message)
+        if len(self.map_summaries) > count:
+            self.live_map = {
+                **self.map_summaries[-1], "data": list(message.data),
+                "origin": {"position_m": planner.xyz(message.info.origin.position),
+                           "orientation_xyzw": planner.xyzw(message.info.origin.orientation)},
+            }
+
     def update_scan_tf(self, timeout):
         now = time.monotonic_ns()
         for stamp, row in reversed(self.scans.items()):
             age = (now - row["receipt_monotonic_ns"]) / slam.NS
+            if (age > max(2, timeout) and row["input_tf"] is not None
+                    and (row["map_tf"] or row.get("map_tf_expired"))):
+                break
             at = Time(nanoseconds=stamp)
             for key, target, horizon in (("input_tf", "odom", timeout), ("map_tf", "map", 2)):
                 if row[key] == "AVAILABLE" or row[key] is True or row.get(key + "_expired"):
@@ -176,7 +193,8 @@ def activate(check, processes, started, lifecycle, pump, label, owner, command):
                        lifecycle[owner], owner=owner, pump=pump)
 
 
-def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_timeout, native, ld19):
+def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_timeout, native, ld19,
+                  *, supervised=False):
     source, evidence = slam.ROOT, check.evidence
     wheel_path = source / ODOMETRY_CONFIG
     params = yaml.safe_load(wheel_path.read_text())["sie_wheel_odometry"]["ros__parameters"]
@@ -211,8 +229,9 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     attempts = stack.enter_context((evidence / "uart_attempts.jsonl").open("x"))
     events = stack.enter_context((evidence / "unified_uart.jsonl").open("x"))
     fd = stack.enter_context(uart.open_uart(PORT, STATE_DIR))
-    session = MotorOffSession(fd, attempts)
-    report["uart_operations"] = session.operations
+    session = Session(fd, attempts) if supervised else MotorOffSession(fd, attempts)
+    if not supervised:
+        report["uart_operations"] = session.operations
     report["uart_owners_active"] = sorted(uart.owners(PORT.resolve(strict=True)))
     require(report["uart_owners_active"] == [os.getpid()], "UNIFIED_UART_OWNERSHIP_UNVERIFIED")
     report["wheel_odometry_config_sha256"] = sha256(wheel_path)
@@ -222,14 +241,25 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         record(events, {"event": event, **{key: asdict(value) if is_dataclass(value) else value
                                             for key, value in details.items()}})
         if event == "sample":
-            require(details["sample"].controller_state in {"READY", "BRAKING", "COASTING"},
-                    "ENCODER_CONTINUOUS_STATE_NOT_DISARMED")
+            if not supervised:
+                require(details["sample"].controller_state in {"READY", "BRAKING", "COASTING"},
+                        "ENCODER_CONTINUOUS_STATE_NOT_DISARMED")
             report["encoder_valid_estimates"] += details["update"].estimate is not None
+            if details["update"].estimate is not None:
+                check.last_encoder_stamp = details["attempt"].ros_receipt_ns
+                estimate = details["update"].estimate
+                if supervised and owner.armed and (estimate.linear_x or estimate.angular_z):
+                    report["moving_encoder_estimates"] += 1
         if event == "nav2_velocity_not_offered":
             velocity = details["source"]
+            check.last_disarmed_velocity = velocity
             check.velocity["zero" if (velocity.linear_x, velocity.angular_z) == (0, 0) else "nonzero"] += 1
-            if check.velocity["nonzero"]:
+            if not supervised and check.velocity["nonzero"]:
                 check.refuse("UNEXPECTED_NONZERO_NAV2_OUTPUT")
+        if event == "target_delivered":
+            report["delivered_velocity_commands"] += 1
+            if any(details["targets"]):
+                report["nonzero_velocity_commands"] += 1
         if event == "nav2_integration_refused":
             check.refuse(details["reason"])
 
@@ -240,6 +270,9 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         acquisition_hz=params["acquisition_hz"], max_interval_us=round(params["max_sample_interval_s"] * 1e6),
         emit=emit, command_topic=CMD)
     owner = binding.owner
+    report["delivered_velocity_commands"] = 0
+    report["nonzero_velocity_commands"] = 0
+    report["moving_encoder_estimates"] = 0
     check.binding = binding
     report["boot_session_id"] = owner.initialize()
     report["controller_preflight"] = verify_disarmed(owner)
@@ -265,8 +298,15 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
                                                footprint)
     activate(check, processes, started, lifecycle, pump, "planner", planner.PLANNER,
              [executable("nav2_planner", "planner_server"), "--ros-args", "--params-file", str(planner_yaml)])
+    follow_topic = controller.ACTION
+    remap = []
+    if supervised:
+        from .step77_4_motion import FOLLOW_PATH
+        follow_topic = FOLLOW_PATH
+        remap = ["-r", f"follow_path:={follow_topic}"]
     activate(check, processes, started, lifecycle, pump, "controller", controller.OWNER,
              [executable("nav2_controller", "controller_server"), "--ros-args", "-r", f"cmd_vel:={CMD}",
+              *remap,
               "--params-file", str(controller_yaml)])
 
     def ready():
@@ -278,7 +318,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
             return False
         routes = verify_graph(check)
         if (routes is None or planner.COSTMAP not in check.grids
-                or actions.get(controller.ACTION) != ["nav2_msgs/action/FollowPath"]
+                or actions.get(follow_topic) != ["nav2_msgs/action/FollowPath"]
                 or actions.get("/compute_path_to_pose") != ["nav2_msgs/action/ComputePathToPose"]
                 or not any(row["map_tf"] and row["input_tf"] == "AVAILABLE" for row in check.scans.values())):
             return False
@@ -293,6 +333,9 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     slam.json_file(evidence / "local_costmap.json", local)
     slam.json_file(evidence / "global_costmap.json", check.grids[planner.COSTMAP])
     slam.json_file(evidence / "graph_active.json", planner.graph(check))
+    if supervised:
+        from .step77_4_motion import exercise
+        exercise(check, owner, pump, report, footprint, verify_graph)
     check.collect = False
     # Resolve the trailing scans at their original timestamps while writers run.
     require(pump(max(2, tf_timeout) + 1, lambda: all(
@@ -303,10 +346,11 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         check.remember_tf_endpoints(topic)
 
 
-def run(evidence, native, *, traction_power_disconnected):
-    require(traction_power_disconnected, "TRACTION_POWER_DISCONNECT_NOT_CONFIRMED")
+def run(evidence, native, *, traction_power_disconnected, supervised=False):
+    require(traction_power_disconnected != supervised, "TRACTION_POWER_DISCONNECT_NOT_CONFIRMED")
     report = {"result": "BLOCKED", "evidence": str(evidence), "navigation_admitted": False,
-              "powered_motion_authorized": False, "traction_power_disconnected_operator_attestation": True,
+              "powered_motion_authorized": False, "supervised_physical_trial": supervised,
+              "traction_power_disconnected_operator_attestation": traction_power_disconnected,
               "physical_ld19_acquisition_time": "UNKNOWN", "submitted_goals": 0, "lifecycle": {},
               "ld19_header_provenance": "DRIVER_CONVERSION_HOST_ROS_TIME",
               "tf_attribution": "RCLCPP_MESSAGE_INFO", "refusal_reasons": []}
@@ -328,7 +372,8 @@ def run(evidence, native, *, traction_power_disconnected):
         report["lifecycle"] = {name: [] for name in (slam.MAPPER, planner.PLANNER, controller.OWNER)}
         with ExitStack() as stack:
             try:
-                setup_and_run(check, processes, stack, started, report, mapper_yaml, timeout, native, ld19_command())
+                setup_and_run(check, processes, stack, started, report, mapper_yaml, timeout, native, ld19_command(),
+                              supervised=supervised)
             finally:
                 check.collect = False
                 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -341,7 +386,9 @@ def run(evidence, native, *, traction_power_disconnected):
                 binding = getattr(check, "binding", None)
                 if binding is not None:
                     try:
-                        if binding.owner.claim_attempted:
+                        if report.get("priority_stop_verified"):
+                            report["cleanup_stop_observed"] = True
+                        elif binding.owner.claim_attempted:
                             require(binding.owner.cleanup(), "CONTINUOUS_CLEANUP_STOP_UNVERIFIED")
                             report["cleanup_stop_observed"] = True
                         else:
@@ -396,6 +443,9 @@ def run(evidence, native, *, traction_power_disconnected):
             except ERRORS as exc:
                 refusal.append(f"DEVICE_RELEASE_UNVERIFIED:{exc}")
     report["result"] = "PASS" if not refusal else "FAIL" if report["shutdown"] else "BLOCKED"
+    if supervised and (evidence / "uart_attempts.jsonl").is_file():
+        with (evidence / "uart_attempts.jsonl").open() as journal:
+            report["uart_operations"] = dict(Counter(json.loads(line)["operation"] for line in journal))
     slam.json_file(evidence / "qualification.json", report)
     files = sorted(path for path in evidence.rglob("*") if path.is_file() and path.name != "SHA256SUMS.txt")
     (evidence / "SHA256SUMS.txt").write_text(
@@ -408,7 +458,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidence", type=Path)
     parser.add_argument("native_tf_audit", type=Path)
-    parser.add_argument("--traction-power-disconnected", action="store_true", required=True)
+    mode = parser.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--traction-power-disconnected", action="store_true")
+    mode.add_argument("--supervised-nav2-motion", action="store_true")
     args = parser.parse_args()
     require(os.environ.get("ROS_DISTRO") == "jazzy", "ROS_JAZZY_REQUIRED")
 
@@ -418,7 +470,7 @@ def main():
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, terminate)
     return run(args.evidence.resolve(strict=True), args.native_tf_audit.resolve(strict=True),
-               traction_power_disconnected=args.traction_power_disconnected)
+               traction_power_disconnected=args.traction_power_disconnected, supervised=args.supervised_nav2_motion)
 
 
 if __name__ == "__main__":

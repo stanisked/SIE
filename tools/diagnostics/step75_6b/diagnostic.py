@@ -229,14 +229,21 @@ def pose_message(stamp, pose):
     return msg
 
 
-def submit(node, action, start, goal, kind, *, start_stamp=None):
+def submit(node, action, start, goal, kind, *, start_stamp=None, pump=None, on_path=None):
+    def wait(future, seconds, phase):
+        if pump is None:
+            return await_future(node, future, seconds, phase)
+        if not pump(seconds, future.done):
+            raise RuntimeError(f"TIMEOUT:{phase}")
+        return future.result()
+
     request = ComputePathToPose.Goal()
     stamp = node.get_clock().now().to_msg()
     request.start = pose_message(start_stamp or stamp, start)
     request.goal = pose_message(stamp, goal)
     request.use_start = True
     request.planner_id = "GridBased"
-    handle = await_future(node, action.send_goal_async(request), 5, kind + "_goal_response")
+    handle = wait(action.send_goal_async(request), 5, kind + "_goal_response")
     row = {"kind": kind, "accepted": handle.accepted, "start": start, "goal": goal,
            "request_stamp_ns": stamp.sec * 1_000_000_000 + stamp.nanosec, "planner_id": request.planner_id}
     if start_stamp is not None:
@@ -244,11 +251,13 @@ def submit(node, action, start, goal, kind, *, start_stamp=None):
     if not handle.accepted:
         return row
     try:
-        response = await_future(node, handle.get_result_async(), 10, kind + "_result")
+        response = wait(handle.get_result_async(), 10, kind + "_result")
     except RuntimeError:
-        await_future(node, handle.cancel_goal_async(), 3, kind + "_cancel")
+        wait(handle.cancel_goal_async(), 3, kind + "_cancel")
         raise
     result = response.result
+    if on_path is not None:
+        on_path(result.path)
     row.update(status=response.status, error_code=result.error_code, error_msg=result.error_msg,
                planning_time_ns=result.planning_time.sec * 1_000_000_000 + result.planning_time.nanosec,
                path_frame=result.path.header.frame_id,

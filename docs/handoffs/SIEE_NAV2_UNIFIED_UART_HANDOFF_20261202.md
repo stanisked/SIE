@@ -216,6 +216,69 @@ Physical LD19 acquisition time remains UNKNOWN.
 physical stopping were outside Step 77.3. General navigation admission
 and powered-motion authorization remain false.
 
+## Step 77.4 — supervised live Nav2 motion
+
+**DECISION — scope.** Reuse the Step 77.3 integrated stack. The laptop
+command only stages the committed archive and prints the command for
+the current Pi ROS shell. No change to firmware, Velocity Smooth,
+calibration, wheel geometry, ROS discovery, or general motion and
+navigation admission.
+
+```bash
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh nav2-supervised-motion
+```
+
+1. Keep traction power disconnected during preparation. Use a supervised
+   test area with unobstructed space around the selected route. Inspect the
+   floor and the entire cart envelope for obstacles below the LD19 plane,
+   including cables, thresholds and low furniture. Keep the independent
+   physical traction cutoff in reach throughout the trial.
+2. Run the printed Pi command. The stack starts disarmed. Use the live
+   map in RViz or inspect `goal_review.svg` and the printed map origin
+   and scale. Enter `GOAL x y yaw` in metres and radians in `map`.
+   The live Nav2 Planner computes the path. Review `reviewed_path.svg`
+   and confirm the full route and turning area are physically clear.
+   The runner refuses a route through occupied, unknown or out-of-map
+   footprint cells, including the turns. A route refusal leaves the
+   cart disarmed.
+3. Use `DRIVE` only after reviewing the route, clearing the test area,
+   and confirming the independent cutoff is available. The supervisor
+   revalidates the live map, controller inputs and route. The existing
+   owner claims continuous mode if needed. FollowPath may start
+   publishing while the cart is disarmed. A valid current Nav2 command
+   and quiet feedback permit explicit arm. Only subsequent fresh
+   post-arm commands can reach `CVEL_V1`.
+4. Stay within immediate reach of the cutoff. For a cancellation,
+   type `CANCEL` followed by Enter or press Ctrl+C. Priority STOP
+   runs before waiting for the FollowPath cancel response. Use the
+   physical cutoff immediately if safe stopping is uncertain. On
+   success the same STOP path runs after the action result. The host
+   checks the controller state and quiet encoder feedback. Type
+   `STOPPED` only after independently observing physical rest and
+   disconnecting traction power. That entry is an operator attestation.
+
+The supervisor keeps the original measured input freshness checks and
+checks the live local costmap, scan-time TF and localization during the
+goal. The existing controller supplies obstacle checking. The selected
+goal, cancellation or loss of required evidence ends motion. There is
+no added mission distance, segment or elapsed-time limit. Startup,
+planning, service and stopping observation timeouts remain scoped to
+their operations. Raw LD19 remains active for Mount v2.
+
+**FACT — outputs.** The private `step77_4_nav2.*` evidence directory
+includes the map, reviewed path, action outcomes, original stamps,
+UART/encoder journals, scan and native TF coverage, verified STOP
+status and the operator's physical rest/cutoff attestation. Validate
+the saved run with `sha256sum -c --strict SHA256SUMS.txt`.
+
+**HYPOTHESIS.** The accepted Step 77.3 graph should support the real
+Planner-to-Controller action chain. The local action and UART mocks
+exercise the same software interface and do not establish floor
+tracking or stopping performance.
+
+**OPEN.** Pi Step 77.4, observed path tracking, and stopping under load
+remain pending. The launcher was not run on the Pi during preparation.
+
 ## Original transition prompt
 Title: SIEE | Autonomous Spatial Exploration | Nav2 + UnifiedUart | 02.12.2026.
 Prompt: Restore SIEE from GitHub using this handoff, verify current branch HEAD and last executable source. Recover Velocity Smooth baseline, navigation-first/cameras-second decision, open safety issues. Begin with the read-only interface/ownership audit above. Do not redo traction tuning, reflash, reset calibration, repeat closed experiments or start powered motion for context recovery. Work one verifiable step at a time; distinguish FACT / DECISION / HYPOTHESIS / OPEN.

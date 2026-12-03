@@ -15,22 +15,30 @@ if systemctl is-active --quiet serial-getty@ttyAMA0.service; then
   exit 1
 fi
 
+mode="${1:-nav2-unified-motor-off}"
+case "$mode" in
+  nav2-unified-motor-off) prefix=step77_3_nav2; flag=--traction-power-disconnected ;;
+  nav2-supervised-motion) prefix=step77_4_nav2; flag=--supervised-nav2-motion; test -t 0 ;;
+  *) exit 2 ;;
+esac
 root="$HOME/.local/state/sie/evidence"
 mkdir -p "$root"
-evidence="$(mktemp -d "$root/step77_3_nav2.XXXXXX")"
-printf 'Step 77.3 evidence directory: %s\n' "$evidence"
+evidence="$(mktemp -d "$root/$prefix.XXXXXX")"
+printf 'Evidence directory: %s\n' "$evidence"
 cp -- "$stage/diagnostic-commit.txt" "$stage/bundle-sha256.txt" "$evidence/"
 export ROS_LOG_DIR="$evidence/ros_log"
 cmake -S "$audit" -B "$stage/build-tf-audit" 2>&1 | tee "$evidence/tf-audit-configure.log"
 cmake --build "$stage/build-tf-audit" --target sie_tf_receipts --parallel 2 2>&1 |
   tee "$evidence/tf-audit-build.log"
 
-printf 'Confirm that traction motor power is physically disconnected. Type MOTOR-OFF to start: '
-IFS= read -r answer
-if [[ "$answer" != MOTOR-OFF ]]; then
-  printf 'Physical confirmation absent. Sensor and UART startup skipped.\n' >&2
-  exit 2
+if [[ "$mode" == nav2-unified-motor-off ]]; then
+  printf 'Confirm that traction motor power is physically disconnected. Type MOTOR-OFF to start: '
+  IFS= read -r answer
+  if [[ "$answer" != MOTOR-OFF ]]; then
+    printf 'Physical confirmation absent. Sensor and UART startup skipped.\n' >&2
+    exit 2
+  fi
 fi
 cd "$stage"
 exec /usr/bin/python3 -m tools.diagnostics.step77_3_nav2 "$evidence" \
-  "$stage/build-tf-audit/sie_tf_receipts" --traction-power-disconnected
+  "$stage/build-tf-audit/sie_tf_receipts" "$flag"
