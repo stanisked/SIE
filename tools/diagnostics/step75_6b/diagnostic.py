@@ -177,9 +177,16 @@ def await_future(node, future, seconds, phase):
     return future.result()
 
 
-def service(node, kind, name, request, seconds=5):
+def service(node, kind, name, request, seconds=5, *, pump=None):
     client = node.create_client(kind, name)
     try:
+        if pump is not None:
+            if not pump(seconds, client.service_is_ready):
+                raise RuntimeError(f"SERVICE_UNAVAILABLE:{name}")
+            future = client.call_async(request)
+            if not pump(seconds, future.done):
+                raise RuntimeError(f"TIMEOUT:{name}")
+            return future.result()
         if not client.wait_for_service(timeout_sec=seconds):
             raise RuntimeError(f"SERVICE_UNAVAILABLE:{name}")
         return await_future(node, client.call_async(request), seconds, name)
@@ -187,15 +194,15 @@ def service(node, kind, name, request, seconds=5):
         node.destroy_client(client)
 
 
-def lifecycle_state(node, *, owner=PLANNER):
-    return service(node, GetState, owner + "/get_state", GetState.Request()).current_state.id
+def lifecycle_state(node, *, owner=PLANNER, pump=None):
+    return service(node, GetState, owner + "/get_state", GetState.Request(), pump=pump).current_state.id
 
 
-def transition(node, transition_id, expected_state, journal, *, owner=PLANNER):
+def transition(node, transition_id, expected_state, journal, *, owner=PLANNER, pump=None):
     request = ChangeState.Request()
     request.transition.id = transition_id
-    changed = service(node, ChangeState, owner + "/change_state", request, seconds=12).success
-    state = lifecycle_state(node, owner=owner)
+    changed = service(node, ChangeState, owner + "/change_state", request, seconds=12, pump=pump).success
+    state = lifecycle_state(node, owner=owner, pump=pump)
     journal.append({"transition_id": transition_id, "success": changed, "state": state})
     if not changed or state != expected_state:
         raise RuntimeError(f"LIFECYCLE_TRANSITION_REFUSED:{transition_id}:{state}")

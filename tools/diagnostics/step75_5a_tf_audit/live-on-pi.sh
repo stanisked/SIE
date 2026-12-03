@@ -4,6 +4,11 @@ set -eo pipefail
 umask 077
 mode="${1:-}"
 expected_boot="${2:-}"
+if [[ "$mode" == nav2-unified-motor-off ]]; then
+  test -z "$expected_boot"
+  audit_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+  exec bash "$audit_dir/nav2-unified-on-pi.sh"
+fi
 case "$mode" in
   status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live|execution-mock-live) test -z "$expected_boot" ;;
   live|manual|global-plan) [[ -z "$expected_boot" || "$expected_boot" =~ ^[0-9A-F]{16}$ ]] || exit 2 ;;

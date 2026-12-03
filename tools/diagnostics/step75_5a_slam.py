@@ -232,9 +232,17 @@ def static_owner(mount):
     return "/" + (mount or {}).get("proposed_diagnostic_authority_node", STATIC.lstrip("/"))
 
 
+def audited_tf_edge(check, pair):
+    authorities = getattr(check, "tf_authorities", None)
+    if authorities is None:
+        return True
+    # In a shared graph, include every competing parent of a protected child.
+    return any(pair[1] == edge[1] for edges in authorities.values() for edge in edges)
+
+
 class Check(Node):
-    def __init__(self, mode, mount, evidence, expected_boot, native_tf_audit=False):
-        super().__init__(CHECK.lstrip("/"), parameter_overrides=[])
+    def __init__(self, mode, mount, evidence, expected_boot, native_tf_audit=False, *, node_name=CHECK):
+        super().__init__(node_name.lstrip("/"), parameter_overrides=[])
         self.mode = mode
         self.live = mode in LIVE_MODES
         self.manual = None
@@ -440,15 +448,19 @@ class Check(Node):
             if complete:
                 if accepted is not None and owner != accepted:
                     self.tf_conflicted_endpoints.add(key)
-                    self.refuse(f"TF_ENDPOINT_IDENTITY_CONFLICT:{topic}:{gid}:{accepted}:{owner}")
+                    if not hasattr(self, "tf_authorities"):
+                        self.refuse(f"TF_ENDPOINT_IDENTITY_CONFLICT:{topic}:{gid}:{accepted}:{owner}")
                 else:
                     resolved[gid] = owner
             current[gid] = resolved.get(gid)
         return current
 
     def attribute_tf(self, topic, pair, stamp, gid):
+        if not audited_tf_edge(self, pair):
+            return
+        authorities = getattr(self, "tf_authorities", TF_AUTHORITIES)
         expected = (static_owner(self.mount) if (topic, pair) == ("/tf_static", MOUNT_EDGE)
-                    else TF_AUTHORITIES.get(topic, {}).get(pair))
+                    else authorities.get(topic, {}).get(pair))
         if expected is None or (pair == MAP_EDGE and getattr(self, "mode", None) in LOCAL_NAV_MODES):
             self.refuse(f"UNEXPECTED_TF_EDGE:{topic}:{pair}")
             return
@@ -460,6 +472,8 @@ class Check(Node):
             self.refuse(f"MULTIPLE_TF_AUTHORITIES:{pair}")
             return
         if (topic, gid) in self.tf_conflicted_endpoints:
+            if hasattr(self, "tf_authorities"):
+                self.refuse(f"TF_ENDPOINT_IDENTITY_CONFLICT:{topic}:{gid}")
             return
         owner = self.tf_endpoints[topic].get(gid)
         if owner is None:
@@ -480,7 +494,10 @@ class Check(Node):
         gid = bytes(gid_info["data"]).hex() if isinstance(gid_info, dict) else None
         for transform in message.transforms:
             pair = edge(transform)
-            if pair not in TF_AUTHORITIES[topic] or (self.mode in LOCAL_NAV_MODES and pair == MAP_EDGE):
+            if not audited_tf_edge(self, pair):
+                continue
+            authorities = getattr(self, "tf_authorities", TF_AUTHORITIES)
+            if pair not in authorities[topic] or (self.mode in LOCAL_NAV_MODES and pair == MAP_EDGE):
                 self.refuse(f"UNEXPECTED_TF_EDGE:{topic}:{pair}")
                 continue
             stamp = stamp_ns(transform.header.stamp)

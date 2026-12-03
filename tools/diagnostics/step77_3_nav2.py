@@ -1,0 +1,425 @@
+"""Motor-off Jazzy composition of the existing live navigation components."""
+
+import argparse
+from collections import Counter
+from contextlib import ExitStack
+from dataclasses import asdict, fields, is_dataclass
+from functools import partial
+import os
+from pathlib import Path
+import signal
+import sys
+import time
+from types import SimpleNamespace
+
+from ament_index_python.packages import get_package_prefix
+from lifecycle_msgs.msg import State, Transition
+from nav2_msgs.msg import Costmap
+import rclpy
+from rclpy.action.graph import get_action_names_and_types
+from rclpy.qos import DurabilityPolicy, QoSCompatibility, QoSProfile, qos_check_compatible
+from rclpy.signals import SignalHandlerOptions
+from rclpy.time import Time
+from tf2_ros import TransformException
+import yaml
+
+from sie_ros2 import wheel_odometry_uart as uart
+from sie_ros2.wheel_odometry import WheelGeometry
+from sie_ros2.wheel_odometry_node import Covariance, ReceiptClock
+from . import step75_5a_slam as slam
+from .step75_6b import diagnostic as planner
+from .step75_6d import local_costmap as costmap
+from .step75_6e import controller
+from .step76.fixture import ODOMETRY_CONFIG
+from .step76.motor_off_v16 import PORT, STATE_DIR, Session, record, require, sha256
+from .step76.nav2 import Nav2UnifiedUart, TWIST_STAMPED
+
+NODE = "/sie_step773_unified"
+CMD = "/sie/diagnostics/step77_3/cmd_vel"
+LD19_PORT = Path("/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0")
+DISARMED = {"LEGACY", "BRAKING", "COAST_SETTLING", "STOPPED"}
+ERRORS = (OSError, RuntimeError, ValueError, KeyboardInterrupt)
+
+
+class MotorOffSession(Session):
+    """Keep the original framing and lease, with a motor-off wire allowlist."""
+
+    def __init__(self, fd, journal):
+        super().__init__(fd, journal)
+        self.operations = Counter()
+
+    def request(self, phase, operation, *args):
+        require(operation in {"STATUS", "CSTATUS_V1", "WHEEL_ENCODERS_V1", "STOP"},
+                f"MOTOR_OFF_UART_OPERATION_REFUSED:{operation}")
+        self.operations[operation] += 1
+        return super().request(phase, operation, *args)
+
+
+class Observer(slam.Check):
+    def __init__(self, mount, evidence):
+        super().__init__("step77_3", mount, evidence, None, native_tf_audit=True, node_name=NODE)
+        self.tf_authorities = {"/tf": {slam.ODOM_EDGE: NODE, slam.MAP_EDGE: slam.MAPPER},
+                               "/tf_static": {slam.MOUNT_EDGE: slam.static_owner(mount)}}
+        self.grids = {}
+        self.grid_receipt_s = {}
+        self.velocity = Counter()
+        qos = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
+        for topic in (costmap.TOPIC, planner.COSTMAP):
+            self.create_subscription(Costmap, topic, partial(self.grid, topic), qos)
+
+    def grid(self, topic, message):
+        self.grids[topic] = planner.raw_costmap(message)
+        self.grid_receipt_s[topic] = time.monotonic()
+
+    def update_scan_tf(self, timeout):
+        now = time.monotonic_ns()
+        for stamp, row in reversed(self.scans.items()):
+            age = (now - row["receipt_monotonic_ns"]) / slam.NS
+            at = Time(nanoseconds=stamp)
+            for key, target, horizon in (("input_tf", "odom", timeout), ("map_tf", "map", 2)):
+                if row[key] == "AVAILABLE" or row[key] is True or row.get(key + "_expired"):
+                    continue
+                try:
+                    self.tf_buffer.lookup_transform(target, "ld19_sensor", at)
+                except TransformException as exc:
+                    row[key + "_last_error"] = f"{type(exc).__name__}:{exc}"
+                else:
+                    if age <= horizon:
+                        row[key] = "AVAILABLE" if key == "input_tf" else True
+                        row[key + "_observed_after_ms"] = age * 1000
+                        continue
+                    row[key + "_lookup_available_after_timeout"] = True
+                if age >= horizon:
+                    if key == "input_tf":
+                        row[key] = "MISSING_WITHIN_TIMEOUT"
+                    row[key + "_expired"] = True
+
+
+def graph_released(check, snapshot):
+    protected = {slam.LD19, slam.MAPPER, slam.TF_AUDIT, slam.static_owner(check.mount),
+                 planner.PLANNER, planner.COSTMAP_NODE, controller.OWNER, costmap.OWNER}
+    return (not protected.intersection(snapshot["nodes"])
+            and all(not snapshot["publishers"].get(topic)
+                    for topic in (slam.SCAN, "/odom", "/map", costmap.TOPIC, planner.COSTMAP, CMD)))
+
+
+def verify_disarmed(owner):
+    state = owner.status()
+    require(state["mode"] in DISARMED and not owner.armed and not owner.transition
+            and not state["direct_pwm_mode"]
+            and all(state[f"{side}_{value}"] == 0 for side in ("left", "right")
+                    for value in ("target_ticks_s", "requested_pwm", "applied_pwm")),
+            "STEP77_3_CONTROLLER_NOT_DISARMED")
+    return state
+
+
+def executable(package, name):
+    path = Path(get_package_prefix(package)) / "lib" / package / name
+    require(os.access(path, os.X_OK), f"EXECUTABLE_UNAVAILABLE:{path}")
+    return str(path)
+
+
+def ld19_command():
+    return [executable("ldlidar_stl_ros2", "ldlidar_stl_ros2_node"), "--ros-args",
+            "-r", "__node:=siee_ld19", "-p", "product_name:=LDLiDAR_LD19",
+            "-p", f"port_name:={LD19_PORT}", "-p", "port_baudrate:=230400",
+            "-p", "topic_name:=/sie/lidar/scan_raw", "-p", "frame_id:=ld19_sensor",
+            "-p", "laser_scan_dir:=true", "-p", "enable_angle_crop_func:=false",
+            "-p", "use_sim_time:=false"]
+
+
+def verify_route(node, topic, owner, kind, subscriber=None):
+    pubs = node.get_publishers_info_by_topic(topic)
+    if not pubs or any(not slam.resolved_owner(ep) for ep in pubs):
+        return None
+    require(len(pubs) == 1 and slam.full_name(pubs[0]) == owner and pubs[0].topic_type == kind
+            and any(pubs[0].endpoint_gid), f"ROUTE_PUBLISHER_CONFLICT:{topic}")
+    info = {"publisher": slam.endpoint_record(pubs[0])}
+    if subscriber is not None:
+        subs = [ep for ep in node.get_subscriptions_info_by_topic(topic)
+                if slam.full_name(ep) == subscriber]
+        if not subs:
+            return None
+        require(len(subs) == 1 and subs[0].topic_type == kind, f"ROUTE_SUBSCRIBER_CONFLICT:{topic}")
+        compatibility, detail = qos_check_compatible(pubs[0].qos_profile, subs[0].qos_profile)
+        if compatibility == QoSCompatibility.WARNING:
+            return None
+        require(compatibility == QoSCompatibility.OK, f"ROUTE_QOS_INCOMPATIBLE:{topic}:{detail}")
+        info["subscriber"] = slam.endpoint_record(subs[0])
+    return info
+
+
+def verify_graph(check):
+    grid_type = "nav2_msgs/msg/Costmap"
+    map_type = "nav_msgs/msg/OccupancyGrid"
+    routes = {
+        slam.SCAN: verify_route(check, slam.SCAN, slam.LD19, slam.SCAN_TYPE, slam.MAPPER),
+        "/local_scan": verify_route(check, slam.SCAN, slam.LD19, slam.SCAN_TYPE, costmap.OWNER),
+        "/odom": verify_route(check, "/odom", NODE, "nav_msgs/msg/Odometry", controller.OWNER),
+        "/map": verify_route(check, "/map", slam.MAPPER, map_type, planner.COSTMAP_NODE),
+        costmap.TOPIC: verify_route(check, costmap.TOPIC, costmap.OWNER, grid_type, NODE),
+        planner.COSTMAP: verify_route(check, planner.COSTMAP, planner.COSTMAP_NODE, grid_type, NODE),
+        CMD: verify_route(check, CMD, controller.OWNER, TWIST_STAMPED, NODE),
+    }
+    if routes[slam.SCAN]:
+        require(routes[slam.SCAN]["publisher"]["gid"] == check.ld19_startup_gid.hex(),
+                "LD19_PUBLISHER_AUTHORITY_CHANGED")
+    return routes if all(routes.values()) else None
+
+
+def activate(check, processes, started, lifecycle, pump, label, owner, command):
+    processes.start(label, command)
+    started.append(owner)
+    planner.transition(check, Transition.TRANSITION_CONFIGURE, State.PRIMARY_STATE_INACTIVE,
+                       lifecycle[owner], owner=owner, pump=pump)
+    planner.transition(check, Transition.TRANSITION_ACTIVATE, State.PRIMARY_STATE_ACTIVE,
+                       lifecycle[owner], owner=owner, pump=pump)
+
+
+def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_timeout, native, ld19):
+    source, evidence = slam.ROOT, check.evidence
+    wheel_path = source / ODOMETRY_CONFIG
+    params = yaml.safe_load(wheel_path.read_text())["sie_wheel_odometry"]["ros__parameters"]
+    require(params["uart_timeout_s"] == 0.25, "UART_TIMEOUT_CONFIG_MISMATCH")
+    profile = yaml.safe_load((evidence / "robot_geometry_footprint_v2.json").read_text())
+    footprint = planner.Footprint(profile["physical_footprint"]["vertices_xy_m"])
+    _, controller_yaml = controller.settings(evidence, profile)
+    for package, name in (("nav2_planner", "planner_server"), ("nav2_controller", "controller_server")):
+        executable(package, name)
+    require(all(port.is_char_device() for port in (PORT, LD19_PORT)) and PORT.resolve() != LD19_PORT.resolve(),
+            "SENSOR_DEVICE_IDENTITY_INVALID")
+    for port in (PORT, LD19_PORT):
+        require(not uart.owners(port.resolve(strict=True)), f"DEVICE_ALREADY_OWNED:{port}")
+    slam.json_file(evidence / "graph_preflight.json", planner.graph(check))
+    reserved = {NODE, slam.LD19, slam.MAPPER, slam.TF_AUDIT, slam.static_owner(check.mount),
+                planner.PLANNER, planner.COSTMAP_NODE, controller.OWNER, costmap.OWNER}
+    names = planner.graph(check)["nodes"]
+    require(not (reserved - {NODE}).intersection(names) and names.count(NODE) <= 1,
+            "INTEGRATION_NODE_ALREADY_RUNNING")
+    for topic in (slam.SCAN, "/odom", "/map", planner.COSTMAP, costmap.TOPIC, CMD):
+        require(not check.endpoints(topic), f"INTEGRATION_TOPIC_ALREADY_OWNED:{topic}")
+
+    processes.start("tf_audit", [str(native), str(evidence / "tf_receipts.txt")])
+    require(slam.spin(check, processes, 5, lambda: all(
+        any(slam.full_name(ep) == slam.TF_AUDIT for ep in check.get_subscriptions_info_by_topic(topic))
+        for topic in check.tf_authorities)), "NATIVE_TF_RECEIPT_SUBSCRIBER_UNAVAILABLE")
+    processes.start("ld19", ld19)
+    slam.wait_for_ld19(check, processes)
+    processes.start("static", slam.mount_command(check.mount))
+
+    stack.enter_context(uart.lease(STATE_DIR / "odom_base_link_authority.lock"))
+    attempts = stack.enter_context((evidence / "uart_attempts.jsonl").open("x"))
+    events = stack.enter_context((evidence / "unified_uart.jsonl").open("x"))
+    fd = stack.enter_context(uart.open_uart(PORT, STATE_DIR))
+    session = MotorOffSession(fd, attempts)
+    report["uart_operations"] = session.operations
+    report["uart_owners_active"] = sorted(uart.owners(PORT.resolve(strict=True)))
+    require(report["uart_owners_active"] == [os.getpid()], "UNIFIED_UART_OWNERSHIP_UNVERIFIED")
+    report["wheel_odometry_config_sha256"] = sha256(wheel_path)
+    report["encoder_valid_estimates"] = 0
+
+    def emit(event, **details):
+        record(events, {"event": event, **{key: asdict(value) if is_dataclass(value) else value
+                                            for key, value in details.items()}})
+        if event == "sample":
+            require(details["sample"].controller_state in {"READY", "BRAKING", "COASTING"},
+                    "ENCODER_CONTINUOUS_STATE_NOT_DISARMED")
+            report["encoder_valid_estimates"] += details["update"].estimate is not None
+        if event == "nav2_velocity_not_offered":
+            velocity = details["source"]
+            check.velocity["zero" if (velocity.linear_x, velocity.angular_z) == (0, 0) else "nonzero"] += 1
+            if check.velocity["nonzero"]:
+                check.refuse("UNEXPECTED_NONZERO_NAV2_OUTPUT")
+        if event == "nav2_integration_refused":
+            check.refuse(details["reason"])
+
+    binding = Nav2UnifiedUart(
+        check, session, WheelGeometry(**{f.name: params[f.name] for f in fields(WheelGeometry)}),
+        covariance=Covariance(**{f.name: params[f.name] for f in fields(Covariance)}),
+        timing=ReceiptClock(params["max_host_age_s"], params["max_ros_offset_step_s"]),
+        acquisition_hz=params["acquisition_hz"], max_interval_us=round(params["max_sample_interval_s"] * 1e6),
+        emit=emit, command_topic=CMD)
+    owner = binding.owner
+    check.binding = binding
+    report["boot_session_id"] = owner.initialize()
+    report["controller_preflight"] = verify_disarmed(owner)
+
+    def tick():
+        owner.step()
+        check.update_scan_tf(tf_timeout)
+
+    def pump(seconds, condition):
+        return slam.spin(check, processes, seconds, condition, tick=tick)
+
+    require(pump(8, lambda: report["encoder_valid_estimates"] > 0
+                 and bool(check.tf_observed_stamps[slam.MOUNT_EDGE])), "ODOMETRY_OR_MOUNT_NOT_READY")
+    check.collect = True
+    lifecycle = report["lifecycle"]
+    activate(check, processes, started, lifecycle, pump, "mapper", slam.MAPPER,
+             [executable("slam_toolbox", "async_slam_toolbox_node"), "--ros-args", "-r", "__node:=slam_toolbox",
+              "--params-file", str(mapper_yaml), "-p", "use_lifecycle_manager:=false"])
+    interval = yaml.safe_load(mapper_yaml.read_text())["slam_toolbox"]["ros__parameters"]["map_update_interval"]
+    require(pump(interval + 10, lambda: bool(check.map_summaries)), "LIVE_SLAM_MAP_NOT_OBSERVED")
+    _, planner_yaml = planner.effective_config(evidence,
+                                               SimpleNamespace(resolution=check.map_summaries[-1]["resolution_m"]),
+                                               footprint)
+    activate(check, processes, started, lifecycle, pump, "planner", planner.PLANNER,
+             [executable("nav2_planner", "planner_server"), "--ros-args", "--params-file", str(planner_yaml)])
+    activate(check, processes, started, lifecycle, pump, "controller", controller.OWNER,
+             [executable("nav2_controller", "controller_server"), "--ros-args", "-r", f"cmd_vel:={CMD}",
+              "--params-file", str(controller_yaml)])
+
+    def ready():
+        actions = dict(get_action_names_and_types(check))
+        local = check.grids.get(costmap.TOPIC)
+        if not local or not any(value != 255 for value in local["data"]) or not controller.input_is_fresh(
+                check.grid_receipt_s[costmap.TOPIC], local["stamp_ns"], time.monotonic(), binding.ros_now(),
+                controller.COSTMAP_MAX_AGE_S):
+            return False
+        routes = verify_graph(check)
+        if (routes is None or planner.COSTMAP not in check.grids
+                or actions.get(controller.ACTION) != ["nav2_msgs/action/FollowPath"]
+                or actions.get("/compute_path_to_pose") != ["nav2_msgs/action/ComputePathToPose"]
+                or not any(row["map_tf"] and row["input_tf"] == "AVAILABLE" for row in check.scans.values())):
+            return False
+        report["verified_routes"] = routes
+        report["actions"] = actions
+        return True
+
+    require(pump(12, ready), "INTEGRATED_NAVIGATION_GRAPH_NOT_READY")
+    local = check.grids[costmap.TOPIC]
+    with controller_yaml.open() as config:
+        costmap.validate_grid(local, yaml.safe_load(config)[costmap.OWNER]["ros__parameters"])
+    slam.json_file(evidence / "local_costmap.json", local)
+    slam.json_file(evidence / "global_costmap.json", check.grids[planner.COSTMAP])
+    slam.json_file(evidence / "graph_active.json", planner.graph(check))
+    check.collect = False
+    # Resolve the trailing scans at their original timestamps while writers run.
+    require(pump(max(2, tf_timeout) + 1, lambda: all(
+        row["input_tf"] is not None and (row["map_tf"] or row.get("map_tf_expired"))
+        for row in check.scans.values())), "SCAN_TF_TAIL_UNRESOLVED")
+    report["controller_before_shutdown"] = verify_disarmed(owner)
+    for topic in check.tf_authorities:
+        check.remember_tf_endpoints(topic)
+
+
+def run(evidence, native, *, traction_power_disconnected):
+    require(traction_power_disconnected, "TRACTION_POWER_DISCONNECT_NOT_CONFIRMED")
+    report = {"result": "BLOCKED", "evidence": str(evidence), "navigation_admitted": False,
+              "powered_motion_authorized": False, "traction_power_disconnected_operator_attestation": True,
+              "physical_ld19_acquisition_time": "UNKNOWN", "submitted_goals": 0, "lifecycle": {},
+              "ld19_header_provenance": "DRIVER_CONVERSION_HOST_ROS_TIME",
+              "tf_attribution": "RCLCPP_MESSAGE_INFO", "refusal_reasons": []}
+    refusal = report["refusal_reasons"]
+    check = None
+    processes = slam.Processes(evidence)
+    started = []
+    try:
+        mapper_yaml, timeout, mount, report["slam_toolbox"] = slam.config(slam.ROOT, evidence, mount_v2=True)
+        report["self_body_filter"] = "NOT_APPLICABLE_TO_LD19_MOUNT_V2_RAW_SCAN"
+        report["tf_audit_executable_sha256"] = sha256(native)
+        report["mapper_tf_timeout_s"] = timeout
+        report["ros_environment"] = {key: value for key, value in os.environ.items()
+                                     if key.startswith(("ROS_", "RMW_", "CYCLONEDDS_", "FASTDDS_", "FASTRTPS_"))}
+        rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
+        check = Observer(mount, evidence)
+        report["effective_ros_domain_id"] = check.context.get_domain_id()
+        report["effective_rmw"] = slam.get_rmw_implementation_identifier()
+        report["lifecycle"] = {name: [] for name in (slam.MAPPER, planner.PLANNER, controller.OWNER)}
+        with ExitStack() as stack:
+            try:
+                setup_and_run(check, processes, stack, started, report, mapper_yaml, timeout, native, ld19_command())
+            finally:
+                check.collect = False
+                for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+                    signal.signal(sig, signal.SIG_IGN)
+                for name in reversed(started):
+                    try:
+                        costmap.finalize_costmap(check, report["lifecycle"][name], owner=name)
+                    except ERRORS as exc:
+                        refusal.append(f"LIFECYCLE_SHUTDOWN:{name}:{exc}")
+                binding = getattr(check, "binding", None)
+                if binding is not None:
+                    try:
+                        if binding.owner.claim_attempted:
+                            require(binding.owner.cleanup(), "CONTINUOUS_CLEANUP_STOP_UNVERIFIED")
+                            report["cleanup_stop_observed"] = True
+                        else:
+                            report["cleanup_stop_observed"] = "NOT_REQUIRED_WITHOUT_CONTINUOUS_CLAIM"
+                    except ERRORS as exc:
+                        refusal.append(str(exc))
+                    check.destroy_publisher(binding.odom)
+                    check.destroy_publisher(binding.tf.pub_tf)
+    except (Exception, KeyboardInterrupt) as exc:
+        refusal.append(f"{type(exc).__name__}:{exc}")
+    finally:
+        try:
+            report["shutdown"] = processes.stop(keep={"tf_audit"})
+            if any(row["signals"] != ["SIGINT"] or row["exit_code"] != 0
+                   for row in report["shutdown"].values()):
+                refusal.append("CHILD_SHUTDOWN_NOT_CLEAN")
+            if check is not None and processes.children:
+                check.tf_receipt_phase = "AFTER_PRODUCER_STOP"
+                try:
+                    require(slam.drain_tf_observer(check), "TF_OBSERVER_DRAIN_UNVERIFIED")
+                    shutdown, complete = processes.finish_native_audit(evidence / "tf_receipts.txt.drain")
+                    report["shutdown"].update(shutdown)
+                    require(complete, "NATIVE_TF_DRAIN_UNVERIFIED")
+                    check.reconcile_native_tf(require_drain=True)
+                except ERRORS as exc:
+                    refusal.append(str(exc))
+            if check is not None:
+                report["twist_stamped_receipts"] = check.velocity
+                if check.failure and check.failure not in refusal:
+                    refusal.append(check.failure)
+                report.update(slam.summarize(check, evidence, refusal))
+                end = time.monotonic() + 2
+                snapshot = planner.graph(check)
+                while not graph_released(check, snapshot) and time.monotonic() < end:
+                    rclpy.spin_once(check, timeout_sec=.05)
+                    snapshot = planner.graph(check)
+                slam.json_file(evidence / "graph_shutdown.json", snapshot)
+                if not graph_released(check, snapshot):
+                    refusal.append("INTEGRATION_GRAPH_NOT_RELEASED")
+        except ERRORS as exc:
+            refusal.append(f"SHUTDOWN_EVIDENCE:{exc}")
+        finally:
+            report.setdefault("shutdown", {}).update(processes.stop())
+            if check is not None:
+                check.destroy_node()
+            rclpy.try_shutdown()
+            try:
+                report["device_owners_after_shutdown"] = {
+                    str(port): sorted(uart.owners(port.resolve(strict=True))) for port in (PORT, LD19_PORT)}
+                if any(report["device_owners_after_shutdown"].values()):
+                    refusal.append("DEVICE_RELEASE_UNVERIFIED")
+            except ERRORS as exc:
+                refusal.append(f"DEVICE_RELEASE_UNVERIFIED:{exc}")
+    report["result"] = "PASS" if not refusal else "FAIL" if report["shutdown"] else "BLOCKED"
+    slam.json_file(evidence / "qualification.json", report)
+    files = sorted(path for path in evidence.rglob("*") if path.is_file() and path.name != "SHA256SUMS.txt")
+    (evidence / "SHA256SUMS.txt").write_text(
+        "".join(f"{sha256(path)}  {path.relative_to(evidence)}\n" for path in files))
+    print(f"{report['result']} — evidence: {evidence}", flush=True)
+    return 0 if report["result"] == "PASS" else 1
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("evidence", type=Path)
+    parser.add_argument("native_tf_audit", type=Path)
+    parser.add_argument("--traction-power-disconnected", action="store_true", required=True)
+    args = parser.parse_args()
+    require(os.environ.get("ROS_DISTRO") == "jazzy", "ROS_JAZZY_REQUIRED")
+
+    def terminate(signum, _):
+        raise KeyboardInterrupt(signal.Signals(signum).name)
+
+    for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
+        signal.signal(sig, terminate)
+    return run(args.evidence.resolve(strict=True), args.native_tf_audit.resolve(strict=True),
+               traction_power_disconnected=args.traction_power_disconnected)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

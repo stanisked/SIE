@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+# Step 77.3 uses the caller's ROS discovery configuration.
+set -eo pipefail
+umask 077
+audit="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
+stage="$(cd -- "$audit/../../.." && pwd)"
+source /opt/ros/jazzy/setup.bash
+source "$HOME/siee_lidar_ws/install/local_setup.bash"
+test "$ROS_DISTRO" = jazzy
+export PYTHONPATH="$stage:$stage/ros2/sie_ros2${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONDONTWRITEBYTECODE=1
+
+if systemctl is-active --quiet serial-getty@ttyAMA0.service; then
+  printf 'ESP32 UART serial getty is active\n' >&2
+  exit 1
+fi
+
+root="$HOME/.local/state/sie/evidence"
+mkdir -p "$root"
+evidence="$(mktemp -d "$root/step77_3_nav2.XXXXXX")"
+printf 'Step 77.3 evidence directory: %s\n' "$evidence"
+cp -- "$stage/diagnostic-commit.txt" "$stage/bundle-sha256.txt" "$evidence/"
+export ROS_LOG_DIR="$evidence/ros_log"
+cmake -S "$audit" -B "$stage/build-tf-audit" 2>&1 | tee "$evidence/tf-audit-configure.log"
+cmake --build "$stage/build-tf-audit" --target sie_tf_receipts --parallel 2 2>&1 |
+  tee "$evidence/tf-audit-build.log"
+
+printf 'Confirm that traction motor power is physically disconnected. Type MOTOR-OFF to start: '
+IFS= read -r answer
+if [[ "$answer" != MOTOR-OFF ]]; then
+  printf 'Physical confirmation absent. Sensor and UART startup skipped.\n' >&2
+  exit 2
+fi
+cd "$stage"
+exec /usr/bin/python3 -m tools.diagnostics.step77_3_nav2 "$evidence" \
+  "$stage/build-tf-audit/sie_tf_receipts" --traction-power-disconnected

@@ -1,0 +1,150 @@
+"""Motor-off wiring tests with no ROS processes, physical devices or live goals."""
+from collections import defaultdict
+from io import StringIO
+import json
+from types import SimpleNamespace
+
+import pytest
+
+pytest.importorskip("rclpy")
+pytest.importorskip("nav2_msgs.msg")
+from geometry_msgs.msg import TransformStamped
+from rclpy.qos import DurabilityPolicy, LivelinessPolicy, QoSProfile, ReliabilityPolicy
+from tf2_ros import Buffer
+
+from test_step76_motor_off_v16 import Device
+from tools.diagnostics import step77_3_nav2 as live
+from tools.diagnostics.step76 import motor_off_v16 as wire
+
+
+def test_missing_physical_confirmation_refuses_before_launch(monkeypatch, tmp_path):
+    monkeypatch.setattr(live.slam, "Processes", lambda *_: pytest.fail("Lifecycle launch reached"))
+    with pytest.raises(ValueError, match="TRACTION_POWER_DISCONNECT_NOT_CONFIRMED"):
+        live.run(tmp_path, tmp_path / "native", traction_power_disconnected=False)
+
+
+@pytest.mark.parametrize("operation", ["CENTRY_V1", "CARM_V1", "CVEL_V1", "CPWM_DRIVE_V1", "MOVE"])
+def test_motor_off_session_cannot_put_mutating_targets_on_wire(monkeypatch, operation):
+    monkeypatch.setattr(wire.uart, "exchange_frame", lambda *_: pytest.fail("UART reached"))
+    session = live.MotorOffSession(100, StringIO())
+    with pytest.raises(ValueError, match=f"MOTOR_OFF_UART_OPERATION_REFUSED:{operation}"):
+        session.request("test", operation)
+    assert not session.operations and not session.journal.getvalue()
+
+
+def test_encoder_read_and_priority_stop_reuse_the_framed_session(monkeypatch):
+    device = Device()
+    device.build = wire.uart.V16_SUPERVISED_BUILD
+    device.mode = "STOPPED"
+    monkeypatch.setattr(wire.uart, "exchange_frame", device.exchange)
+    session = live.MotorOffSession(100, StringIO())
+    assert session.request("preflight", "STATUS")[1]["boot_session_id"] == device.BOOT
+    assert session.request("capture", "WHEEL_ENCODERS_V1")[1].controller_state == "READY"
+    assert session.request("cleanup", "STOP")[1]["basis"] == "CONTINUOUS_STOP_REQUEST"
+    records = [json.loads(line) for line in session.journal.getvalue().splitlines()]
+    assert device.operations == [row["operation"] for row in records] == list(session.operations)
+    assert all(row["written_hex"] == row["request_hex"] and row["response_hex"] for row in records)
+
+
+def endpoint(name, gid, *, kind=live.TWIST_STAMPED, reliability=ReliabilityPolicy.RELIABLE):
+    namespace, node = name.rsplit("/", 1)
+    qos = QoSProfile(depth=10, reliability=reliability, durability=DurabilityPolicy.VOLATILE,
+                     liveliness=LivelinessPolicy.AUTOMATIC)
+    return SimpleNamespace(node_name=node, node_namespace=namespace or "/", topic_type=kind,
+                           endpoint_gid=gid, qos_profile=qos)
+
+
+def test_only_bound_topic_authority_and_compatible_qos_are_required():
+    pub = endpoint(live.controller.OWNER, b"controller")
+    sub = endpoint(live.NODE, b"unified")
+    other = endpoint("/observer", b"observer")
+    pubs, subs = [pub], [sub, other]
+    node = SimpleNamespace(get_publishers_info_by_topic=lambda _: pubs,
+                           get_subscriptions_info_by_topic=lambda _: subs)
+    check = lambda: live.verify_route(node, live.CMD, live.controller.OWNER, live.TWIST_STAMPED, live.NODE)
+    info = check()
+    assert info["publisher"]["node"] == live.controller.OWNER
+    assert info["subscriber"]["node"] == live.NODE
+    pubs.append(other)
+    with pytest.raises(ValueError, match="ROUTE_PUBLISHER_CONFLICT"):
+        check()
+    pubs[:] = [endpoint(live.controller.OWNER, b"controller", reliability=ReliabilityPolicy.BEST_EFFORT)]
+    with pytest.raises(ValueError, match="ROUTE_QOS_INCOMPATIBLE"):
+        check()
+
+
+def transform(parent, child, time_s):
+    result = TransformStamped()
+    result.header.frame_id, result.child_frame_id = parent, child
+    result.header.stamp.sec = time_s
+    result.transform.rotation.w = 1.
+    return result
+
+
+def test_scan_lookups_use_original_stamp_and_report_real_misses(monkeypatch):
+    slam = live.slam
+    buffer = Buffer()
+    buffer.set_transform_static(transform("base_link", "ld19_sensor", 1), "mount")
+    for time_s in (2, 4):
+        buffer.set_transform(transform("odom", "base_link", time_s), "unified")
+        buffer.set_transform(transform("map", "odom", time_s), "slam")
+    rows = {sec * slam.NS: dict(receipt_monotonic_ns=i, input_tf=None, map_tf=False)
+            for sec, i in ((1, 0), (3, 10 * slam.NS))}
+    check = SimpleNamespace(scans=rows, tf_buffer=buffer)
+    monkeypatch.setattr(live.time, "monotonic_ns", lambda: int(10.2 * slam.NS))
+    live.Observer.update_scan_tf(check, .3)
+    good, missing = rows[3 * slam.NS], rows[slam.NS]
+    assert good["input_tf"] == "AVAILABLE" and good["map_tf"] is True
+    assert missing["input_tf"] == "MISSING_WITHIN_TIMEOUT" and missing["map_tf_expired"]
+    assert missing["input_tf_last_error"].startswith("ExtrapolationException")
+
+
+@pytest.mark.parametrize("competing", [None, "duplicate", "wrong_parent"])
+def test_native_audit_attributes_real_edges_in_shared_graph(tmp_path, competing):
+    slam = live.slam
+    tf = {"/tf": {slam.ODOM_EDGE: live.NODE, slam.MAP_EDGE: slam.MAPPER},
+          "/tf_static": {slam.MOUNT_EDGE: slam.STATIC}}
+    node = SimpleNamespace(evidence=tmp_path, mount=None, mode="step77_3", tf_authorities=tf, failure=None,
+                           tf_endpoints={"/tf": {"ab": live.NODE, "ac": slam.MAPPER, "fe": "/foreign"},
+                                         "/tf_static": {"ad": slam.STATIC}},
+                           edge_gids=defaultdict(set), edge_owners=defaultdict(set),
+                           tf_attributed_stamps=defaultdict(set), tf_observed_stamps=defaultdict(set),
+                           tf_observer_receipts=defaultdict(dict), tf_pending_receipts=defaultdict(set),
+                           tf_conflicted_endpoints=set())
+    for method in (slam.Check.attribute_tf, slam.Check.finish_tf_attribution, slam.Check.refuse):
+        setattr(node, method.__name__, method.__get__(node))
+    lines = ["TF_RECEIPT /tf ab 1 odom base_link", "TF_RECEIPT /tf ac 1 map odom",
+             "TF_RECEIPT /tf_static ad 0 base_link ld19_sensor", "TF_RECEIPT /tf ff 1 map camera"]
+    if competing == "duplicate":
+        lines.append("TF_RECEIPT /tf fe 2 odom base_link")
+    if competing == "wrong_parent":
+        lines.append("TF_RECEIPT /tf fe 2 map base_link")
+    (tmp_path / "tf_receipts.txt").write_text("\n".join([*lines, f"TF_DRAIN_COMPLETE {len(lines)} 0", ""]))
+    slam.Check.reconcile_native_tf(node, require_drain=True)
+    assert dict(node.edge_owners) == {pair: {owner} for edges in tf.values() for pair, owner in edges.items()}
+    if competing is None:
+        assert node.failure is None
+    else:
+        assert node.failure.startswith("MULTIPLE_TF_AUTHORITIES" if competing == "duplicate" else "UNEXPECTED_TF_EDGE")
+
+
+def test_shutdown_accepts_unrelated_nodes_but_detects_retained_owners():
+    check = SimpleNamespace(mount=None)
+    snapshot = {"nodes": [live.NODE, "/observer"], "publishers": {"/observer_data": ["observer"]}}
+    assert live.graph_released(check, snapshot)
+    snapshot["publishers"]["/map"] = [live.slam.MAPPER]
+    assert not live.graph_released(check, snapshot)
+
+
+def test_lifecycle_wait_pumps_until_service_reply_and_releases_client():
+    future = SimpleNamespace(done=lambda: True, result=lambda: "reply")
+    client = SimpleNamespace(service_is_ready=lambda: True, call_async=lambda req: future)
+    released, intervals = [], []
+    node = SimpleNamespace(create_client=lambda *_: client, destroy_client=released.append)
+
+    def pump(seconds, predicate):
+        intervals.append(seconds)
+        return predicate()
+
+    assert live.planner.service(node, object, "/test", object(), pump=pump) == "reply"
+    assert released == [client] and intervals == [5, 5]

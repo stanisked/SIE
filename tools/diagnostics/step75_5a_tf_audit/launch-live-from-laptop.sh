@@ -4,13 +4,13 @@ set -euo pipefail
 mode="${1:-}"
 boot="${2:-}"
 case "$mode" in
-  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live|execution-mock-live) [[ $# -eq 1 ]] || exit 2 ;;
+  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live|execution-mock-live|nav2-unified-motor-off) [[ $# -eq 1 ]] || exit 2 ;;
   live|manual|global-plan)
     [[ $# -eq 1 || ( $# -eq 2 && "$boot" =~ ^[0-9A-F]{16}$ ) ]] || exit 2 ;;
-  *) echo "Usage: $0 status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map | local-costmap-v2 | local-costmap-shutdown | controller-synthetic | controller-live | execution-mock-live" >&2; exit 2 ;;
+  *) echo "Usage: $0 status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map | local-costmap-v2 | local-costmap-shutdown | controller-synthetic | controller-live | execution-mock-live | nav2-unified-motor-off" >&2; exit 2 ;;
 esac
 case "$mode" in
-  status|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live|execution-mock-live) ;;
+  status|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live|execution-mock-live|nav2-unified-motor-off) ;;
   *) echo 'BLOCKED: previous LD19 mount only. The revised mount requires isolated v2 qualification.' >&2; exit 2 ;;
 esac
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,7 +19,16 @@ head="$(git -C "$repo" rev-parse HEAD)"
 audit=tools/diagnostics/step75_5a_tf_audit
 wheel_runtime=(ros2/sie_ros2/sie_ros2/{__init__,wheel_odometry,wheel_odometry_node,wheel_odometry_uart}.py)
 planning=()
-if [[ "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ]]; then
+if [[ "$mode" == nav2-unified-motor-off ]]; then
+  planning=(tools/diagnostics/step77_3_nav2.py "$audit/nav2-unified-on-pi.sh"
+            tools/diagnostics/step76/{execution,fixture,motor_off_v16,nav2,unified_uart}.py
+            tools/diagnostics/step75_6b tools/diagnostics/step75_6d tools/diagnostics/step75_6e
+            tools/diagnostics/step75_4v2/qualification.py
+            ros2/sie_ros2/config/wheel_odometry_v1.yaml
+            ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v{1,2}.json
+            firmware/esp32/tools/wheel_encoder_telemetry_v1.py
+            vision_core/tools/uart_http_transport.py)
+elif [[ "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ]]; then
   planning=(ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v2.json
             tools/diagnostics/step75_4v2/{capture.py,qualification.py,review_sweep.py}
             tools/diagnostics/step75_6c/self_body_scan.py)
@@ -78,6 +87,12 @@ stage="$(mktemp -d "$root/step75_5b_$3.XXXXXX")"
 mv -- "$archive" "$stage/bundle.tar.gz"
 printf "%s\n" "$5" > "$stage/diagnostic-commit.txt"
 tar --no-same-owner --no-same-permissions -xzf "$stage/bundle.tar.gz" -C "$stage"
+if [[ "$3" == nav2-unified-motor-off ]]; then
+  printf "%s\n" "$2" > "$stage/bundle-sha256.txt"
+  printf "Step 77.3 staged. In your existing Pi ROS shell run:\n  bash %q nav2-unified-motor-off\n" \
+    "$stage/tools/diagnostics/step75_5a_tf_audit/live-on-pi.sh"
+  exit 0
+fi
 printf "Step 75.5b staging directory: %s\n" "$stage"
 export SIE_MOUNT_SWEEP_ID="$6"
 exec bash "$stage/tools/diagnostics/step75_5a_tf_audit/live-on-pi.sh" "$3" "$4"'

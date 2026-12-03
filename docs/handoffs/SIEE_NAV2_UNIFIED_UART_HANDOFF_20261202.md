@@ -118,6 +118,68 @@ autonomous exploration are open. `navigation_admitted=false` and
 firmware, Velocity Smooth parameters, calibration, canonical Data
 Contracts, Evidence Graph or World State ownership are introduced.
 
+## Step 77.3 — Pi Jazzy motor-off integration
+
+**DECISION — first live scenario.** The laptop launcher only stages a
+SHA-256-verified archive from the checked-out Git commit. It prints a Pi
+command to run in the operator's existing ROS shell, retaining that
+shell's discovery settings. The Pi command prompts for `MOTOR-OFF`
+before launching the sensors or opening UART. Type it only after
+physically disconnecting traction motor power. Use the existing
+installed LD19 overlay and Jazzy packages. The command builds the
+existing native TF auditor in the private staging directory.
+
+```bash
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh nav2-unified-motor-off
+```
+
+The Step 77.3 [entry point](../../tools/diagnostics/step77_3_nav2.py)
+uses the existing UART and odometry authority leases, codec, Step 77.2
+binding and owner thread. UART permits only STATUS, CSTATUS, encoder
+reads and the existing cleanup STOP. The run stays disarmed and submits
+zero action goals. It verifies the real remapped
+`/sie/diagnostics/step77_3/cmd_vel` TwistStamped routes and journals
+received commands if any occur, including the Controller Server's zero
+on deactivation. It uses qualified Mount v2 geometry and raw LD19
+scans. The Self-Body Filter v2 policy describes the removed old column
+and is inapplicable to this mount. The historical filter and experiments
+remain in place.
+
+**FACT — pass evidence produced by the launcher.** The run checks the
+leased UART owner, encoder-driven odometry, raw LD19 endpoint and frame,
+SLAM map and mapper pose, both embedded costmaps, and the active Planner
+and Controller lifecycle states. It queries both TF chains using each
+original scan stamp and records missed lookups and their errors. The
+native receipt audit attributes `map → odom`, `odom → base_link` and
+`base_link → ld19_sensor` to separate publishers and rejects competing
+parents or publisher GIDs for those children. Other nodes and unrelated
+TF edges may remain in the graph. Completion is based on obtaining the
+required diagnostic evidence. The readiness timeouts bound the test
+waits. They do not set a duration, distance or room limit for a mission.
+
+The launcher prints the private evidence directory under
+`~/.local/state/sie/evidence/step77_3_nav2.*`. It includes source and
+bundle digests, graph inventories, snapshots of both costmaps, scan
+timing, UART and TF receipt journals, and the lifecycle and shutdown
+results in `qualification.json`. After the run, use
+`sha256sum -c --strict SHA256SUMS.txt` from that directory. A process
+requiring escalation, incomplete receipt attribution or retained device
+ownership fails the integration trial.
+
+**FACT — local verification.** The focused run passed 129 cases,
+including 14 Step 77.3 cases. Both existing native DDS attribution
+cases also passed when run separately with the local TF auditor and
+loopback access. The opt-in full Nav2 FollowPath case was outside this
+motor-off readiness check.
+
+**HYPOTHESIS.** Pi Jazzy will provide the scoped graph with the current
+installed packages; local tests pair the existing command and UART
+paths with synthetic graph and encoder evidence.
+
+**OPEN.** Pi hardware execution and graph qualification are pending.
+Physical LD19 acquisition time remains UNKNOWN.
+`navigation_admitted=false` and `powered_motion_authorized=false`.
+
 ## Original transition prompt
 Title: SIEE | Autonomous Spatial Exploration | Nav2 + UnifiedUart | 02.12.2026.
 Prompt: Restore SIEE from GitHub using this handoff, verify current branch HEAD and last executable source. Recover Velocity Smooth baseline, navigation-first/cameras-second decision, open safety issues. Begin with the read-only interface/ownership audit above. Do not redo traction tuning, reflash, reset calibration, repeat closed experiments or start powered motion for context recovery. Work one verifiable step at a time; distinguish FACT / DECISION / HYPOTHESIS / OPEN.
