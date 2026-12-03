@@ -9,10 +9,12 @@ case "${1:-}" in
     expected=9b6452fff4c5643d43067f684ef9ce95a77fa3605b14222fc53b983ed684e198 ;;
   hardware-aware)
     expected=64d45339daf8440b2a5e384decd0fb649f9769effe0904ed831c15864fcbbd15 ;;
+  speed-hysteresis)
+    expected=610292d05fd13efb8a7a9de2522bbbc7bf781ed2c529ffc1abb11b9fb5021d80 ;;
   rollback)
     expected=55f4c397d019210bbfe1072203dce34e032e27a00ab7785fb73fc9db2fb73e57 ;;
   *)
-    printf 'Usage: %s candidate|low-speed-correction|hardware-aware|rollback /path/to/application.bin\n' "$0" >&2
+    printf 'Usage: %s candidate|low-speed-correction|hardware-aware|speed-hysteresis|rollback /path/to/application.bin\n' "$0" >&2
     exit 2 ;;
 esac
 [[ $# == 2 ]]

@@ -86,6 +86,52 @@ bash tools/diagnostics/step76/upload-traction-trace.sh hardware-aware \
   "$HOME/Documents/Codex/2026-11-26/implement-siee-live-temporal-association-shadow-2/step77_6_4_traction_artifact/sie_step77_6_4_traction_trace.ino.bin"
 ```
 
+## Step 77.6.5 — traction speed hysteresis
+
+**DECISION — working traction baseline.** Step 77.6.4
+(`d9fd5d31ff200c8450d11dce2ac7a5e06257f4bc`) completed the supervised
+straight goal in `step77_4_nav2.sBSzs1`. Its complete 52-record trace
+reported neither loss of rotation nor emergency stopping. Physical
+smoothness remains OPEN. The local `step77_6_4_working_baseline` archive
+contains the source snapshot, the exact 77.6.4 application and build
+provenance, and all 42 checksum-verified evidence files. The archive
+manifest SHA-256 is
+`8d95ba3fc88b0bdc76bd54d34fae0ef9469d8c8e4ef1bff0fb47e237a300015e`.
+The historical `hardware-aware` upload command still accepts this image.
+
+**DECISION — thresholds.** For powered Velocity Smooth, coasting never
+re-enables traction from a held encoder estimate. On a new estimate, the
+re-entry limit is the cutoff minus one encoder count per measured
+window, clamped to zero so a stationary wheel can recover. At the PWM
+170 floor the cutoff is the per-wheel speed target after synchronization.
+Above the floor the existing overspeed cutoff still applies. The gap is
+about 0.010 m/s at the nominal 100 ms window. That uses the existing
+wheel scales (about 0.99 mm per count) and removes the positive cutoff
+offset at the floor. The observed sBSzs1 trace included 20–40 ms
+drive/coast changes, shorter than an encoder window. The existing
+progress deadlines, STOP, brake, watchdog, and trace stay in effect.
+
+**FACT — software verification.** The sBSzs1 fixture replays 148 ticks
+of 20 ms. UART command midpoints are aligned to the ESP32 clock using
+STOP dispatch and its trace record. Per-wheel encoder deltas are rounded
+from linear interpolation of recorded cumulative counts at tick boundaries.
+The replay keeps this feedback fixed across versions. Completed right/left
+drive–coast–drive cycles changed from 11/2 to 2/4, or 13 to 6 overall.
+These counts belong to the software replay. The physical baseline had
+12/3 cycles. The ClPASt and 9epocH target regressions, STOP, watchdog,
+and the existing stall deadline also passed. Physical smoothness
+and mean-speed tracking remain OPEN.
+
+Candidate source `80a4a343741bbcee97449bc42d33fc683a78d274`. Application
+SHA-256 `610292d05fd13efb8a7a9de2522bbbc7bf781ed2c529ffc1abb11b9fb5021d80`.
+
+With traction power physically disconnected, upload from the repository root.
+
+```bash
+bash tools/diagnostics/step76/upload-traction-trace.sh speed-hysteresis \
+  "$HOME/Documents/Codex/2026-11-26/implement-siee-live-temporal-association-shadow-2/step77_6_5_traction_artifact/sie_step77_6_5_traction_trace.ino.bin"
+```
+
 ## Upload and recovery
 
 Physically disconnect traction power before either upload. Use the existing
