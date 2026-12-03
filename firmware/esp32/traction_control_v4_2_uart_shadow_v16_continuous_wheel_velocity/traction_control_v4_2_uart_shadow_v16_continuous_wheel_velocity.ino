@@ -268,6 +268,9 @@ constexpr ContinuousWheelControl::LoadedProfile LOADED_CONTINUOUS_PROFILE{
 };
 auto continuousRuntimeProfile = [] {
   auto profile = LOADED_CONTINUOUS_PROFILE;
+  // Loaded operation below 170 produced audible motor noise without adequate traction.
+  profile.right.rolling_min_pwm = 170;
+  profile.left.rolling_min_pwm = 170;
   profile.start_pwm = 210;
   profile.adaptive_load = false;
   profile.smooth_velocity = true;

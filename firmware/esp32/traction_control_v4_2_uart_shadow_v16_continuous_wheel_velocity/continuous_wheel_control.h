@@ -606,6 +606,13 @@ class ContinuousWheelControl {
         traction = Traction::COASTING;
         return {};
       }
+      if (traction == Traction::COASTING && recovering &&
+          profile.smooth_velocity && loaded_rate_mps > 0.f) {
+        // Resume rolling effort after overspeed without restarting recovery
+        // or resetting its progress and deadline.
+        recovery_pwm = static_cast<int>(clamp(smooth_pwm, rolling_pwm, recovery_pwm));
+        recovery_ramp_ms = now;
+      }
       if (traction == Traction::COASTING && !recovering) {
         if (loaded_rate_mps <= 0.f) {
           resetTraction();
@@ -626,8 +633,7 @@ class ContinuousWheelControl {
         recovery_ms = recovery_ramp_ms = now;
         recovery_progress = 0;
         const int start = turn ? profile.turn_start_pwm : profile.start_pwm;
-        const int seed = profile.smooth_velocity ? rolling_pwm : start;
-        recovery_pwm = last_drive_pwm > seed ? last_drive_pwm : seed;
+        recovery_pwm = last_drive_pwm > start ? last_drive_pwm : start;
       }
       if (recovering) {
         // Reuse the measured ramp. Hold effort while signed progress is

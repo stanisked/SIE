@@ -881,6 +881,7 @@ void smooth_velocity_control() {
 // Encoder inputs below are controlled stimuli, with a near-stall on the left.
 void low_speed_approach() {
   auto profile = loaded;
+  profile.right.rolling_min_pwm = profile.left.rolling_min_pwm = 170;
   profile.start_pwm = 210;
   profile.smooth_velocity = true;
   Rig rig(&profile);
@@ -901,7 +902,6 @@ void low_speed_approach() {
   };
   bool left_recovered = false;
   bool left_recovery_seen = false;
-  int previous_left_pwm = 0;
   for (int i = 0; i < 50; ++i) {
     rig.targets(targets[i][0], targets[i][1]);
     // Use 80 ms command slots. After the slow approach begins, two zero
@@ -916,23 +916,71 @@ void low_speed_approach() {
       if (i == 0 && tick == 0) {
         assert(output.right.pwm == 210 && output.left.pwm == 210);
       }
-      if (output.left.mode == Pins::DRIVE && trace.left.traction != 1) {
+      if (output.left.mode == Pins::DRIVE) {
         assert(output.left.pwm >= profile.left.rolling_min_pwm);
       }
-      if (output.right.mode == Pins::DRIVE && trace.right.traction != 1) {
+      if (output.right.mode == Pins::DRIVE) {
         assert(output.right.pwm >= profile.right.rolling_min_pwm);
       }
       if (trace.left.recovering && !left_recovery_seen) {
-        assert(output.left.pwm <= previous_left_pwm + profile.ramp_step_pwm);
+        assert(output.left.pwm >= profile.start_pwm);
         left_recovery_seen = true;
       }
       if (i > 43 && left_recovery_seen && !trace.left.recovering) left_recovered = true;
-      if (output.left.mode == Pins::DRIVE) previous_left_pwm = output.left.pwm;
     }
   }
   assert(left_recovery_seen && left_recovered);
   rig.drive.priorityStop(rig.now);
   rig.checkBrake("STOP_REQUESTED");
+}
+
+// 9epocH accepted targets, with controlled feedback reproducing the last
+// right-wheel stall and the isolated late left-wheel tick.
+void low_speed_stall() {
+  auto profile = loaded;
+  profile.right.rolling_min_pwm = profile.left.rolling_min_pwm = 170;
+  profile.start_pwm = 210;
+  profile.smooth_velocity = true;
+  Rig rig(&profile);
+  rig.powered_output = true;
+  rig.enter();
+  rig.arm();
+  const int targets[][2] = {
+      {265, 239}, {265, 239}, {264, 240}, {264, 240}, {262, 242}, {260, 244},
+      {260, 244}, {257, 247}, {253, 251}, {254, 250}, {254, 250}, {254, 249},
+      {254, 250}, {254, 250}, {253, 251}, {252, 252}, {232, 231}, {232, 231},
+      {202, 223}, {180, 206}, {180, 206}, {163, 190}, {146, 173}, {133, 162},
+      {133, 162}, {122, 153}, {115, 146}, {115, 146}, {108, 142}, {103, 138},
+      {101, 136}, {101, 136}, {100, 135}, {100, 135}, {100, 135},
+  };
+  uint64_t right_stall_since = 0;
+  bool recovery_seen = false;
+  for (int i = 0; i < 35 && rig.drive.mode() == Mode::ARMED; ++i) {
+    rig.targets(targets[i][0], targets[i][1]);
+    for (int tick = 0; tick < 4 && rig.drive.mode() == Mode::ARMED; ++tick) {
+      const int right = i < 31 ? (targets[i][0] + 25) / 50 : 0;
+      const int left = i < 31 ? (targets[i][1] + 25) / 50 : (i == 34 && tick == 1);
+      if (right) right_stall_since = rig.now + 20;
+      rig.tick(20, right, left);
+      const auto output = rig.drive.output();
+      for (const auto wheel : {output.right, output.left}) {
+        if (wheel.mode == Pins::DRIVE) {
+          assert(wheel.pwm >= 170 && wheel.pwm <= 235);
+        } else {
+          assert(wheel.pwm == 0);
+        }
+      }
+      if (!recovery_seen && rig.drive.tractionTraceState().right.recovering) {
+        assert(output.right.pwm >= 210);
+        recovery_seen = true;
+      }
+    }
+  }
+  assert(recovery_seen);
+  assert(rig.drive.mode() == Mode::FAULT);
+  assert(std::strcmp(rig.drive.faultWheel(), "RIGHT") == 0);
+  assert(rig.now - right_stall_since == profile.stall_timeout_ms);
+  rig.checkBrake("WHEEL_PROGRESS_MISSING");
 }
 
 void traction_trace() {
@@ -1019,6 +1067,7 @@ int main(int argc, char **argv) {
   else if (std::strcmp(test, "adaptive_velocity") == 0) adaptive_velocity();
   else if (std::strcmp(test, "smooth_velocity") == 0) smooth_velocity_control();
   else if (std::strcmp(test, "low_speed_approach") == 0) low_speed_approach();
+  else if (std::strcmp(test, "low_speed_stall") == 0) low_speed_stall();
   else if (std::strcmp(test, "traction_trace") == 0) traction_trace();
   else return 2;
 }
