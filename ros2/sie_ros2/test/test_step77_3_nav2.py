@@ -283,3 +283,29 @@ def test_extra_static_transform_is_not_a_mount_mismatch():
                             refuse=lambda reason: pytest.fail(reason))
     live.slam.Check.on_static(owner, SimpleNamespace(
         transforms=[mount, transform("base_link", "camera")]), {})
+
+
+def test_native_dynamic_conflict_requests_priority_stop_without_evidence(tmp_path):
+    from tools.diagnostics.step76.tf_authority import TfAuthority
+
+    pair = ("map", "odom")
+    stopped = []
+    failures = []
+    check = SimpleNamespace(
+        tf_authorities={"/tf": {pair: "/slam_toolbox"}},
+        operational_tf=TfAuthority({"/tf": {pair: "/slam_toolbox"}}),
+        current_tf_owners=lambda _: {"01": "/slam_toolbox", "02": "/slam_toolbox"},
+        uart_worker=SimpleNamespace(armed=True, transition=False, request_stop=stopped.append),
+        refuse=failures.append,
+    )
+    for method in ("inspect_tf_receipt", "refresh_tf_authority", "refuse_tf_conflict"):
+        setattr(check, method, getattr(live.Observer, method).__get__(check))
+    stream = SimpleNamespace(
+        poll=lambda: iter([("/tf", pair, "01"), ("/tf", pair, "02")]),
+        received=2, invalid=0, ended=False,
+    )
+    status = {}
+    live.poll_operational_tf(check, stream, status)
+    assert stopped == failures == [f"MULTIPLE_TF_AUTHORITIES:{pair}"]
+    assert status["native_received"] == 2
+    assert not list(tmp_path.iterdir())

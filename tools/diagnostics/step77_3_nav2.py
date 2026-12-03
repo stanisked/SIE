@@ -35,7 +35,8 @@ from .step75_6d import local_costmap as costmap
 from .step75_6e import controller
 from .step76.fixture import ODOMETRY_CONFIG
 from .step76.motor_off_v16 import PORT, STATE_DIR, Session, record, require, sha256
-from .step76.nav2 import CommandTrace, Nav2UnifiedUart, TWIST_STAMPED, UartWorker
+from .step76.nav2 import CommandTrace, Nav2UnifiedUart, TWIST_STAMPED, UartWorker, message_gid
+from .step76.tf_authority import NativeTfStream, TfAuthority
 
 NODE = "/sie_step773_unified"
 CMD = "/sie/diagnostics/step77_3/cmd_vel"
@@ -122,6 +123,7 @@ class Observer(slam.Check):
         super().__init__("step77_3", mount, evidence, None, native_tf_audit=True, node_name=NODE)
         self.tf_authorities = {"/tf": {slam.ODOM_EDGE: NODE, slam.MAP_EDGE: slam.MAPPER},
                                "/tf_static": {slam.MOUNT_EDGE: slam.static_owner(mount)}}
+        self.operational_tf = None
         self.grids = {}
         self.grid_receipt_s = {}
         self.velocity = Counter()
@@ -158,19 +160,37 @@ class Observer(slam.Check):
         self.verify_input_publishers(slam.SCAN, slam.LD19, slam.SCAN_TYPE)
         super().on_scan(message)
 
+    def current_tf_owners(self, topic):
+        return {bytes(ep.endpoint_gid).hex(): slam.full_name(ep) if slam.resolved_owner(ep) else None
+                for ep in self.get_publishers_info_by_topic(topic)}
+
+    def inspect_tf_receipt(self, topic, pair, gid, owners):
+        refusal = self.operational_tf.inspect(topic, pair, gid, owners)
+        if refusal:
+            self.refuse_tf_conflict(refusal)
+
+    def refuse_tf_conflict(self, reason):
+        worker = getattr(self, "uart_worker", None)
+        if worker is not None and (worker.armed or worker.transition):
+            worker.request_stop(reason)
+        self.refuse(reason)
+
+    def refresh_tf_authority(self, topic):
+        owners = self.current_tf_owners(topic)
+        refusal = self.operational_tf.refresh(topic, owners)
+        if refusal:
+            self.refuse_tf_conflict(refusal)
+        return owners
+
     def observe_tf(self, message, info, topic):
         super().observe_tf(message, info, topic)
-        if self.observation_journals is None:
+        if self.operational_tf is None:
             return
-        from .step76.nav2 import message_gid
-
         gid = message_gid(info).hex()
-        if not gid or gid not in self.tf_endpoints[topic]:
-            return
-        for transform in message.transforms:
-            pair = slam.edge(transform)
-            if pair in self.tf_authorities[topic]:
-                self.attribute_tf(topic, pair, slam.stamp_ns(transform.header.stamp), gid)
+        if gid:
+            owners = self.refresh_tf_authority(topic)
+            for transform in message.transforms:
+                self.inspect_tf_receipt(topic, slam.edge(transform), gid, owners)
 
     def on_tf(self, message, info):
         super().on_tf(message, info)
@@ -305,8 +325,24 @@ def activate(check, processes, started, lifecycle, pump, label, owner, command):
                        lifecycle[owner], owner=owner, pump=pump)
 
 
+def poll_operational_tf(check, live_tf, status):
+    snapshots = {}
+    try:
+        for topic, pair, gid in live_tf.poll():
+            if pair not in check.tf_authorities.get(topic, {}):
+                continue
+            if topic not in snapshots:
+                snapshots[topic] = check.refresh_tf_authority(topic)
+            check.inspect_tf_receipt(topic, pair, gid, snapshots[topic])
+    except OSError as exc:
+        live_tf.ended = True
+        status["native_error"] = str(exc)
+    status.update(native_received=live_tf.received, invalid=live_tf.invalid,
+                       native_ended=live_tf.ended)
+
+
 def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_timeout, native, ld19,
-                  *, supervised=False):
+                  *, supervised=False, native_live=None):
     source, evidence = slam.ROOT, check.evidence
     wheel_path = source / ODOMETRY_CONFIG
     params = yaml.safe_load(wheel_path.read_text())["sie_wheel_odometry"]["ros__parameters"]
@@ -354,6 +390,20 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         attempts = stack.enter_context((evidence / "uart_attempts.jsonl").open("x"))
         events = stack.enter_context((evidence / "unified_uart.jsonl").open("x"))
         write_event = lambda row: record(events, row)
+
+    live_tf = None
+    if supervised:
+        check.operational_tf = TfAuthority(check.tf_authorities)
+        live_status = {"source": "RCLPY_WHEN_AVAILABLE", "native_received": 0}
+        report["operational_tf_identity"] = live_status
+        if native_live is not None:
+            try:
+                live_tf = NativeTfStream(native_live)
+            except OSError as exc:
+                live_status["native_error"] = str(exc)
+            else:
+                live_status["source"] = "NATIVE_PIPE_AND_RCLPY_WHEN_AVAILABLE"
+                stack.callback(live_tf.close)
 
     if native is None:
         report["evidence_status"]["native_tf"] = "UNAVAILABLE"
@@ -464,6 +514,8 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
                 raise worker.failure
         else:
             owner.step()
+        if live_tf is not None:
+            poll_operational_tf(check, live_tf, live_status)
         check.update_scan_tf(tf_timeout)
 
     def pump(seconds, condition):
@@ -572,7 +624,7 @@ def extract_after_stop(evidence, report):
         return {"result": "FAIL", "reason": f"{type(exc).__name__}:{exc}"}
 
 
-def run(evidence, native, *, traction_power_disconnected, supervised=False, traction_trace=False):
+def run(evidence, native, *, traction_power_disconnected, supervised=False, traction_trace=False, native_live=None):
     require(traction_power_disconnected != supervised, "TRACTION_POWER_DISCONNECT_NOT_CONFIRMED")
     report = {"result": "BLOCKED", "evidence": str(evidence), "navigation_admitted": False,
               "powered_motion_authorized": False, "supervised_physical_trial": supervised,
@@ -599,7 +651,7 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
         with ExitStack() as stack:
             try:
                 setup_and_run(check, processes, stack, started, report, mapper_yaml, timeout, native, ld19_command(),
-                              supervised=supervised)
+                              supervised=supervised, native_live=native_live)
             finally:
                 check.collect = False
                 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -719,6 +771,7 @@ def main():
     mode.add_argument("--traction-power-disconnected", action="store_true")
     mode.add_argument("--supervised-nav2-motion", action="store_true")
     parser.add_argument("--traction-trace", action="store_true")
+    parser.add_argument("--native-live-tf", type=Path)
     args = parser.parse_args()
     if args.traction_trace and not args.supervised_nav2_motion:
         parser.error("--traction-trace requires --supervised-nav2-motion")
@@ -732,7 +785,7 @@ def main():
         signal.signal(sig, terminate)
     return run(args.evidence.resolve(strict=True), args.native_tf_audit.resolve(strict=True) if args.native_tf_audit else None,
                traction_power_disconnected=args.traction_power_disconnected, supervised=args.supervised_nav2_motion,
-               traction_trace=args.traction_trace)
+               traction_trace=args.traction_trace, native_live=args.native_live_tf)
 
 
 if __name__ == "__main__":

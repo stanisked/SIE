@@ -21,7 +21,7 @@ wheel_runtime=(ros2/sie_ros2/sie_ros2/{__init__,wheel_odometry,wheel_odometry_no
 planning=()
 if [[ "$mode" == nav2-unified-motor-off || "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace ]]; then
   planning=(tools/diagnostics/step77_3_nav2.py "$audit/nav2-unified-on-pi.sh"
-            tools/diagnostics/step76/{execution,fixture,motor_off_v16,nav2,read_traction_trace,unified_uart}.py
+            tools/diagnostics/step76/{execution,fixture,motor_off_v16,nav2,read_traction_trace,tf_authority,unified_uart}.py
             tools/diagnostics/step75_6b tools/diagnostics/step75_6d tools/diagnostics/step75_6e
             tools/diagnostics/step75_4v2/qualification.py
             ros2/sie_ros2/config/wheel_odometry_v1.yaml

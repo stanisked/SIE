@@ -28,6 +28,7 @@ printf 'Evidence directory: %s\n' "$evidence"
 cp -- "$stage/diagnostic-commit.txt" "$stage/bundle-sha256.txt" "$evidence/"
 export ROS_LOG_DIR="$evidence/ros_log"
 native=()
+operational_tf=()
 native_path="${SIE_NAV2_NATIVE_TF_AUDIT:-$stage/build-tf-audit/sie_tf_receipts}"
 if [[ "$mode" == nav2-unified-motor-off ]]; then
   (cmake -S "$audit" -B "$stage/build-tf-audit" &&
@@ -38,6 +39,16 @@ elif [[ -x "$native_path" ]]; then
   native=("$native_path")
 else
   printf 'Optional native TF observer unavailable.\n' >&2
+fi
+
+if [[ "$mode" != nav2-unified-motor-off ]]; then
+  if (cmake -S "$audit" -B "$stage/build-live-tf" &&
+      cmake --build "$stage/build-live-tf" --target sie_tf_receipts --parallel 2) 2>&1 |
+      tee "$evidence/live-tf-build.log"; then
+    operational_tf=(--native-live-tf "$stage/build-live-tf/sie_tf_receipts")
+  else
+    printf 'Native operational TF identity unavailable.\n' >&2
+  fi
 fi
 
 if [[ "$mode" == nav2-traction-trace ]]; then
@@ -64,4 +75,4 @@ if [[ "$mode" == nav2-unified-motor-off ]]; then
 fi
 cd "$stage"
 exec /usr/bin/python3 -m tools.diagnostics.step77_3_nav2 "$evidence" \
-  "${native[@]}" "$flag" "${trace_flag[@]}"
+  "${native[@]}" "$flag" "${trace_flag[@]}" "${operational_tf[@]}"

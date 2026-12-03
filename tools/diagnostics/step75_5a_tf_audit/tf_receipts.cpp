@@ -15,7 +15,7 @@ using Message = tf2_msgs::msg::TFMessage;
 
 auto subscribe(
   const rclcpp::Node::SharedPtr & node, const char * topic, const rclcpp::QoS & qos,
-  std::ofstream & receipts, std::size_t & count)
+  std::ostream & receipts, std::size_t & count)
 {
   return node->create_subscription<Message>(
     topic, qos,
@@ -43,6 +43,16 @@ int main(int argc, char * argv[])
   if (argc != 2) {
     std::cerr << "Expected a receipt journal path\n";
     return 2;
+  }
+  if (std::string(argv[1]) == "--live") {
+    // The supervisor owns this private pipe. File-based auditing is separate.
+    rclcpp::init(0, nullptr);
+    const auto node = std::make_shared<rclcpp::Node>("sie_live_tf_authority");
+    std::size_t count = 0;
+    const auto subscription = subscribe(node, "/tf", rclcpp::QoS(256), std::cout, count);
+    rclcpp::spin(node);
+    rclcpp::shutdown();
+    return 0;
   }
   std::ofstream receipts;
   receipts.exceptions(std::ios::failbit | std::ios::badbit);
