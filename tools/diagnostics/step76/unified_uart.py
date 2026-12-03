@@ -73,12 +73,13 @@ class UnifiedUart:
     """Only the owner thread exchanges UART frames. Producers can offer velocity or STOP."""
 
     def __init__(self, session, geometry, *, acquisition_hz, max_interval_us, timing_check,
-                 emit, publish, now=monotonic_ns, supervised_drive=False):
+                 emit, publish, now=monotonic_ns, supervised_drive=False, trace=None):
         self.session = session
         self.engine = WheelOdometry(geometry, max_interval_us=max_interval_us)
         self.period_ns = round(1_000_000_000 / acquisition_hz)
         self.timing_check = timing_check
         self.emit = emit
+        self.trace = trace
         self.publish = publish
         self.now = now
         self.supervised_drive = supervised_drive
@@ -138,13 +139,17 @@ class UnifiedUart:
         with self.lock:
             self.set_stop_locked(reason)
 
-    def offer(self, command: Velocity):
+    def offer(self, command: Velocity, *, enforce_arm_stamp=False):
         """Accept only the latest source command during authorized command handling."""
         with self.lock:
             if not (self.armed or self.transition) or self.stop_pending or self.fatal:
                 return False
             try:
                 due = command.deadline()
+                if enforce_arm_stamp and self.armed:
+                    issued_ns = command.receipt_monotonic_ns - (command.receipt_ros_ns - command.stamp_ros_ns)
+                    if issued_ns < self.armed_at:
+                        return False
                 require(command.receipt_monotonic_ns >= self.armed_at
                         and command.receipt_monotonic_ns <= self.now(), "COMMAND_RECEIPT_INVALID")
                 require(command.stamp_ros_ns > self.command_stamp, "COMMAND_OUT_OF_ORDER")
@@ -182,9 +187,14 @@ class UnifiedUart:
                 issued_ns = command.receipt_monotonic_ns - (command.receipt_ros_ns - command.stamp_ros_ns)
                 if self.transition_ready_ns is None or issued_ns <= self.transition_ready_ns:
                     return True  # Source still active. This target cannot cross the stop.
-            if self.pending is not None:
+            previous = self.pending
+            if previous is not None:
                 self.superseded += 1
             self.pending = command, due, target, scale
+            if self.trace:
+                self.trace("mailbox_offer", source_stamp_ns=command.stamp_ros_ns,
+                           replaced_stamp_ns=previous[0].stamp_ros_ns if previous else None,
+                           source_deadline_ns=due, epoch=self.epoch)
             return True
 
     def anchor(self, device_ns, resolution_ns=0):
@@ -416,6 +426,11 @@ class UnifiedUart:
                 if self.feedback_ns is None or now - self.feedback_ns >= MAX_AGE_NS:
                     self.set_stop_locked("ENCODER_ODOMETRY_STALE")
                 elif now >= self.source_deadline or self.clock.bounds(now)[1] >= self.device_deadline:
+                    if self.trace:
+                        lower, upper = self.clock.bounds(now)
+                        self.trace("command_lease_expired", host_ns=now, source_deadline_ns=self.source_deadline,
+                                   device_deadline_ms=self.device_deadline, device_lower_ms=lower,
+                                   device_upper_ms=upper, epoch=self.epoch, sequence=self.sequence)
                     self.set_stop_locked("COMMAND_LEASE_STALE")
                 elif now - self.last_audit_ns >= AUDIT_MAX_AGE_NS:
                     self.set_stop_locked("CONTINUOUS_STATUS_AUDIT_STALE")
@@ -434,12 +449,15 @@ class UnifiedUart:
                         self.transition_ready_ns = None
                         self.transition_poll_ns = 0
                 elif now < self.next_sample_ns:
-                    command, self.pending = self.pending, None
+                    audit = (self.sequence > 0 and now - self.last_audit_ns >= AUDIT_INTERVAL_NS
+                             and self.clock.bounds(now)[1] + READ_GUARD_MS < self.device_deadline)
+                    if not audit:
+                        command, self.pending = self.pending, None
             if stop:
                 self.stop_pending = None
                 self.armed = False
                 self.pending = None
-            if not stop and not command and now < self.next_sample_ns and self.armed:
+            if not audit and not stop and not command and now < self.next_sample_ns and self.armed:
                 audit = (self.sequence > 0 and now - self.last_audit_ns >= AUDIT_INTERVAL_NS
                          and self.clock.bounds(now)[1] + READ_GUARD_MS < self.device_deadline)
             reversal_poll = self.transition and now >= self.transition_poll_ns
@@ -458,7 +476,16 @@ class UnifiedUart:
             require(seq < (1 << 32) - 1, "WHEEL_TARGET_SEQUENCE_EXHAUSTED")
             direct = isinstance(velocity, DirectPwm)
             operation = "CPWM_DRIVE_V1" if direct else "CVEL_V1"
+            if self.trace:
+                self.trace("uart_dispatch", source_stamp_ns=velocity.stamp_ros_ns,
+                           boot=self.boot, epoch=self.epoch, sequence=seq, device_deadline_ms=deadline,
+                           device_lower_ms=lower, device_upper_ms=upper, source_deadline_ns=valid_until)
             self.accepted(operation, self.boot, self.epoch, deadline, seq, *targets)
+            if self.trace:
+                attempt = self.session.last_attempt
+                self.trace("esp32_ack", source_stamp_ns=velocity.stamp_ros_ns, boot=self.boot,
+                           epoch=self.epoch, sequence=seq, request_id=attempt.request_id,
+                           uart_started_ns=attempt.started_ns, uart_ack_ns=attempt.received_ns)
             self.last_direct = direct
             self.sequence = seq
             self.device_deadline = deadline

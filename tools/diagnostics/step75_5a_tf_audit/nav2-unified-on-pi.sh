@@ -31,6 +31,16 @@ cmake -S "$audit" -B "$stage/build-tf-audit" 2>&1 | tee "$evidence/tf-audit-conf
 cmake --build "$stage/build-tf-audit" --target sie_tf_receipts --parallel 2 2>&1 |
   tee "$evidence/tf-audit-build.log"
 
+if [[ "$mode" == nav2-supervised-motion ]]; then
+  if (cmake -S "$audit" -B "$stage/build-nav2-trace" -DSIE_NAV2_PUBLICATION_TRACE=ON &&
+      cmake --build "$stage/build-nav2-trace" --target sie_nav2_publication_trace --parallel 2) 2>&1 |
+      tee "$evidence/nav2-publication-trace-build.log"; then
+    export SIE_NAV2_TRACE_LIBRARY="$stage/build-nav2-trace/libsie_nav2_publication_trace.so"
+  else
+    printf 'Native publisher tracing unavailable. Command execution is unaffected.\n' >&2
+  fi
+fi
+
 if [[ "$mode" == nav2-unified-motor-off ]]; then
   printf 'Confirm that traction motor power is physically disconnected. Type MOTOR-OFF to start: '
   IFS= read -r answer

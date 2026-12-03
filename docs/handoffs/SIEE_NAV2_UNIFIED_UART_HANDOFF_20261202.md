@@ -434,3 +434,36 @@ identifies costmap readiness loss, without proving a specific driver or
 TF failure. A new goal can run after STOP/settle and termination of the
 old action, with fresh controller commands. These are code-derived
 timings under normal scheduling, not measured physical stopping times.
+
+### Step 77.5 — asynchronous command flow
+
+The supervised launcher runs ROS callbacks on the main executor
+thread and all serial transactions on one UnifiedUart worker. ROS
+callbacks place the latest valid target in the existing locked
+single-slot mailbox. They never perform an exchange. Host-side
+lifecycle requests run on the same worker while ROS continues spinning.
+An in-flight UART exchange completes before the next operation.
+Pending STOP has priority over targets, due encoder polls keep their
+slots, and a due status audit is serviced when it fits the existing
+device deadline budget. Re-arm rejects pre-arm packets and clears
+pending targets. Firmware, lease, clock bracket and watchdog are
+unchanged.
+
+`navigation_command_trace.jsonl` records native Controller Server
+publication, callback, mailbox replacement, UART dispatch and ACK.
+Use the command source stamp across events and the boot, epoch and
+command sequence for the wire exchange. The native hook is scoped to
+the existing velocity publisher and uses a nonblocking datagram.
+The host trace buffer is bounded and drained on another thread.
+Report counters include host drops and sequence gaps in the native
+publisher stream. Native gaps count observed gaps, so a dropped
+final datagram can be invisible. If native tracing is unavailable,
+received messages still carry source/DDS metadata and the report
+identifies the missing publication-side evidence. Trace failure
+does not authorize, stop or alter movement.
+
+The software tests simulate UART delay and verify that ROS-side
+command callbacks can replace pending targets and post STOP during
+an exchange. The historical `COMMAND_LEASE_STALE` evidence remains
+unresolved as to whether publication, middleware or callback delay
+caused the missing update. This change has no new Pi motion result.

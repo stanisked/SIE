@@ -1,5 +1,12 @@
 """ROS wiring for the existing UnifiedUart owner in a shared navigation graph."""
+from concurrent.futures import Future
+from collections import deque
+import json
+import socket
+from tempfile import TemporaryDirectory
 from math import isfinite
+from queue import Empty, SimpleQueue
+from threading import Event, Lock, Thread, get_ident
 from time import monotonic_ns
 
 from .execution import MAX_AGE_NS, Velocity
@@ -8,6 +15,166 @@ from .unified_uart import UnifiedUart
 TWIST_STAMPED = "geometry_msgs/msg/TwistStamped"
 ODOMETRY = "nav_msgs/msg/Odometry"
 NS = 1_000_000_000
+
+
+class CommandTrace:
+    """Bounded handoff to a background JSONL writer. Trace loss is harmless."""
+
+    def __init__(self, path, capacity=4096):
+        self.items = deque()
+        self.capacity = capacity
+        self.lock = Lock()
+        self.done = Event()
+        self.drops = 0
+        self.error = None
+        self.publisher_error = None
+        self.publisher_sequence = self.publisher_drops = 0
+        self.address = None
+        self.directory = None
+        self.socket = None
+        try:
+            self.directory = TemporaryDirectory(prefix="sie-navtrace-", dir="/tmp")
+            self.address = self.directory.name + "/publisher"
+            self.socket = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_NONBLOCK)
+            self.socket.bind(self.address)
+        except OSError as exc:
+            self.publisher_error = str(exc)
+            if self.socket:
+                self.socket.close()
+                self.socket = None
+        self.thread = Thread(target=self.write, args=(path,), name="sie-command-trace")
+        self.thread.start()
+
+    def emit(self, event, **fields):
+        if not self.lock.acquire(blocking=False):
+            self.drops += 1
+            return
+        try:
+            if len(self.items) >= self.capacity or self.error or self.done.is_set():
+                self.drops += 1
+            else:
+                self.items.append({"event": event, "monotonic_ns": monotonic_ns(), **fields})
+        finally:
+            self.lock.release()
+
+    def write(self, path):
+        try:
+            with path.open("x") as handle:
+                while True:
+                    with self.lock:
+                        batch, self.items = self.items, deque()
+                    for row in batch:
+                        handle.write(json.dumps(row, allow_nan=False) + "\n")
+                    if self.socket is not None:
+                        for _ in range(self.capacity):
+                            try:
+                                raw = self.socket.recv(512)
+                            except BlockingIOError:
+                                break
+                            try:
+                                row = json.loads(raw)
+                                seq = row["trace_sequence"]
+                                if row["event"] != "nav2_publication" or type(seq) is not int:
+                                    continue
+                            except (ValueError, KeyError, TypeError):
+                                continue
+                            if seq > self.publisher_sequence:
+                                self.publisher_drops += seq - self.publisher_sequence - 1
+                                self.publisher_sequence = seq
+                            handle.write(json.dumps(row) + "\n")
+                    if self.done.wait(.05):
+                        with self.lock:
+                            if not self.items:
+                                break
+        except (OSError, ValueError) as exc:
+            self.error = str(exc)
+
+    def close(self):
+        self.done.set()
+        self.thread.join()
+        if self.socket:
+            self.socket.close()
+        if self.directory:
+            self.directory.cleanup()
+
+
+class UartWorker:
+    """Runs the existing UART scheduler. ROS-side RPC waits keep spinning."""
+
+    def __init__(self, owner, spin):
+        self.core = owner
+        self.spin = spin
+        self.calls = SimpleQueue()
+        self.done = Event()
+        self.failure = None
+        self.started = False
+        self.thread = Thread(target=self.run, name="sie-unified-uart")
+        self.thread.start()
+
+    def run(self):
+        self.core.owner = get_ident()
+        while not self.done.is_set():
+            try:
+                try:
+                    method, future = self.calls.get(timeout=.002)
+                except Empty:
+                    if self.started and not self.failure:
+                        self.core.step()
+                    continue
+                # A queued lifecycle request must yield to STOP already in the mailbox.
+                with self.core.lock:
+                    stop_pending = self.core.stop_pending is not None
+                if stop_pending and self.started and not self.failure:
+                    try:
+                        self.core.step()
+                    except Exception as exc:
+                        self.failure = exc
+                if self.failure is not None and method != "cleanup":
+                    future.set_exception(self.failure)
+                    continue
+                try:
+                    result = getattr(self.core, method)()
+                    if method == "initialize":
+                        self.started = True
+                    future.set_result(result)
+                except Exception as exc:
+                    future.set_exception(exc)
+            except Exception as exc:
+                self.failure = exc
+
+    def call(self, method):
+        if self.failure is not None and method != "cleanup":
+            raise self.failure
+        future = Future()
+        self.calls.put((method, future))
+        while not future.done():
+            self.spin()
+        return future.result()
+
+    def __getattr__(self, name):
+        return getattr(self.core, name)
+
+    def initialize(self):
+        return self.call("initialize")
+
+    def status(self):
+        return self.call("status")
+
+    def claim(self):
+        return self.call("claim")
+
+    def rearm(self):
+        return self.call("rearm")
+
+    def step(self):
+        return self.call("step")
+
+    def cleanup(self):
+        return self.call("cleanup")
+
+    def close(self):
+        self.done.set()
+        self.thread.join()
 
 
 def stamped_velocity(message, receipt_ros_ns, receipt_monotonic_ns):
@@ -41,18 +208,18 @@ def message_gid(info):
 class Nav2UnifiedUart:
     """Bind a caller-owned ROS node and an already leased UART session.
 
-    The caller keeps lifecycle and execution authorization. It spins the node
-    and steps owner on the same thread, and uses the existing STOP/cleanup path
+    The caller keeps lifecycle and execution authorization and uses the existing STOP/cleanup path
     before releasing the UART. Receiving a TwistStamped never grants an arm.
     """
 
     def __init__(self, node, session, geometry, *, covariance, timing, acquisition_hz,
                  max_interval_us, emit, command_topic="cmd_vel", controller="/controller_server",
-                 now=monotonic_ns):
+                 now=monotonic_ns, trace=None):
         from geometry_msgs.msg import TwistStamped
         from nav_msgs.msg import Odometry
         from tf2_ros import TransformBroadcaster
 
+        self.trace = trace
         self.node = node
         self.timing = timing
         self.covariance = covariance
@@ -68,7 +235,7 @@ class Nav2UnifiedUart:
         session.ros_now_ns = self.ros_now
         self.owner = UnifiedUart(session, geometry, acquisition_hz=acquisition_hz,
                                  max_interval_us=max_interval_us, timing_check=timing.check,
-                                 emit=emit, publish=self.publish, supervised_drive=True, now=now)
+                                 emit=emit, publish=self.publish, supervised_drive=True, now=now, trace=trace)
         self.subscription = node.create_subscription(TwistStamped, command_topic, self.on_command, 1)
 
     def ros_now(self):
@@ -88,6 +255,14 @@ class Nav2UnifiedUart:
     def on_command(self, message, info):
         received_ns = self.owner.now()
         ros_ns = self.ros_now()
+        if self.trace:
+            stamp = message.header.stamp
+            self.trace("nav2_callback", source_stamp_ns=stamp.sec * NS + stamp.nanosec,
+                       callback_ns=received_ns, receipt_ros_ns=ros_ns,
+                       dds_source_ns=info.get("source_timestamp"),
+                       dds_received_ns=info.get("received_timestamp"),
+                       publication_sequence=info.get("publication_sequence_number"),
+                       publisher_gid=message_gid(info).hex())
         if self.odom_contested():
             self.refuse("NAV2_ODOMETRY_AUTHORITY_CHANGED")
             return
@@ -115,7 +290,7 @@ class Nav2UnifiedUart:
                 and received_ns - age_ns < self.owner.armed_at):
             self.owner.emit("nav2_velocity_before_arm", source=velocity)
             return
-        if not self.owner.offer(velocity):
+        if not self.owner.offer(velocity, enforce_arm_stamp=True):
             self.owner.emit("nav2_velocity_not_offered", source=velocity)
 
     def publish(self, estimate, stamp):

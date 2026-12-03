@@ -282,3 +282,113 @@ def test_stamped_reversal_ignores_pre_settle_command(monkeypatch):
     fx.deliver()
     assert fx.device.targets[0] > 0 > fx.device.targets[1]
     assert fx.device.operations.count("CARM_V1") == 2
+
+
+@pytest.mark.parametrize("stop_during_read", [False, True])
+def test_slow_uart_keeps_callback_latest_wins_and_stop_priority(monkeypatch, stop_during_read):
+    from threading import Event, get_ident
+    from time import monotonic, sleep
+
+    from tools.diagnostics.step76.nav2 import UartWorker
+
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    fx.device.advance(.105)  # Make the next encoder poll due.
+    entered, release = Event(), Event()
+    called = []
+    original = fx.owner.session.request
+
+    def request(phase, operation, *args):
+        called.append((operation, get_ident()))
+        if operation == "WHEEL_ENCODERS_V1" and not entered.is_set():
+            entered.set()
+            assert release.wait(2)
+        return original(phase, operation, *args)
+
+    monkeypatch.setattr(fx.owner.session, "request", request)
+    assert not fx.owner.pending
+    worker = UartWorker(fx.owner, lambda: sleep(.001))
+    try:
+        worker.started = True  # Fixture initialized the owner before the test handoff.
+        assert entered.wait(1)
+        for velocity in (.08, .10, .12):
+            fx.device.advance(.003)
+            fx.command(velocity)
+            assert not release.is_set()
+        assert fx.owner.superseded == 2
+        assert fx.owner.pending[0].linear_x == .12
+        if stop_during_read:
+            fx.owner.request_stop("OPERATOR_STOP")
+            fx.device.advance(.003)
+            fx.command(.14)
+            assert fx.owner.pending is None
+        release.set()
+        deadline = monotonic() + 1
+        operation = "STOP" if stop_during_read else "CVEL_V1"
+        while operation not in fx.device.operations and monotonic() < deadline:
+            sleep(.002)
+        worker.status()  # Synchronize with the operation and its response.
+        assert [op for op, _ in called[:2]] == ["WHEEL_ENCODERS_V1", operation]
+        assert {tid for _, tid in called} == {worker.thread.ident}
+        if stop_during_read:
+            assert "CVEL_V1" not in fx.device.operations and not fx.owner.armed
+        else:
+            delivered = [row for row in fx.events if row["event"] == "target_delivered"]
+            assert [row["source"]["linear_x"] for row in delivered] == [.12]
+            fx.owner.request_stop("OPERATOR_STOP")
+            worker.step()
+            assert fx.owner.stop_reason == "OPERATOR_STOP"
+    finally:
+        release.set()
+        worker.close()
+
+
+def test_runtime_trace_records_native_publisher_and_counts_overflow(tmp_path, monkeypatch):
+    from collections import deque
+    from tools.diagnostics.step76 import nav2
+
+    datagrams = deque()
+
+    def recv(_):
+        if not datagrams:
+            raise BlockingIOError
+        return datagrams.popleft()
+
+    monkeypatch.setattr(nav2.socket, "socket", lambda *args: SimpleNamespace(
+        bind=lambda _: None, recv=recv, close=lambda: None))
+    path = tmp_path / "trace.jsonl"
+    trace = nav2.CommandTrace(path, capacity=2)
+    try:
+        # Simulate contention with the writer: the producer must return.
+        with trace.lock:
+            trace.emit("lost")
+        datagrams.append(b'{"event":"nav2_publication","trace_sequence":2}')
+        trace.emit("nav2_callback", source_stamp_ns=123)
+    finally:
+        trace.close()
+    assert trace.drops == 1 and trace.publisher_drops == 1
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    assert {row["event"] for row in rows} == {"nav2_publication", "nav2_callback"}
+
+
+def test_continuous_commands_leave_slots_for_status_and_due_feedback(monkeypatch):
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    fx.device.advance(.003)
+    fx.command()
+    fx.deliver()
+    fx.owner.last_audit_ns = fx.now() - 500 * MS
+    fx.owner.next_sample_ns = fx.now() + 50 * MS
+    fx.device.advance(.003)
+    fx.command(.10)
+    fx.owner.step()
+    assert fx.device.operations[-1] == "CSTATUS_V1"
+    assert fx.owner.pending[0].linear_x == .10
+    fx.device.advance(.003)
+    fx.command(.12)
+    fx.owner.next_sample_ns = fx.now()
+    fx.owner.step()
+    assert fx.device.operations[-1] == "WHEEL_ENCODERS_V1"
+    fx.owner.step()
+    assert fx.device.operations[-1] == "CVEL_V1"
+    assert fx.events[-1]["source"]["linear_x"] == .12

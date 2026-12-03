@@ -29,7 +29,7 @@ if [[ "$mode" == nav2-unified-motor-off || "$mode" == nav2-supervised-motion ]];
             firmware/esp32/tools/wheel_encoder_telemetry_v1.py
             vision_core/tools/uart_http_transport.py)
   if [[ "$mode" == nav2-supervised-motion ]]; then
-    planning+=(tools/diagnostics/step77_4_motion.py)
+    planning+=(tools/diagnostics/step77_4_motion.py "$audit/nav2_publication_trace.cpp")
   fi
 elif [[ "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ]]; then
   planning=(ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v2.json

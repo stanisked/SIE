@@ -33,7 +33,7 @@ from .step75_6d import local_costmap as costmap
 from .step75_6e import controller
 from .step76.fixture import ODOMETRY_CONFIG
 from .step76.motor_off_v16 import PORT, STATE_DIR, Session, record, require, sha256
-from .step76.nav2 import Nav2UnifiedUart, TWIST_STAMPED
+from .step76.nav2 import CommandTrace, Nav2UnifiedUart, TWIST_STAMPED, UartWorker
 
 NODE = "/sie_step773_unified"
 CMD = "/sie/diagnostics/step77_3/cmd_vel"
@@ -248,9 +248,28 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     report["wheel_odometry_config_sha256"] = sha256(wheel_path)
     report["encoder_valid_estimates"] = 0
 
+    trace = CommandTrace(evidence / "navigation_command_trace.jsonl") if supervised else None
+
+    trace_library = os.environ.get("SIE_NAV2_TRACE_LIBRARY") if trace and trace.socket else None
+
+    def close_trace():
+        trace.close()
+        report["command_trace"] = {"dropped": trace.drops, "error": trace.error,
+                                   "publisher_socket_error": trace.publisher_error,
+                                   "publisher_sequence": trace.publisher_sequence,
+                                   "publisher_sequence_gaps": trace.publisher_drops,
+                                   "publisher_evidence": "RCL_PUBLISH" if trace.publisher_sequence
+                                   else "DDS_METADATA_FOR_RECEIVED_SAMPLES"}
+
+    if trace:
+        stack.callback(close_trace)
+
     def emit(event, **details):
-        record(events, {"event": event, **{key: asdict(value) if is_dataclass(value) else value
-                                            for key, value in details.items()}})
+        fields = {key: asdict(value) if is_dataclass(value) else value for key, value in details.items()}
+        if trace and event.startswith("nav2_"):
+            trace.emit(event, **fields)
+        else:
+            record(events, {"event": event, **fields})
         if event == "sample":
             if not supervised:
                 require(details["sample"].controller_state in {"READY", "BRAKING", "COASTING"},
@@ -279,8 +298,12 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         covariance=Covariance(**{f.name: params[f.name] for f in fields(Covariance)}),
         timing=ReceiptClock(params["max_host_age_s"], params["max_ros_offset_step_s"]),
         acquisition_hz=params["acquisition_hz"], max_interval_us=round(params["max_sample_interval_s"] * 1e6),
-        emit=emit, command_topic=CMD)
-    owner = binding.owner
+        emit=emit, command_topic=CMD, trace=trace.emit if trace else None)
+    worker = UartWorker(binding.owner, lambda: rclpy.spin_once(check, timeout_sec=.005)) if supervised else None
+    if worker:
+        stack.callback(worker.close)
+    owner = worker or binding.owner
+    check.uart_worker = worker
     report["delivered_velocity_commands"] = 0
     report["nonzero_velocity_commands"] = 0
     report["moving_encoder_estimates"] = 0
@@ -289,7 +312,11 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     report["controller_preflight"] = verify_disarmed(owner)
 
     def tick():
-        owner.step()
+        if worker:
+            if worker.failure:
+                raise worker.failure
+        else:
+            owner.step()
         check.update_scan_tf(tf_timeout)
 
     def pump(seconds, condition):
@@ -315,10 +342,12 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         from .step77_4_motion import FOLLOW_PATH
         follow_topic = FOLLOW_PATH
         remap = ["-r", f"follow_path:={follow_topic}"]
-    activate(check, processes, started, lifecycle, pump, "controller", controller.OWNER,
-             [executable("nav2_controller", "controller_server"), "--ros-args", "-r", f"cmd_vel:={CMD}",
-              *remap,
-              "--params-file", str(controller_yaml)])
+    controller_command = [executable("nav2_controller", "controller_server"), "--ros-args",
+                          "-r", f"cmd_vel:={CMD}", *remap, "--params-file", str(controller_yaml)]
+    if trace_library:
+        preload = " ".join(filter(None, (trace_library, os.environ.get("LD_PRELOAD"))))
+        controller_command[:0] = ["env", f"LD_PRELOAD={preload}", f"SIE_NAV2_TRACE_SOCKET={trace.address}"]
+    activate(check, processes, started, lifecycle, pump, "controller", controller.OWNER, controller_command)
 
     def ready():
         actions = dict(get_action_names_and_types(check))
@@ -396,23 +425,29 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False):
                 check.collect = False
                 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
                     signal.signal(sig, signal.SIG_IGN)
-                for name in reversed(started):
-                    try:
-                        costmap.finalize_costmap(check, report["lifecycle"][name], owner=name)
-                    except ERRORS as exc:
-                        refusal.append(f"LIFECYCLE_SHUTDOWN:{name}:{exc}")
                 binding = getattr(check, "binding", None)
+                worker = getattr(check, "uart_worker", None)
                 if binding is not None:
+                    owner = worker or binding.owner
                     try:
-                        if report.get("priority_stop_verified"):
+                        if report.get("priority_stop_verified") and not owner.armed and not owner.transition:
                             report["cleanup_stop_observed"] = True
-                        elif binding.owner.claim_attempted:
-                            require(binding.owner.cleanup(), "CONTINUOUS_CLEANUP_STOP_UNVERIFIED")
+                        elif owner.claim_attempted:
+                            owner.request_stop("OPERATOR_STOP")
+                            require(owner.cleanup(), "CONTINUOUS_CLEANUP_STOP_UNVERIFIED")
                             report["cleanup_stop_observed"] = True
                         else:
                             report["cleanup_stop_observed"] = "NOT_REQUIRED_WITHOUT_CONTINUOUS_CLAIM"
                     except ERRORS as exc:
                         refusal.append(str(exc))
+                    if worker:
+                        worker.close()
+                for name in reversed(started):
+                    try:
+                        costmap.finalize_costmap(check, report["lifecycle"][name], owner=name)
+                    except ERRORS as exc:
+                        refusal.append(f"LIFECYCLE_SHUTDOWN:{name}:{exc}")
+                if binding is not None:
                     check.destroy_publisher(binding.odom)
                     check.destroy_publisher(binding.tf.pub_tf)
     except (Exception, KeyboardInterrupt) as exc:

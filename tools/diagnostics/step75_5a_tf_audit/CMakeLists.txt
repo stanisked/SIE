@@ -35,3 +35,12 @@ if(SIE_SELF_BODY_ATTRIBUTION)
   target_link_libraries(sie_mapper_attribution PRIVATE "${SIE_KARTO_LIBRARY}" Boost::serialization
     Eigen3::Eigen TBB::tbb rclcpp_lifecycle::rclcpp_lifecycle)
 endif()
+
+option(SIE_NAV2_PUBLICATION_TRACE "Build the nonblocking Controller Server trace hook" OFF)
+if(SIE_NAV2_PUBLICATION_TRACE)
+  find_package(geometry_msgs REQUIRED)
+  add_library(sie_nav2_publication_trace SHARED nav2_publication_trace.cpp)
+  target_compile_features(sie_nav2_publication_trace PRIVATE cxx_std_17)
+  target_link_libraries(sie_nav2_publication_trace PRIVATE
+    rclcpp::rclcpp geometry_msgs::geometry_msgs__rosidl_typesupport_cpp ${CMAKE_DL_LIBS})
+endif()
