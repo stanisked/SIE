@@ -167,3 +167,26 @@ def test_ld19_native_freshness_configuration_and_initial_observation(tmp_path):
     assert effective[live.costmap.OWNER]["ros__parameters"][key] == .35
     for path in (controller_file, tmp_path / "effective_local_costmap.yaml"):
         assert yaml.safe_load(path.read_text())[live.costmap.OWNER]["ros__parameters"][key] == .35
+
+
+def test_supervised_navigation_counts_native_angular_progress(tmp_path):
+    import yaml
+    from tools.diagnostics import step77_3_nav2 as live
+
+    profile = {"physical_footprint": {"vertices_xy_m": [[.034, .16], [-.2645, .16],
+                                                        [-.2645, -.16], [.034, -.16]]}}
+    historical, _ = live.controller.settings(tmp_path, profile)
+    current, path = live.controller.settings(
+        tmp_path, profile, progress_angle_rad=live.NAVIGATION_PROGRESS_ANGLE_RAD)
+    old = historical[live.controller.OWNER]["ros__parameters"]
+    new = yaml.safe_load(path.read_text())[live.controller.OWNER]["ros__parameters"]
+    assert current[live.controller.OWNER]["ros__parameters"] == new
+    assert old["progress_checker"]["plugin"] == "nav2_controller::SimpleProgressChecker"
+    assert new["progress_checker"] == {
+        "plugin": "nav2_controller::PoseProgressChecker",
+        "required_movement_radius": .05,
+        "required_movement_angle": .5,
+        "movement_time_allowance": 4.,
+    }
+    assert {k: v for k, v in old.items() if k != "progress_checker"} == {
+        k: v for k, v in new.items() if k != "progress_checker"}

@@ -494,3 +494,45 @@ the existing worker to wait for confirmation instead of issuing
 another STOP. Operator STOP can still cancel a planned rearm.
 The trace, device clock model and firmware are preserved.
 The cause of individual physical jerks remains open.
+
+### Step 77.5 — native pose progress and RPP settings
+
+**FACT.** Pi evidence `step77_4_nav2.xIofBj` at executable
+`93855d6e74c1e43876b120047038cabeffadd012` verified 40/40 manifest
+entries. The forward goal succeeded. The return to `(0, 0, π)` failed
+with Nav2 error 105 after 4.001 s. The controller used
+`SimpleProgressChecker`, which only measured XY displacement.
+Encoder-derived yaw changed approximately 95 degrees to the right,
+with a maximum XY displacement from the start of 14.6 mm. The session
+remained available and its PASS after CANCEL preserves the failed
+goal result.
+
+**DECISION.** Use Jazzy `nav2_controller::PoseProgressChecker` only
+in supervised navigation. The same action checker ID now accepts
+either >0.05 m translation or >0.50 rad rotation while preserving
+the 4 s allowance. The 0.50 rad threshold is the native Jazzy default
+and is supported by three baseline resets during the recorded turn,
+at 0.990, 2.288 and 3.888 s. A timestamped replay of the native
+predicate on 38 recorded encoder poses reproduces the old timeout at
+4.001 s and produces no timeout with angular progress. A stationary
+segment from the same run still timed out on the first sampled pose
+beyond 4 s (4.048 s). This replay evaluates progress only. It leaves
+completion of the remaining turn and return leg unverified.
+
+**FACT — current RPP and goal checker.**
+
+| Parameter | Value | Evidence and proposal |
+|---|---:|---|
+| `desired_linear_vel` | 0.25 m/s | Preserve. This matches the prior Velocity Smooth forward command and the beginning of the recorded approach. |
+| `min_approach_linear_velocity` | 0.07 m/s | Preserve pending evidence. On approach the cart nearly stopped, then accelerated again under a low nonzero target. The minimum stable loaded speed remains unknown. |
+| `approach_velocity_scaling_dist` | 0.35 m | Candidate for review: 0.25 m with the existing minimum and tolerances. With straight-path scaling and no other constraint the 0.07 m/s floor would begin at 0.070 m from the goal instead of 0.098 m. The floor would lie inside the existing XY tolerance. Later slowing may change overshoot, so this is not deployed. |
+| `rotate_to_heading_angular_vel` | 0.4 rad/s | Hold for the checker change. Actual commands were −0.213 to −0.633 rad/s during the recorded right turn. The prior keyboard pivot command of about 1.724 rad/s is not interchangeable with RPP's pose-dependent approach. |
+| `max_angular_accel` | 3.2 rad/s² | Jazzy 1.3.14 source default, absent from the YAML. At 15 Hz the per-cycle allowance is about 0.213 rad/s around measured velocity, so the rotation setting is not an absolute command cap. Hold while assessing taper and terminal rotation together. |
+| `xy_goal_tolerance` | 0.08 m | Preserve. The successful goal settled about 0.059 m from the requested position. |
+| `yaw_goal_tolerance` | 0.15 rad | Preserve. The progress failure occurred on the initial rotation toward the return path, before terminal heading evaluation could finish the goal. |
+
+**OPEN.** Evidence does not establish a stable speed floor or explain
+each physical jerk. The suggested approach-distance value is a
+candidate to review against stopping error, not a qualified setting.
+This commit changes no RPP, goal tolerance, firmware, geometry,
+calibration or UART execution parameters. No tests were run on the Pi.

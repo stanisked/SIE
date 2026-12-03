@@ -38,6 +38,7 @@ from .step76.nav2 import CommandTrace, Nav2UnifiedUart, TWIST_STAMPED, UartWorke
 NODE = "/sie_step773_unified"
 CMD = "/sie/diagnostics/step77_3/cmd_vel"
 LD19_EXPECTED_UPDATE_S = 0.35
+NAVIGATION_PROGRESS_ANGLE_RAD = 0.50
 
 LD19_PORT = Path("/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0")
 DISARMED = {"LEGACY", "BRAKING", "COAST_SETTLING", "STOPPED"}
@@ -212,7 +213,9 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     profile = yaml.safe_load((evidence / "robot_geometry_footprint_v2.json").read_text())
     footprint = planner.Footprint(profile["physical_footprint"]["vertices_xy_m"])
     _, controller_yaml = controller.settings(
-        evidence, profile, ld19_expected_update_s=LD19_EXPECTED_UPDATE_S if supervised else None)
+        evidence, profile,
+        ld19_expected_update_s=LD19_EXPECTED_UPDATE_S if supervised else None,
+        progress_angle_rad=NAVIGATION_PROGRESS_ANGLE_RAD if supervised else None)
     for package, name in (("nav2_planner", "planner_server"), ("nav2_controller", "controller_server")):
         executable(package, name)
     require(all(port.is_char_device() for port in (PORT, LD19_PORT)) and PORT.resolve() != LD19_PORT.resolve(),
