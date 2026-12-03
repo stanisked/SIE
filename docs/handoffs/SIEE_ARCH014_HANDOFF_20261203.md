@@ -86,6 +86,49 @@ Graph SHA-256 `f187da6faa91fde105f9e4521826e7a91c1fc1f8c01be6968bb05b5e4aefde3c`
 The generated index is local. Regenerate it from a Git export of the
 executable revision using `graphify update <export-path> --no-cluster`.
 
+## R28/R29 follow-up — operational dynamic TF identity
+
+Executable candidate `7a176de4d3df408da44d774a57ebcb9fd0635220`. R28/R29
+remain OPEN pending Jazzy runtime verification. This supplements the
+earlier 130-test checkpoint above.
+
+The staged supervised launcher builds the existing rclcpp TF receiver
+with a live mode. That mode forwards MessageInfo receipts for `/tf` over
+an inherited private pipe; the journal/drain interface is separate and
+unchanged. The supervisor reads the pipe nonblocking, matches the endpoint
+GID against current discovery, and requests existing priority STOP on a
+confirmed conflict while armed or transitioning. It applies the same
+classification when rclpy provides a usable GID. It does not open a
+diagnostic journal to make a motion decision.
+
+Operationally watched dynamic edges are `map → odom` and
+`odom → base_link`. An unrelated edge or unused publisher endpoint is
+not evidence of an authority conflict. A resolved foreign writer on a
+watched edge is a conflict. Two GIDs with the expected owner name require
+edge-specific receipts in the same resolved writer set. A prior writer
+is not carried across discovery changes as duplicate evidence. Receipts
+for discovered writers with unresolved names can reveal a foreign
+writer once its name resolves. They do not establish same-owner overlap.
+The existing static mount validation and pose validity checks remain.
+
+An unavailable or terminated native stream reports degraded attribution.
+It is not a GOAL gate. When Jazzy supplies no GID and the native stream is
+unavailable, indistinguishable writers cannot be attributed from tf2
+geometry alone. A one-shot receipt from an endpoint entirely absent from
+discovery can also escape attribution. DDS may delay discovery or drop
+records outside the receiver's history. Exercise these cases in a local
+Jazzy fixture before claiming closure. Preserve the existing motion
+authority and STOP/watchdog protection when doing so.
+
+Verification: existing 130 software cases and five added cases passed
+(135 total). The m2Z9MY mock scenario also passed separately. The C++
+receiver compiled on Lyrical. A localhost-only Lyrical DDS test received
+three real publisher GIDs on the pipe, accepted an unrelated TF edge, and
+detected two writers on one protected edge. No Pi deployment, firmware
+changes or physical execution. The Graphify snapshot above was
+checksum-verified and queried at the original executable baseline
+`9df3837`; it was not treated as an index of this follow-up.
+
 ## Next session
 
 The next technical review is the Jazzy TF/ownership boundary in R28 and R29.
