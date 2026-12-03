@@ -17,6 +17,8 @@ from .step75_6b import diagnostic as planner
 from .step75_6e import controller
 from .step76.motor_off_v16 import record, require
 
+from .step76.unified_uart import REVERSAL_REASON
+
 FOLLOW_PATH = "/sie/diagnostics/step77_4/follow_path"
 RECOVERABLE_STOPS = {"ENCODER_ODOMETRY_STALE", "COMMAND_LEASE_STALE", "REVERSAL_SOURCE_EXPIRED"}
 
@@ -102,6 +104,7 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
     report.pop("priority_stop_verified", None)
     report.pop("follow_path_cancel_acknowledged", None)
     report.pop("follow_path_terminated", None)
+    worker_stopped = False
     stop_reason = "FOLLOW_PATH_INTERRUPTED"
     try:
         require(pump(5, action.server_is_ready), "FOLLOW_PATH_UNAVAILABLE")
@@ -153,9 +156,10 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
                     stop_reason = "CONTINUOUS_ARM_NOT_READY"
             while ready and not result.done():
                 guard()
-                if not owner.armed and not owner.transition:
-                    require(owner.stop_reason in RECOVERABLE_STOPS, f"DRIVE_DISARMED:{owner.stop_reason}")
-                    stop_reason = owner.stop_reason
+                state, reason = owner.drive_state()
+                if state != "ACTIVE" and not (state == "STOPPING" and reason == REVERSAL_REASON):
+                    worker_stopped = True
+                    stop_reason = reason
                     break
                 pump(.05, result.done)
             if result.done():
@@ -176,10 +180,10 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
         # Attempt action cancellation even if the UART stop pathway fails.
         try:
             if owner.claim_attempted:
-                report["stop_request_reason"] = stop_reason
-                owner.request_stop(stop_reason)
+                selected_reason = owner.request_stop(stop_reason, reuse_confirmed=True)
+                report["stop_request_reason"] = selected_reason
                 owner.step()
-                report["priority_stop_verified"] = owner.stop_reason == stop_reason
+                report["priority_stop_verified"] = owner.drive_state() == ("STOPPED", selected_reason)
         finally:
             if stop_reason == "FOLLOW_PATH_INTERRUPTED":
                 print("Motion interrupted. Use the independent traction cutoff now.", flush=True)
@@ -198,6 +202,7 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
                 report["follow_path_terminated"] = result is not None and result.done()
     require(report.get("priority_stop_verified"), "PRIORITY_STOP_UNVERIFIED")
     require(report.get("follow_path_terminated") is not False, "FOLLOW_PATH_TERMINATION_UNVERIFIED")
+    require(not worker_stopped or stop_reason in RECOVERABLE_STOPS, f"DRIVE_DISARMED:{stop_reason}")
     return stop_reason
 
 

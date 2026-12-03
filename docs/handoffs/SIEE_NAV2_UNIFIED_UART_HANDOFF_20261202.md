@@ -467,3 +467,30 @@ command callbacks can replace pending targets and post STOP during
 an exchange. The historical `COMMAND_LEASE_STALE` evidence remains
 unresolved as to whether publication, middleware or callback delay
 caused the missing update. This change has no new Pi motion result.
+
+### Step 77.5 — deadline-aware UART scheduling
+
+The `zfwtpi` trace showed uninterrupted Nav2 publication and callback
+delivery. The old scheduler admitted an Encoder → CSTATUS → Encoder
+sequence while fresh commands waited. The final audit began with
+106 ms left on the conservative device clock and was followed by a
+poll. The two measured transactions alone consumed 106.875 ms.
+The first STOP was legitimate. The second was a supervisor race
+between disarm and publication of the confirmed stop reason.
+
+Scheduling now reserves 80 ms for status, 45 ms for encoder feedback
+and 20 ms for a target, based on the measured maxima of 69.834,
+42.127 and 12.972 ms. It reserves all three before starting a
+periodic audit, checking the existing source and device deadlines,
+the projected feedback deadline and the audit deadline. When the
+sequence does not fit, a pending fresh command can renew the lease
+before audit. A due encoder poll can yield to that refresh only if
+the feedback deadline still accommodates both. These estimates
+allocate slots and are not changes to wire timeouts or the lease.
+
+The owner publishes STOPPING with the selected reason under the
+same lock that disarms and clears the mailbox. The supervisor uses
+the existing worker to wait for confirmation instead of issuing
+another STOP. Operator STOP can still cancel a planned rearm.
+The trace, device clock model and firmware are preserved.
+The cause of individual physical jerks remains open.

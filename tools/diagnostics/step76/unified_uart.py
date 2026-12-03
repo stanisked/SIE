@@ -15,7 +15,11 @@ MS = 1_000_000
 CLOCK_MARGIN_NS = 2 * MS
 MIN_WIRE_BUDGET_MS = 20
 TARGET_LIMIT = 300
-READ_GUARD_MS = 80
+# Rounded up from zfwtpi maxima (42.127 ms encoder, 69.834 ms status,
+# 12.972 ms CVEL). These are scheduling budgets, not wire timeouts.
+ENCODER_BUDGET_MS = 45
+STATUS_BUDGET_MS = 80
+TARGET_BUDGET_MS = MIN_WIRE_BUDGET_MS
 AUDIT_INTERVAL_NS = 450 * MS
 AUDIT_MAX_AGE_NS = 1_000 * MS
 REVERSAL_REASON = "WHEEL_REVERSAL_REQUIRES_STOP_AND_REARM"
@@ -108,6 +112,7 @@ class UnifiedUart:
         self.command_stamp = 0
         self.pending = None
         self.stop_pending = None
+        self.stopping_reason = None
         self.stop_generation = 0
         self.fatal = False
         self.superseded = 0
@@ -135,9 +140,34 @@ class UnifiedUart:
         if self.stop_pending is None or reason == "OPERATOR_STOP":
             self.stop_pending = reason
 
-    def request_stop(self, reason="OPERATOR_STOP"):
+    def drive_state(self):
         with self.lock:
+            if self.stopping_reason is not None or self.stop_pending is not None:
+                return "STOPPING", self.stopping_reason or self.stop_pending
+            if self.armed or self.transition:
+                return "ACTIVE", None
+            return "STOPPED", self.stop_reason
+
+    def request_stop(self, reason="OPERATOR_STOP", *, reuse_confirmed=False):
+        with self.lock:
+            if self.stopping_reason is not None:
+                # A stop already on the wire suffices, but a planned reversal
+                # must not be allowed to rearm after external cancellation.
+                self.stop_generation += 1
+                self.transition = False
+                self.pending = None
+                return self.stopping_reason
+            if (reuse_confirmed and self.stop_pending is None and not self.armed
+                    and not self.transition and self.stop_reason):
+                return self.stop_reason
             self.set_stop_locked(reason)
+            return self.stop_pending
+
+    def begin_stop_locked(self, reason):
+        self.stopping_reason = reason
+        self.stop_pending = None
+        self.armed = False
+        self.pending = None
 
     def offer(self, command: Velocity, *, enforce_arm_stamp=False):
         """Accept only the latest source command during authorized command handling."""
@@ -336,6 +366,7 @@ class UnifiedUart:
         require(code == 202 and reply.get("accepted") is True, "CARM_V1_REFUSED")
         with self.lock:
             self.epoch += 1
+            self.stop_reason = None
             self.armed = True  # If STOP arrived during ARM, it remains pending and wins the next slot.
             self.armed_at = self.now()
             self.sequence = 0
@@ -369,6 +400,9 @@ class UnifiedUart:
             self.emit("reversal_rearmed", epoch=self.epoch, monotonic_ns=self.now())
 
     def send_stop(self, reason, *, validate_epoch=True):
+        with self.lock:
+            if self.stopping_reason is None:
+                self.begin_stop_locked(reason)
         self.emit("stop_selected", reason=reason, monotonic_ns=self.now())
         response = self.accepted("STOP")
         require(response.get("basis") == "CONTINUOUS_STOP_REQUEST" and response.get("stopped") is False,
@@ -387,13 +421,16 @@ class UnifiedUart:
                 and state["right_requested_pwm"] == state["left_requested_pwm"] == 0
                 and state["last_sequence"] == 0
                 and decimal(state, "deadline_ms") == 0, "STOP_STATE_NOT_CONFIRMED")
-        self.epoch = state["epoch"]
-        self.stop_reason = reason
+        with self.lock:
+            self.epoch = state["epoch"]
+            self.stop_reason = reason
+            self.stopping_reason = None
         self.emit("stop_observed", reason=reason, state=state)
 
     def mark_fatal(self):
         with self.lock:
             self.fatal = True
+            self.stopping_reason = None
             self.armed = False
             self.pending = None
             self.transition = False
@@ -418,6 +455,33 @@ class UnifiedUart:
             self.mark_fatal()
             raise
 
+    def drive_slot(self, now):
+        """Choose within the current host and device horizons under the state lock."""
+        upper_ms = self.clock.bounds(now)[1]
+        lease_ms = min(self.device_deadline - upper_ms, (self.source_deadline - now) // MS)
+        feedback_ms = (self.feedback_ns + MAX_AGE_NS - now) // MS
+        audit_ms = (self.last_audit_ns + AUDIT_MAX_AGE_NS - now) // MS
+        sample_due = now >= self.next_sample_ns
+        if sample_due:
+            # A timely target refresh can make room for the due sample. A
+            # sample with no room to defer always wins over a fresh target.
+            if (self.pending and self.pending[1] > now + TARGET_BUDGET_MS * MS
+                    and lease_ms <= ENCODER_BUDGET_MS + TARGET_BUDGET_MS
+                    and feedback_ms > TARGET_BUDGET_MS + ENCODER_BUDGET_MS):
+                return "TARGET"
+            return "ENCODER"
+
+        # Budget the entire serial sequence, including an encoder poll
+        # becoming due during the audit, and reserve a target exchange.
+        if (self.sequence > 0 and now - self.last_audit_ns >= AUDIT_INTERVAL_NS
+                and lease_ms > STATUS_BUDGET_MS + ENCODER_BUDGET_MS + TARGET_BUDGET_MS
+                and feedback_ms > STATUS_BUDGET_MS + ENCODER_BUDGET_MS
+                and audit_ms > STATUS_BUDGET_MS):
+            return "AUDIT"
+        if self.pending:
+            return "TARGET"
+        return None
+
     def service(self):
         now = self.now()
         with self.lock:
@@ -439,27 +503,22 @@ class UnifiedUart:
                 self.pending = None
                 self.stop_reason = "REVERSAL_SOURCE_EXPIRED"
             stop, command, audit = self.stop_pending, None, False
-            if not stop and self.armed and self.pending:
-                target = self.pending[2]
-                if any(rate * direction < 0 for rate, direction in zip(target, self.directions)):
+            if not stop and self.armed:
+                if self.pending and any(rate * direction < 0
+                                        for rate, direction in zip(self.pending[2], self.directions)):
                     stop = REVERSAL_REASON
                     if self.supervised_drive:
                         self.transition = True
                         self.transition_deadline = self.pending[1]
                         self.transition_ready_ns = None
                         self.transition_poll_ns = 0
-                elif now < self.next_sample_ns:
-                    audit = (self.sequence > 0 and now - self.last_audit_ns >= AUDIT_INTERVAL_NS
-                             and self.clock.bounds(now)[1] + READ_GUARD_MS < self.device_deadline)
-                    if not audit:
+                else:
+                    slot = self.drive_slot(now)
+                    audit = slot == "AUDIT"
+                    if slot == "TARGET":
                         command, self.pending = self.pending, None
             if stop:
-                self.stop_pending = None
-                self.armed = False
-                self.pending = None
-            if not audit and not stop and not command and now < self.next_sample_ns and self.armed:
-                audit = (self.sequence > 0 and now - self.last_audit_ns >= AUDIT_INTERVAL_NS
-                         and self.clock.bounds(now)[1] + READ_GUARD_MS < self.device_deadline)
+                self.begin_stop_locked(stop)
             reversal_poll = self.transition and now >= self.transition_poll_ns
         # Selection is linearized above. STOP takes the next slot after a frame
         # already selected or in flight; only the ESP32 watchdog covers silence.

@@ -295,6 +295,7 @@ def test_slow_uart_keeps_callback_latest_wins_and_stop_priority(monkeypatch, sto
     assert fx.owner.rearm()
     fx.device.advance(.105)  # Make the next encoder poll due.
     entered, release = Event(), Event()
+    stop_entered, stop_release = Event(), Event()
     called = []
     original = fx.owner.session.request
 
@@ -303,6 +304,9 @@ def test_slow_uart_keeps_callback_latest_wins_and_stop_priority(monkeypatch, sto
         if operation == "WHEEL_ENCODERS_V1" and not entered.is_set():
             entered.set()
             assert release.wait(2)
+        if stop_during_read and operation == "STOP":
+            stop_entered.set()
+            assert stop_release.wait(2)
         return original(phase, operation, *args)
 
     monkeypatch.setattr(fx.owner.session, "request", request)
@@ -323,6 +327,12 @@ def test_slow_uart_keeps_callback_latest_wins_and_stop_priority(monkeypatch, sto
             fx.command(.14)
             assert fx.owner.pending is None
         release.set()
+        if stop_during_read:
+            assert stop_entered.wait(1)
+            assert fx.owner.drive_state() == ("STOPPING", "OPERATOR_STOP")
+            assert fx.owner.request_stop("FOLLOW_PATH_INTERRUPTED", reuse_confirmed=True) == "OPERATOR_STOP"
+            assert fx.owner.stop_pending is None
+            stop_release.set()
         deadline = monotonic() + 1
         operation = "STOP" if stop_during_read else "CVEL_V1"
         while operation not in fx.device.operations and monotonic() < deadline:
@@ -332,6 +342,7 @@ def test_slow_uart_keeps_callback_latest_wins_and_stop_priority(monkeypatch, sto
         assert {tid for _, tid in called} == {worker.thread.ident}
         if stop_during_read:
             assert "CVEL_V1" not in fx.device.operations and not fx.owner.armed
+            assert fx.device.operations.count("STOP") == 1
         else:
             delivered = [row for row in fx.events if row["event"] == "target_delivered"]
             assert [row["source"]["linear_x"] for row in delivered] == [.12]
@@ -340,6 +351,7 @@ def test_slow_uart_keeps_callback_latest_wins_and_stop_priority(monkeypatch, sto
             assert fx.owner.stop_reason == "OPERATOR_STOP"
     finally:
         release.set()
+        stop_release.set()
         worker.close()
 
 
@@ -392,3 +404,67 @@ def test_continuous_commands_leave_slots_for_status_and_due_feedback(monkeypatch
     fx.owner.step()
     assert fx.device.operations[-1] == "CVEL_V1"
     assert fx.events[-1]["source"]["linear_x"] == .12
+
+
+def test_zfwtpi_prefers_refresh_to_audit_with_only_106ms_of_lease(monkeypatch):
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    fx.device.advance(.003)
+    fx.command()
+    fx.deliver()
+    owner = fx.owner
+    # zfwtpi: poll 0x28C ended immediately before audit selection, leaving
+    # 106 ms. The old 80 ms guard admitted audit plus the following poll.
+    fx.device.advance(.106)
+    owner.step()
+    assert fx.device.operations[-1] == "WHEEL_ENCODERS_V1"
+    owner.device_deadline = fx.device.deadline = owner.clock.bounds(fx.now())[1] + 106
+    owner.last_audit_ns = fx.now() - 531 * MS
+    fx.command(.118)
+    assert owner.pending and owner.next_sample_ns > fx.now()
+    assert 69.193 + 37.682 > 106
+    beginning = len(fx.device.operations)
+    owner.step()
+    assert fx.device.operations[beginning:] == ["CVEL_V1"]
+    assert owner.device_deadline > owner.clock.bounds(fx.now())[1] + 145
+
+    # The renewed lease now fits the audit and feedback slots.
+    fx.device.advance(.003)
+    fx.command(.120)
+    audit_start = fx.now()
+    owner.step()
+    assert fx.device.operations[-1] == "CSTATUS_V1"
+    assert owner.last_audit_ns >= fx.now() - MS
+    fx.device.advance(max(0, .069193 - (fx.now() - audit_start) / 1e9))
+    if fx.now() < owner.next_sample_ns:
+        fx.device.advance((owner.next_sample_ns - fx.now()) / 1e9 + .001)
+    sample_start = fx.now()
+    owner.step()
+    assert fx.device.operations[-1] == "WHEEL_ENCODERS_V1"
+    assert fx.now() - owner.feedback_ns < MS
+    fx.device.advance(max(0, .037682 - (fx.now() - sample_start) / 1e9))
+    fx.command(.122)
+    owner.step()
+    assert fx.device.operations[beginning:] == ["CVEL_V1", "CSTATUS_V1", "WHEEL_ENCODERS_V1", "CVEL_V1"]
+    assert owner.armed and owner.stop_reason is None
+
+
+@pytest.mark.parametrize("feedback_remaining_ms", [50, 200])
+def test_due_encoder_only_yields_to_refresh_with_feedback_margin(monkeypatch, feedback_remaining_ms):
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    fx.device.advance(.003)
+    fx.command()
+    fx.deliver()
+    owner = fx.owner
+    owner.next_sample_ns = fx.now()
+    owner.feedback_ns = fx.now() - (350 - feedback_remaining_ms) * MS
+    owner.device_deadline = fx.device.deadline = owner.clock.bounds(fx.now())[1] + 62
+    fx.command(.12)
+    start = len(fx.device.operations)
+    owner.step()
+    if feedback_remaining_ms == 50:
+        assert fx.device.operations[start:] == ["WHEEL_ENCODERS_V1"]
+    else:
+        owner.step()
+        assert fx.device.operations[start:] == ["CVEL_V1", "WHEEL_ENCODERS_V1"]

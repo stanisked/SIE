@@ -18,7 +18,7 @@ def future(value, *, done=lambda: True):
 
 
 @pytest.mark.parametrize("exit_reason", ["goal", "nav2_abort", "operator_cancel", "input_loss", "feedback_stale",
-                                         "costmap_timeout_before_arm", "costmap_timeout_armed"])
+                                         "costmap_timeout_before_arm", "costmap_timeout_armed", "lease_stop_inflight"])
 def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reason):
     fx = Fixture(monkeypatch)
     owner = fx.owner
@@ -33,7 +33,10 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
 
     def cancel():
         # The independent action service cannot delay priority STOP.
-        assert fx.device.operations[-2:] == ["STOP", "CSTATUS_V1"]
+        assert fx.device.operations.count("STOP") == 1
+        stop_index = fx.device.operations.index("STOP")
+        assert fx.device.operations[stop_index + 1] == "CSTATUS_V1"
+        assert owner.drive_state()[0] == "STOPPED"
         canceled.append(True)
         return future(SimpleNamespace(goals_canceling=[object()]))
 
@@ -50,7 +53,7 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
         result = future(outcome, done=lambda: (exit_reason == "costmap_timeout_before_arm"
                                           or "CVEL_V1" in fx.device.operations
                                           and exit_reason in {"goal", "nav2_abort", "costmap_timeout_armed"}
-                                          or bool(canceled) and exit_reason == "feedback_stale"))
+                                          or bool(canceled) and exit_reason in {"feedback_stale", "lease_stop_inflight"}))
         return future(SimpleNamespace(accepted=True, get_result_async=lambda: result, cancel_goal_async=cancel))
 
     def pump(seconds, ready):
@@ -75,6 +78,18 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
         if exit_reason == "feedback_stale" and owner.armed:
             owner.request_stop("ENCODER_ODOMETRY_STALE")
             owner.step()
+        if exit_reason == "lease_stop_inflight" and owner.armed:
+            with owner.lock:
+                owner.begin_stop_locked("COMMAND_LEASE_STALE")
+            # Pause the worker between its transition and the wire confirmation.
+            assert owner.stop_reason is None
+            assert owner.drive_state() == ("STOPPING", "COMMAND_LEASE_STALE")
+
+            def finish_worker_stop():
+                assert owner.drive_state() == ("STOPPING", "COMMAND_LEASE_STALE")
+                owner.send_stop("COMMAND_LEASE_STALE")
+
+            monkeypatch.setattr(owner, "step", finish_worker_stop)
         if exit_reason == "input_loss":
             raise ValueError("MOTION_INPUTS_LOST")
 
@@ -92,6 +107,9 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
             "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT"
         assert report["follow_path"]["error_code"] == motion.FollowPath.Result.CONTROLLER_TIMED_OUT
         assert not canceled
+    elif exit_reason == "lease_stop_inflight":
+        assert motion.execute_follow_path(check, owner, pump, report, action, path, guard) == "COMMAND_LEASE_STALE"
+        assert canceled and report["stop_request_reason"] == "COMMAND_LEASE_STALE"
     elif exit_reason == "feedback_stale":
         assert motion.execute_follow_path(check, owner, pump, report, action, path, guard) == "ENCODER_ODOMETRY_STALE"
         assert canceled and report["follow_path_terminated"]
