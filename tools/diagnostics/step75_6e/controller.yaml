@@ -30,5 +30,5 @@
       use_collision_detection: true
       use_cost_regulated_linear_velocity_scaling: false
       min_approach_linear_velocity: 0.07
-      approach_velocity_scaling_dist: 0.35
+      approach_velocity_scaling_dist: 0.25
       use_cancel_deceleration: false
