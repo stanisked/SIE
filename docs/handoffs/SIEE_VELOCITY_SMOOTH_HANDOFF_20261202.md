@@ -175,3 +175,79 @@ Graphify was not regenerated.
 PR #13 is not modified.
 
 Continue without Codex, one checkable step at a time.
+
+## Step 77.6 — continuous low-speed traction review
+
+**FACT.** In `step77_4_nav2.PSXji8` both wheels showed motion in the
+first host encoder interval after the command. The first targets were
+266/238 ticks/s and the first detected increments were +2/+1. The
+approved manual baseline used 253/251 ticks/s for straight movement.
+Later in the Nav2 approach, targets were still 99/134 ticks/s when
+both encoder increments fell to zero. A following status showed
+applied PWM 210/210, then odometry speed reached 0.197 m/s.
+The old journal does not distinguish a fresh launch after COAST
+from RUNNING recovery. The acoustic cause and sustained per-wheel
+effort below this range are unqualified.
+
+**DECISION — instrument the original controller.** The trace-only
+build uses `SIE_STEP77_6_TRACTION_TRACE=1`. The control output and
+all protection logic remain those of Velocity Smooth. A preallocated
+384-record rolling buffer is written after the existing GPIO output
+step, with the existing controller lock already held. It records
+every 20 ms while either wheel is starting or recovering, on
+traction, recovery, applied-mode or synchronization transitions, and
+at 100 ms cadence during ordinary running. The write path does no
+I/O, allocation, formatting or extra locking. STOP applies the
+existing outputs before its trace record. Buffer overwrite loses
+old observations and does not change control. The trace timestamp is
+taken after both output updates. It does not measure electrical torque
+or separately timestamp the two GPIO writes.
+
+After the owner releases the UART and the controller reports STOPPED
+or FAULT, the read-only `CTRACE_V1` request copies at most one record
+under the existing mutex and formats the reply after releasing it.
+Recording adds no live traffic. The reply returns boot ID, oldest
+cursor, next cursor, effective cursor and the record. The reader
+detects a changed snapshot or boot and preserves raw exchanges and a
+SHA-256 manifest. Each wheel array is
+`[traction, recovering, launch_ticks, filtered_valid, filtered_mps, target_ticks_s, pin_mode, applied_pwm]`.
+Traction codes are IDLE=0, STARTING=1, RUNNING=2, COASTING=3.
+Pin modes are COAST=0, BRAKE=1, DRIVE=2. Controller mode codes follow
+the existing enum (LEGACY, BRAKING, COAST_SETTLING, STOPPED, ARMED,
+FAULT). Encoder measurement time and output observation time use
+separate ESP32 monotonic microsecond fields. Synchronization status
+reports the enabled path-error correction and the trace carries the
+signed path error.
+
+Use the read-only tool only after a separately authorized run has
+ended and released the UART, without resetting the controller.
+
+```bash
+PYTHONPATH="$PWD:$PWD/ros2/sie_ros2" /usr/bin/python3 -m tools.diagnostics.step76.read_traction_trace
+```
+
+**HYPOTHESIS — next traction correction for review.** Preserve the
+validated breakaway effort and independent per-wheel progress check.
+For startup balance, compare measured progress against each wheel's
+commanded signed travel and limit the leading side's extra effort
+when the other wheel lags. Do not lock wheel rates together during
+a turn or delay STOP while waiting for either wheel. During running,
+keep an estimate of rolling effort separate from the breakaway ramp.
+Use encoder-window feedback to adapt that effort progressively and
+respect the overspeed ceiling; first determine whether the approach
+failure is effort falling below loaded sustain or incorrect recovery.
+On return from COAST while still rolling, resume from learned rolling
+effort with a bounded change. Use breakaway only after evidence of
+lost progress, within the existing stall budget. On target changes,
+blend rolling effort rather than immediately scaling it by the new
+target ratio, while preserving zero, reversal and watchdog behavior.
+No minimum stable speed is established by PSXji8 or by the native
+plant. These changes are proposals, and the trace candidate does not
+apply them.
+
+**Verification scope.** Native tests compare outputs with and without
+trace capture during unequal startup, synchronization, overspeed
+COAST, restart and STOP. They also check overwrite and UART-reader
+refusal. Compilation and native execution cannot measure hardware
+scheduler jitter. The accepted binary is kept independently and no
+ESP32 flash or physical run is part of this preparation.

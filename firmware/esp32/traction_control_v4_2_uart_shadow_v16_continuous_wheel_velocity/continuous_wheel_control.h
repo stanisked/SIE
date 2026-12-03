@@ -45,6 +45,31 @@ class ContinuousWheelControl {
     FaultWheelSnapshot right, left;
   };
 
+  struct TractionTraceWheel {
+    int32_t launch_ticks;
+    float filtered_mps;  // Positive along the requested wheel direction.
+    uint8_t traction;    // IDLE, STARTING, RUNNING, COASTING in enum order.
+    bool recovering;
+    bool filtered_valid;
+  };
+
+  struct TractionTraceState {
+    TractionTraceWheel right, left;
+    float path_error_m;
+    bool sync_active;
+  };
+
+  TractionTraceState tractionTraceState() const {
+    return {
+      {right_.launch_progress, right_.loaded_rate_mps, static_cast<uint8_t>(right_.traction),
+        right_.recovering, right_.loaded_rate_valid},
+      {left_.launch_progress, left_.loaded_rate_mps, static_cast<uint8_t>(left_.traction),
+        left_.recovering, left_.loaded_rate_valid},
+      path_error_m_, mode_ == Mode::ARMED && loaded_ && !direct_pwm_ &&
+        sync_tracking_ && right_.target != 0 && left_.target != 0
+    };
+  }
+
   struct WheelCalibration {
     float meters_per_tick;
     int rolling_min_pwm;

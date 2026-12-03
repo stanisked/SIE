@@ -41,6 +41,12 @@
 #include "wheel_encoder_telemetry.h"
 #include "continuous_wheel_control.h"
 
+#if defined(SIE_STEP77_6_TRACTION_TRACE) && SIE_STEP77_6_TRACTION_TRACE
+#include "continuous_traction_trace.h"
+using TractionTrace = ContinuousTractionTrace<384>;
+TractionTrace tractionTrace;
+#endif
+
 #if defined(SIE_STEP76_4_POWERED) && SIE_STEP76_4_POWERED
 constexpr char FIRMWARE_BUILD_ID[] = "v4_2_uart_shadow_v16_4_velocity_smooth";
 constexpr bool CONTINUOUS_DRIVE_OUTPUT_ENABLED = true;
@@ -763,8 +769,16 @@ void continuousWheelTask(void*)
     xSemaphoreTake(continuousMutex, portMAX_DELAY);
     WheelEncoderTotals totals{};
     const bool valid = wheelEncoderTelemetry.readTotals(esp_timer_get_time, totals);
+#if defined(SIE_STEP77_6_TRACTION_TRACE) && SIE_STEP77_6_TRACTION_TRACE
+    const auto priorMode = continuous.mode();
+#endif
     continuous.tick(continuousNowMs(), valid ? &totals : nullptr, continuousIndependentGuardsClear());
     applyContinuousOutputs();
+#if defined(SIE_STEP77_6_TRACTION_TRACE) && SIE_STEP77_6_TRACTION_TRACE
+    if (priorMode == ContinuousWheelControl::Mode::ARMED || priorMode != continuous.mode()) {
+      tractionTrace.captureTick(esp_timer_get_time(), continuous, continuousApplied);
+    }
+#endif
     xSemaphoreGive(continuousMutex);
   }
 }
@@ -4971,6 +4985,9 @@ void handleStop()
   continuous.priorityStop(continuousNowMs());
   const bool continuousStop = continuousOwnsMotors.load();
   if (continuousStop) applyContinuousOutputs();
+#if defined(SIE_STEP77_6_TRACTION_TRACE) && SIE_STEP77_6_TRACTION_TRACE
+  if (continuousStop) tractionTrace.capture(esp_timer_get_time(), continuous, continuousApplied);
+#endif
   xSemaphoreGive(continuousMutex);
   if (continuousStop) {
     sendJson(202, "{\"accepted\":true,\"stopped\":false,\"basis\":\"CONTINUOUS_STOP_REQUEST\"}");
@@ -5752,6 +5769,66 @@ void handleContinuousPwm(const String (&fields)[9], uint8_t count)
   sendJson(write ? 202 : 200, String(body));
 }
 
+#if defined(SIE_STEP77_6_TRACTION_TRACE) && SIE_STEP77_6_TRACTION_TRACE
+void sendTractionTrace(const String &cursorText)
+{
+  uint64_t requested = 0;
+  if (cursorText != "0" && !parseContinuousDeadline(cursorText, requested)) {
+    sendJson(400, "{\"reason\":\"INVALID_TRACE_CURSOR\"}");
+    return;
+  }
+  TractionTrace::Record row{};
+  xSemaphoreTake(continuousMutex, portMAX_DELAY);
+  const auto mode = continuous.mode();
+  const bool stable = mode == ContinuousWheelControl::Mode::STOPPED ||
+      mode == ContinuousWheelControl::Mode::FAULT;
+  const uint64_t oldest = tractionTrace.oldest();
+  const uint64_t next = tractionTrace.next();
+  const uint64_t cursor = requested < oldest ? oldest : requested;
+  const bool present = stable && tractionTrace.read(cursor, row);
+  xSemaphoreGive(continuousMutex);
+
+  // The UART reader is deliberately off the motion path. The motor task
+  // never reads or formats this journal, and replies are bounded to one row.
+  if (!stable) {
+    sendJson(409, "{\"reason\":\"TRACTION_TRACE_READ_REQUIRES_DISARMED_STABLE_STATE\"}");
+    return;
+  }
+  char body[768];
+  const int header = snprintf(body, sizeof(body),
+      "{\"version\":1,\"boot_session_id\":\"%.16s\",\"oldest\":\"%" PRIu64
+      "\",\"next\":\"%" PRIu64 "\",\"cursor\":\"%" PRIu64 "\",\"record\":",
+      bootSessionId.c_str(), oldest, next, cursor);
+  if (header < 0 || static_cast<size_t>(header) >= sizeof(body)) {
+    sendJson(500, "{\"reason\":\"TRACTION_TRACE_FORMAT_ERROR\"}");
+    return;
+  }
+  const auto &r = row.right;
+  const auto &l = row.left;
+  const auto remaining = sizeof(body) - static_cast<size_t>(header);
+  const int tail = present ? snprintf(body + header, remaining,
+      "{\"encoder_us\":\"%" PRId64 "\",\"applied_us\":\"%" PRIu64
+      "\",\"epoch\":%" PRIu32 ",\"sequence\":%" PRIu32 ",\"mode\":%u,"
+      "\"sync_active\":%s,\"path_error_m\":%.7g,"
+      "\"right\":[%u,%u,%" PRId32 ",%u,%.7g,%d,%u,%d],"
+      "\"left\":[%u,%u,%" PRId32 ",%u,%.7g,%d,%u,%d]}}",
+      row.encoder_us, row.applied_us, row.epoch, row.command_sequence, static_cast<unsigned>(row.mode),
+      row.sync_active ? "true" : "false", row.path_error_m,
+      static_cast<unsigned>(r.state.traction), static_cast<unsigned>(r.state.recovering),
+      r.state.launch_ticks, static_cast<unsigned>(r.state.filtered_valid), r.state.filtered_mps,
+      r.target_ticks_s, static_cast<unsigned>(r.applied_mode), r.applied_pwm,
+      static_cast<unsigned>(l.state.traction), static_cast<unsigned>(l.state.recovering),
+      l.state.launch_ticks, static_cast<unsigned>(l.state.filtered_valid), l.state.filtered_mps,
+      l.target_ticks_s, static_cast<unsigned>(l.applied_mode), l.applied_pwm)
+      : snprintf(body + header, remaining, "null}");
+  if (tail < 0 || static_cast<size_t>(tail) >= remaining) {
+    sendJson(500, "{\"reason\":\"TRACTION_TRACE_FORMAT_ERROR\"}");
+    return;
+  }
+  sendJson(200, String(body));
+}
+#endif
+
 void handleUartFrame(const String &line)
 {
   const int lastPipe = line.lastIndexOf('|');
@@ -5781,6 +5858,10 @@ void handleUartFrame(const String &line)
     handleFaultDiagnostics();
   } else if (fields[2] == "STOP" && count == 3) {
     handleStop();
+#if defined(SIE_STEP77_6_TRACTION_TRACE) && SIE_STEP77_6_TRACTION_TRACE
+  } else if (fields[2] == "CTRACE_V1" && count == 4) {
+    sendTractionTrace(fields[3]);
+#endif
   } else if ((fields[2] == "CPWM_GET_V1" && count == 3) ||
              fields[2] == "CPWM_SET_V1") {
     handleContinuousPwm(fields, count);

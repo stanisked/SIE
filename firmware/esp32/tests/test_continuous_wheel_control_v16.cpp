@@ -1,7 +1,9 @@
 #include <cassert>
 #include <cstring>
+#include <initializer_list>
 
 #include "continuous_wheel_control.h"
+#include "continuous_traction_trace.h"
 
 using Drive = ContinuousWheelControl;
 using Mode = Drive::Mode;
@@ -875,6 +877,74 @@ void smooth_velocity_control() {
   }
 }
 
+void traction_trace() {
+  auto profile = loaded;
+  profile.start_pwm = 210;
+  profile.smooth_velocity = true;
+  Rig traced(&profile), reference(&profile);
+  ContinuousTractionTrace<4> journal;
+  using Record = ContinuousTractionTrace<4>::Record;
+  Record row{};
+  for (auto *rig : {&traced, &reference}) {
+    rig->powered_output = true;
+    rig->enter();
+    rig->arm();
+  }
+  auto step = [&](int right, int left, int32_t target = 250) {
+    for (auto *rig : {&traced, &reference}) {
+      rig->targets(target, target);
+      rig->tick(20, right, left);
+    }
+    const auto &out = traced.drive.output();
+    journal.capture(traced.now * 1000, traced.drive, out);
+    assert(out.right.mode == reference.drive.output().right.mode);
+    assert(out.left.mode == reference.drive.output().left.mode);
+    assert(out.right.pwm == reference.drive.output().right.pwm);
+    assert(out.left.pwm == reference.drive.output().left.pwm);
+    assert(traced.drive.mode() == reference.drive.mode());
+    assert(traced.drive.deadline() == reference.drive.deadline());
+    assert(journal.read(journal.next() - 1, row));
+  };
+
+  step(0, 0);
+  assert(row.right.state.traction == 1 && row.left.state.traction == 1);
+  assert(!row.sync_active && row.right.applied_pwm == 210 && row.left.applied_pwm == 210);
+  assert(row.encoder_us == traced.sample.monotonicUs && row.applied_us == traced.now * 1000);
+  for (int i = 0; i < 3; ++i) step(5, 2);
+  assert(row.right.state.traction == 2 && row.left.state.traction == 1);
+  assert(row.right.state.launch_ticks == 15 && row.left.state.launch_ticks == 6);
+  assert(!row.sync_active);
+  for (int i = 0; i < 5; ++i) step(5, 2);
+  assert(row.left.state.traction == 2 && !row.sync_active);
+  step(5, 5);
+  assert(row.sync_active && row.right.state.filtered_valid && row.right.state.filtered_mps > 0);
+  ContinuousTractionTrace<4> sampled;
+  const auto observe = [&](uint64_t elapsed_us) {
+    sampled.captureTick(traced.now * 1000 + elapsed_us, traced.drive, traced.drive.output());
+  };
+  observe(0);
+  observe(20000);
+  assert(sampled.next() == 2);
+  observe(100000);
+  assert(sampled.next() == 3);
+  for (int i = 0; i < 5; ++i) step(10, 10, 100);
+  assert(row.right.state.traction == 3 && row.right.applied_mode == Pins::COAST);
+  assert(row.right.applied_pwm == 0 && row.right.target_ticks_s == 100);
+  for (int i = 0; i < 5 && row.right.state.traction == 3; ++i) step(0, 0, 100);
+  assert(row.right.state.traction == 1 && row.right.applied_pwm == 210);
+
+  for (auto *rig : {&traced, &reference}) {
+    rig->drive.priorityStop(rig->now);
+    rig->checkBrake("STOP_REQUESTED");
+  }
+  journal.capture(traced.now * 1000, traced.drive, traced.drive.output());
+  assert(journal.oldest() == journal.next() - 4);
+  assert(!journal.read(1, row) && !journal.read(journal.next(), row));
+  assert(journal.read(journal.next() - 1, row));
+  assert(row.mode == Mode::BRAKING && !row.sync_active);
+  assert(row.right.applied_mode == Pins::BRAKE && row.left.applied_mode == Pins::BRAKE);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *test = argv[1];
@@ -890,5 +960,6 @@ int main(int argc, char **argv) {
   else if (std::strcmp(test, "stop_settle_retry") == 0) stop_settle_retry();
   else if (std::strcmp(test, "adaptive_velocity") == 0) adaptive_velocity();
   else if (std::strcmp(test, "smooth_velocity") == 0) smooth_velocity_control();
+  else if (std::strcmp(test, "traction_trace") == 0) traction_trace();
   else return 2;
 }
