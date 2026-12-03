@@ -37,9 +37,19 @@ from .step76.nav2 import Nav2UnifiedUart, TWIST_STAMPED
 
 NODE = "/sie_step773_unified"
 CMD = "/sie/diagnostics/step77_3/cmd_vel"
+LD19_EXPECTED_UPDATE_S = 0.35
+
 LD19_PORT = Path("/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0")
 DISARMED = {"LEGACY", "BRAKING", "COAST_SETTLING", "STOPPED"}
 ERRORS = (OSError, RuntimeError, ValueError, KeyboardInterrupt)
+
+
+def first_ld19_costmap_observation(grid):
+    # The fresh rolling costmap has only the LD19 Obstacle Layer, starts
+    # UNKNOWN and has footprint clearing disabled. A known cell proves that
+    # this layer has applied an observation despite its activation grace.
+    return grid is not None and any(value != 255 for value in grid["data"])
+
 
 
 class MotorOffSession(Session):
@@ -201,7 +211,8 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     require(params["uart_timeout_s"] == 0.25, "UART_TIMEOUT_CONFIG_MISMATCH")
     profile = yaml.safe_load((evidence / "robot_geometry_footprint_v2.json").read_text())
     footprint = planner.Footprint(profile["physical_footprint"]["vertices_xy_m"])
-    _, controller_yaml = controller.settings(evidence, profile)
+    _, controller_yaml = controller.settings(
+        evidence, profile, ld19_expected_update_s=LD19_EXPECTED_UPDATE_S if supervised else None)
     for package, name in (("nav2_planner", "planner_server"), ("nav2_controller", "controller_server")):
         executable(package, name)
     require(all(port.is_char_device() for port in (PORT, LD19_PORT)) and PORT.resolve() != LD19_PORT.resolve(),
@@ -316,7 +327,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
                 check.grid_receipt_s[costmap.TOPIC], local["stamp_ns"], time.monotonic(), binding.ros_now(),
                 controller.COSTMAP_MAX_AGE_S):
             return False
-        if not supervised and all(value == 255 for value in local["data"]):
+        if not first_ld19_costmap_observation(local):
             return False
         routes = verify_graph(check)
         if (routes is None or planner.COSTMAP not in check.grids
@@ -328,10 +339,15 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         report["actions"] = actions
         return True
 
-    require(pump(12, ready), "INTEGRATED_NAVIGATION_GRAPH_NOT_READY")
+    if not pump(12, ready):
+        require(first_ld19_costmap_observation(check.grids.get(costmap.TOPIC)),
+                "LD19_FIRST_OBSERVATION_NOT_APPLIED_TO_LOCAL_COSTMAP")
+        raise ValueError("INTEGRATED_NAVIGATION_GRAPH_NOT_READY")
     local = check.grids[costmap.TOPIC]
     with controller_yaml.open() as config:
         costmap.validate_grid(local, yaml.safe_load(config)[costmap.OWNER]["ros__parameters"])
+    report["first_ld19_observation_evidence"] = {"costmap_stamp_ns": local["stamp_ns"],
+                                                 "source": "LD19_ONLY_LOCAL_COSTMAP_KNOWN_CELL"}
     slam.json_file(evidence / "local_costmap.json", local)
     slam.json_file(evidence / "global_costmap.json", check.grids[planner.COSTMAP])
     slam.json_file(evidence / "graph_active.json", planner.graph(check))

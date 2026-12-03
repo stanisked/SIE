@@ -30,8 +30,9 @@ INPUT_MAX_AGE_S = 0.35
 COSTMAP_MAX_AGE_S = 0.65  # Three 5 Hz periods plus scheduling slack.
 
 
-def settings(evidence, profile):
-    _, costmap_yaml = local_costmap.config(evidence, profile["physical_footprint"]["vertices_xy_m"])
+def settings(evidence, profile, *, ld19_expected_update_s=None):
+    _, costmap_yaml = local_costmap.config(evidence, profile["physical_footprint"]["vertices_xy_m"],
+                                          ld19_expected_update_s=ld19_expected_update_s)
     config = yaml.safe_load(Path(__file__).with_name("controller.yaml").read_text())
     config.update(yaml.safe_load(costmap_yaml.read_text()))
     path = evidence / "effective_controller.yaml"

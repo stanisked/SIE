@@ -399,3 +399,38 @@ action before another goal may run. The next goal requires new input and
 fresh commands. Faulted UART, ownership or unconfirmed STOP/action
 termination remain failures. No changes to firmware or native collision
 checking.
+
+### Step 77.5 — native LD19 observation freshness
+
+The supervised session sets `obstacle_layer.ld19.expected_update_rate`
+to 0.35 seconds in the effective costmap parameters. Motor-off and
+offline configurations retain their original settings. In the 772-scan
+journal from `step77_4_nav2.uhNfpa`, scan receipt intervals were 100.05 ms
+median, 109.99 ms P95 and 221.09 ms maximum. Successful input TF was
+observed 59.13 ms median, 101.41 ms P95 and 112.59 ms maximum after receipt.
+The largest reconstructed gap between successful observer lookups was
+220.87 ms. These are observer timings. Nav2 acceptance timestamps were
+unavailable. The 350 ms setting covers the recorded worst receipt gap
+plus worst observed lookup delay, with approximately 16 ms margin, and
+stays within the former host scan freshness window.
+
+Nav2 resets the observation clock on activation/reset, so a current
+buffer during that grace period cannot attest to a first observation.
+Before goals, the existing startup readiness check requires a known
+cell in the newly started local costmap. Its only layer is LD19,
+UNKNOWN tracking is enabled and footprint clearing is disabled.
+This attests to an applied observation once. Continuous freshness is
+then enforced by Nav2.
+
+After the last successful observation, the 350 ms timer expires.
+The 5 Hz costmap and 15 Hz controller add up to roughly one cycle each
+before new velocity production pauses, nominally about 0.62 s total.
+If the costmap stays stale for the configured additional 0.30 s,
+Jazzy FollowPath returns CONTROLLER_TIMED_OUT and publishes zero.
+UnifiedUart's independent device command lease (up to 250 ms, subject
+to the source deadline) may stop execution first. The session records
+the actual action result and STOP reason separately. An action timeout
+identifies costmap readiness loss, without proving a specific driver or
+TF failure. A new goal can run after STOP/settle and termination of the
+old action, with fresh controller commands. These are code-derived
+timings under normal scheduling, not measured physical stopping times.

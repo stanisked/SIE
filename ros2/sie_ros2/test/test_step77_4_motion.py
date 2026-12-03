@@ -17,7 +17,8 @@ def future(value, *, done=lambda: True):
     return SimpleNamespace(done=done, result=lambda: value)
 
 
-@pytest.mark.parametrize("exit_reason", ["goal", "nav2_abort", "operator_cancel", "input_loss", "feedback_stale"])
+@pytest.mark.parametrize("exit_reason", ["goal", "nav2_abort", "operator_cancel", "input_loss", "feedback_stale",
+                                         "costmap_timeout_before_arm", "costmap_timeout_armed"])
 def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reason):
     fx = Fixture(monkeypatch)
     owner = fx.owner
@@ -39,11 +40,16 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
     def send(goal):
         assert goal.path is path and not owner.armed
         sent.append(goal)
-        outcome = SimpleNamespace(status=GoalStatus.STATUS_ABORTED if exit_reason == "nav2_abort"
+        outcome = SimpleNamespace(status=GoalStatus.STATUS_ABORTED if exit_reason in {"nav2_abort", "costmap_timeout_before_arm",
+                                                                               "costmap_timeout_armed"}
                                   else GoalStatus.STATUS_SUCCEEDED,
-                                  result=SimpleNamespace(error_code=106 if exit_reason == "nav2_abort" else 0,
+                                  result=SimpleNamespace(error_code=motion.FollowPath.Result.CONTROLLER_TIMED_OUT
+                                                         if exit_reason.startswith("costmap_timeout")
+                                                         else (106 if exit_reason == "nav2_abort" else 0),
                                                          error_msg=""))
-        result = future(outcome, done=lambda: ("CVEL_V1" in fx.device.operations and exit_reason in {"goal", "nav2_abort"}
+        result = future(outcome, done=lambda: (exit_reason == "costmap_timeout_before_arm"
+                                          or "CVEL_V1" in fx.device.operations
+                                          and exit_reason in {"goal", "nav2_abort", "costmap_timeout_armed"}
                                           or bool(canceled) and exit_reason == "feedback_stale"))
         return future(SimpleNamespace(accepted=True, get_result_async=lambda: result, cancel_goal_async=cancel))
 
@@ -81,6 +87,11 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
     elif exit_reason == "nav2_abort":
         assert motion.execute_follow_path(check, owner, pump, report, action, path, guard) == "FOLLOW_PATH_FAILED"
         assert not canceled
+    elif exit_reason.startswith("costmap_timeout"):
+        assert motion.execute_follow_path(check, owner, pump, report, action, path, guard) == \
+            "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT"
+        assert report["follow_path"]["error_code"] == motion.FollowPath.Result.CONTROLLER_TIMED_OUT
+        assert not canceled
     elif exit_reason == "feedback_stale":
         assert motion.execute_follow_path(check, owner, pump, report, action, path, guard) == "ENCODER_ODOMETRY_STALE"
         assert canceled and report["follow_path_terminated"]
@@ -91,8 +102,11 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
         assert canceled and report["follow_path_cancel_acknowledged"]
     assert report["priority_stop_verified"] and report["submitted_goals"] == 1
     assert not owner.armed and owner.pending is None and fx.device.targets == (0, 0)
-    assert fx.device.operations.index("CENTRY_V1") < fx.device.operations.index("CARM_V1")
-    assert fx.device.operations.index("CARM_V1") < fx.device.operations.index("CVEL_V1")
+    if exit_reason == "costmap_timeout_before_arm":
+        assert "CARM_V1" not in fx.device.operations and "CVEL_V1" not in fx.device.operations
+    else:
+        assert fx.device.operations.index("CENTRY_V1") < fx.device.operations.index("CARM_V1")
+        assert fx.device.operations.index("CARM_V1") < fx.device.operations.index("CVEL_V1")
     assert not any(op.startswith("CPWM_") for op in fx.device.operations)
 
 
@@ -161,7 +175,7 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
         followed.append(path)
         owner.claim_attempted = True
         report.update(priority_stop_verified=True, follow_path={"status": 6})
-        return "FOLLOW_PATH_FAILED" if len(followed) == 1 else "FOLLOW_PATH_SUCCEEDED"
+        return "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT" if len(followed) == 1 else "FOLLOW_PATH_SUCCEEDED"
 
     monkeypatch.setattr(motion.sys, "stdin", SimpleNamespace(isatty=lambda: True))
     monkeypatch.setattr(motion, "read_operator", prompt)
@@ -180,4 +194,4 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
     rows = [json.loads(line) for line in (tmp_path / "navigation_goals.jsonl").read_text().splitlines()]
     assert rows[0]["event"] == "GOAL_DEFERRED"
     assert [row["outcome"] for row in rows if row["event"] == "FOLLOW_PATH_RESULT"] == [
-        "FOLLOW_PATH_FAILED", "FOLLOW_PATH_SUCCEEDED"]
+        "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT", "FOLLOW_PATH_SUCCEEDED"]

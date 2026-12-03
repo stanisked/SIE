@@ -31,9 +31,11 @@ SETTLE_TIMEOUT_S = 12.0
 FREE, LETHAL = 0, 254
 
 
-def config(evidence, polygon):
+def config(evidence, polygon, *, ld19_expected_update_s=None):
     settings = yaml.safe_load(Path(__file__).with_name("local_costmap.yaml").read_text())
     params = settings[OWNER]["ros__parameters"]
+    if ld19_expected_update_s is not None:
+        params["obstacle_layer.ld19.expected_update_rate"] = ld19_expected_update_s
     params["footprint"] = json.dumps(Footprint(polygon).polygon)
     path = evidence / "effective_local_costmap.yaml"
     path.write_text(yaml.safe_dump(settings))

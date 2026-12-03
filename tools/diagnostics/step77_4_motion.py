@@ -137,7 +137,13 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
         else:
             ready = pump(5, nav2_ready)
             if not ready:
-                stop_reason = "FRESH_NAV2_COMMAND_OR_QUIET_FEEDBACK_MISSING"
+                velocity = check.last_disarmed_velocity
+                if velocity is None or (velocity.linear_x, velocity.angular_z) == (0, 0):
+                    stop_reason = "NO_NONZERO_NAV2_COMMAND"
+                elif owner.now() >= velocity.deadline():
+                    stop_reason = "NAV2_COMMAND_EXPIRED_BEFORE_ARM"
+                else:
+                    stop_reason = "ENCODER_QUIET_FEEDBACK_UNAVAILABLE_BEFORE_ARM"
             elif not result.done():
                 guard()
                 ready = owner.rearm()
@@ -157,8 +163,11 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
                 report["follow_path"] = {"status": response.status, "error_code": response.result.error_code,
                                          "error_msg": getattr(response.result, "error_msg", "")}
                 if stop_reason == "FOLLOW_PATH_INTERRUPTED":
-                    stop_reason = ("FOLLOW_PATH_SUCCEEDED" if response.status == GoalStatus.STATUS_SUCCEEDED
-                                   and response.result.error_code == 0 else "FOLLOW_PATH_FAILED")
+                    if response.result.error_code == FollowPath.Result.CONTROLLER_TIMED_OUT:
+                        stop_reason = "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT"
+                    else:
+                        stop_reason = ("FOLLOW_PATH_SUCCEEDED" if response.status == GoalStatus.STATUS_SUCCEEDED
+                                       and response.result.error_code == 0 else "FOLLOW_PATH_FAILED")
     except (OperatorCancel, KeyboardInterrupt):
         stop_reason = "OPERATOR_STOP"
         raise
@@ -259,9 +268,14 @@ def exercise(check, owner, pump, report, verify_graph):
                 require(paths and paths[0].header.frame_id == "map" and paths[0].poses,
                         "INVALID_NAV2_PATH_PAYLOAD")
                 report.pop("follow_path", None)
-                outcome = execute_follow_path(check, owner, active_pump, report, action, paths[0], guard)
-                if owner.claim_attempted:
-                    report["post_stop_controller"] = settle(owner, active_pump)
+                try:
+                    outcome = execute_follow_path(check, owner, active_pump, report, action, paths[0], guard)
+                    if owner.claim_attempted:
+                        report["post_stop_controller"] = settle(owner, active_pump)
+                except (ValueError, RuntimeError, OSError) as exc:
+                    record(journal, {"event": "FOLLOW_PATH_INTERRUPTED", "goal": goal, "reason": str(exc),
+                                     "stop_reason": report.get("stop_request_reason")})
+                    raise
                 record(journal, {"event": "FOLLOW_PATH_RESULT", "goal": goal, "outcome": outcome,
                                  "action": report.get("follow_path"), "stop": report.get("post_stop_controller")})
                 print(f"{outcome}. Choose another goal or CANCEL.", flush=True)

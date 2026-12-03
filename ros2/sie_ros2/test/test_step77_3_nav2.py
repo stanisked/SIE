@@ -148,3 +148,22 @@ def test_lifecycle_wait_pumps_until_service_reply_and_releases_client():
 
     assert live.planner.service(node, object, "/test", object(), pump=pump) == "reply"
     assert released == [client] and intervals == [5, 5]
+
+
+def test_ld19_native_freshness_configuration_and_initial_observation(tmp_path):
+    import yaml
+    from tools.diagnostics import step77_3_nav2 as live
+
+    assert not live.first_ld19_costmap_observation(None)
+    assert not live.first_ld19_costmap_observation({"data": [255, 255]})
+    assert live.first_ld19_costmap_observation({"data": [255, 0]})
+    profile = {"physical_footprint": {"vertices_xy_m": [[.034, .16], [-.2645, .16],
+                                                        [-.2645, -.16], [.034, -.16]]}}
+    key = "obstacle_layer.ld19.expected_update_rate"
+    previous, _ = live.controller.settings(tmp_path, profile)
+    assert key not in previous[live.costmap.OWNER]["ros__parameters"]
+    effective, controller_file = live.controller.settings(
+        tmp_path, profile, ld19_expected_update_s=live.LD19_EXPECTED_UPDATE_S)
+    assert effective[live.costmap.OWNER]["ros__parameters"][key] == .35
+    for path in (controller_file, tmp_path / "effective_local_costmap.yaml"):
+        assert yaml.safe_load(path.read_text())[live.costmap.OWNER]["ros__parameters"][key] == .35
