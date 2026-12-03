@@ -5,10 +5,12 @@ umask 077
 case "${1:-}" in
   candidate)
     expected=e4d4d04313f86b75dcb830123e6588f30bfcb791adcbb68d901f3c64df4aa75a ;;
+  low-speed-correction)
+    expected=9b6452fff4c5643d43067f684ef9ce95a77fa3605b14222fc53b983ed684e198 ;;
   rollback)
     expected=55f4c397d019210bbfe1072203dce34e032e27a00ab7785fb73fc9db2fb73e57 ;;
   *)
-    printf 'Usage: %s candidate|rollback /path/to/application.bin\n' "$0" >&2
+    printf 'Usage: %s candidate|low-speed-correction|rollback /path/to/application.bin\n' "$0" >&2
     exit 2 ;;
 esac
 [[ $# == 2 ]]

@@ -11,6 +11,41 @@ quadrature encoder wiring, including the GPIO33 substitution. These are
 source and artifact checks. Check the actual programming device on the
 laptop immediately before writing.
 
+## Step 77.6.3 — low-speed traction correction
+
+**FACT.** In `step77_4_nav2.ClPASt`, the left wheel resumed after coasting
+at PWM 46, dropped to 44 and reached zero estimated speed while its
+setpoint remained positive. Recovery immediately applied PWM 210,
+followed by another overspeed coast. The trace contained 65 records,
+all from boot `3E49A49435A9BF80`, with no overwrite.
+
+Firmware source `78035f4d9e0f72f97b51938e5b2621fdc6675bae` retains
+initial breakaway and the trace. Velocity Smooth applies the existing
+right/left rolling minima of 115/95 when driving. Recovery starts at
+the last rolling effort or the per-wheel minimum, whichever is higher,
+and uses the existing ramp. Overspeed coast and the existing protection
+deadlines still apply.
+
+**Software verification.** 19 targeted tests passed, including a replay
+of the 50 accepted wheel target pairs in order with synthetic encoder
+feedback. Two historical UART harness cases were outside this run.
+The ESP32 application built with the same board, core and flags as above.
+The checksummed artifact includes the binary, source commit, build options,
+compile log and Esptool image report. Binary SHA-256
+`9b6452fff4c5643d43067f684ef9ce95a77fa3605b14222fc53b983ed684e198`.
+
+**OPEN.** Loaded low-speed continuity and physical smoothness remain
+unverified. The first comparison can use the existing trace-enabled
+navigation session and the same approach goal as ClPASt.
+
+With traction power physically disconnected, upload the corrected image
+from the repository root.
+
+```bash
+bash tools/diagnostics/step76/upload-traction-trace.sh low-speed-correction \
+  "$HOME/Documents/Codex/2026-11-26/implement-siee-live-temporal-association-shadow-2/step77_6_3_traction_artifact/sie_step77_6_3_traction_trace.ino.bin"
+```
+
 ## Upload and recovery
 
 Physically disconnect traction power before either upload. Use the existing
