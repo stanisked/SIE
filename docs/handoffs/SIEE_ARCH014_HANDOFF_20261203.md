@@ -129,19 +129,76 @@ changes or physical execution. The Graphify snapshot above was
 checksum-verified and queried at the original executable baseline
 `9df3837`; it was not treated as an index of this follow-up.
 
+## Pi Jazzy runtime verification and delayed attribution
+
+**FACT — checksummed Pi evidence.** The motor-off synthetic DDS fixture
+`arch014_r28_r29_jazzy.Rtmo6G` returned
+`PASS_WITH_KNOWN_ONE_SHOT_GAP` at source
+`7a176de4d3df408da44d774a57ebcb9fd0635220`. All 12 manifest entries
+passed on the complete copied package. Manifest SHA-256
+`2fec2c77bc166208671256aa23c30e96ccd21a5c0643b0a08501ef88fb49a686`.
+Jazzy, rclcpp 28.1.23, tf2_msgs 0.36.23, rmw_fastrtps_cpp, fixture domain
+187 with localhost discovery. The compiled receiver digest was recorded by
+the Pi; the evidence package contains the digest and build logs.
+
+| Protected edge | DDS publish to host STOP request |
+|---|---:|
+| map → odom | 10.922392 ms |
+| odom → base_link | 10.892467 ms |
+
+The pipe received nine valid receipts. Legitimate and unrelated publishers,
+serial restart, concurrent foreign writers on both edges, optional auditor
+absence and degraded-pipe reporting were exercised. The m2Z9MY mock passed.
+Timing ends at the existing UnifiedUart host STOP request. The fixture
+exchanged STOP and CSTATUS with mock UART. It did not exercise the physical
+traction controller or establish braking performance. The discovery
+view was deliberately masked for the one-shot DDS receipt.
+
+**FACT — implementation correction.** Source
+`515e11dfa77fb867fb57a5de88a14f4cc94e6e8d` keeps the latest undiscovered
+GID per protected edge. The existing supervisor loop rechecks pending
+topics even without another receipt. A GID that becomes visible can be
+resolved to a foreign writer without republication. Historical expected
+writer receipts never count as proof of same-owner concurrency.
+Retention uses one absent GID per edge plus unresolved writers visible
+in the current discovery snapshot. It uses no expiry timer, admission
+condition, or new dependency. 138 local tests passed. A Lyrical localhost
+DDS replay also attributed the masked one-shot receipt once lookup was
+restored.
+
+**OPEN — coverage.** The correction has not run on the Pi. Missing GIDs,
+writers that disappear before resolving, and older undiscovered GIDs
+superseded by another on the same edge remain unattributable. Losing
+identity evidence does not establish a conflict. The Pi result above
+belongs to the earlier executable and does not qualify unrestricted
+same-owner DDS overlap or physical motion.
+
+**Current Graphify snapshot.** Fresh extraction from the exact code archive
+`515e11dfa77fb867fb57a5de88a14f4cc94e6e8d`, code-only without clustering. It contains
+9,361 nodes and 25,144 edges. SHA-256
+`5db7c1dafd61d8c28b707a38e392dca59aca8b4bda360f6f1818b6a9dde88cfe`. The index is local at
+`../graphify-r28-one-shot-515e11dfa77f/source/graphify-out/graph.json`
+relative to the repo, with `freshness.json` in the same workspace export.
+Extractor warnings: 21 partially parsed files and 65 code files
+without symbols. The two changed operational modules were byte-compared
+with Git and found in the index.
+
 ## Next session
 
-The next technical review is the Jazzy TF/ownership boundary in R28 and R29.
-Use the preserved m2Z9MY evidence and replay/mock tests before proposing any
-Pi work. If the owner subsequently authorizes deployment, verify operational
-TF and actual conflict handling independently of the observer's evidence
-status. No physical motion is authorized by this handoff. Preserve the
-apartment-wide mission, the approved Data Contracts and existing World State
-ownership, and the original evidence. Do not merge PR #13.
+The next actionable remediation group is goal recovery and completion
+(R41, R45, R120), with R44 as the retained STOP/settle boundary. Use saved
+action results and mock faults to distinguish a goal that can be retried
+or replaced from loss of execution authority. Confirm no stale restart
+and record the final pose after confirmed STOP. This supports evaluating
+20 mm Precision Approach and makes a multi-goal apartment mission
+recoverable. Then connect an authorized autonomous goal producer through
+the R38 command interface. Live validation and low-obstacle observability
+require their existing operator authorization. Preserve PR #13 and the
+original failures.
 
 Suggested new-chat prompt:
 
 > Read docs/handoffs/SIEE_ARCH014_HANDOFF_20261203.md and AGENTS.md.
 > Verify local and GitHub HEAD. Continue from PARTIAL remediation and OPEN
-> compliance, starting with R28/R29. Use existing evidence. Do not deploy
+> compliance. Review R41/R45/R120 with R44 preserved. Do not deploy
 > to the Pi or start physical movement without separate operator authorization.

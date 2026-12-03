@@ -45,6 +45,14 @@ A compatible prebuilt native TF auditor can be selected on the Pi with
 TF attribution evidence. The motor-off qualification retains its native
 auditor requirement. No commands were sent to the Pi or ESP32.
 
+**R28/R29 follow-up.** The copied Pi evidence passed 12/12 checksums.
+Jazzy DDS, the native pipe, and conflict STOP requests against mock UART
+passed with the deliberately reproduced one-shot gap. The follow-up
+candidate resolves a retained undiscovered GID without republication in
+138 local tests and a Lyrical DDS replay. Its Jazzy deployment and complete
+authority coverage remain OPEN. The exact evidence digests, latency and
+limitations are in the [runtime handoff](../handoffs/SIEE_ARCH014_HANDOFF_20261203.md#pi-jazzy-runtime-verification-and-delayed-attribution).
+
 | ID / original class | Baseline source | Approval basis | Reviewed disposition |
 |---|---|---|---|
 | R01 **G** | [launch-live-from-laptop.sh:14](https://github.com/stanisked/SIE/blob/e204cd5378b718ca85295096804aa245a6de9634/tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh#L14) | yes for this branch | PRESERVE AS INACTIVE · Historical mount selection is legitimate, contradictory CLI is unnecessary |
@@ -74,7 +82,7 @@ auditor requirement. No commands were sent to the Pi or ESP32.
 | R25 **F** | [step77_3_nav2.py:189](https://github.com/stanisked/SIE/blob/e204cd5378b718ca85295096804aa245a6de9634/tools/diagnostics/step77_3_nav2.py#L189) | — | REMOVED FROM ACTIVE GATE · exact endpoint/subscriber inventory remains in the motor-off diagnostic. [Implementation](../../tools/diagnostics/step77_3_nav2.py#L272). |
 | R26 **F** | [step77_3_nav2.py:191](https://github.com/stanisked/SIE/blob/e204cd5378b718ca85295096804aa245a6de9634/tools/diagnostics/step77_3_nav2.py#L191) | — | REFACTORED · a supervised startup may accept a QoS warning with a received valid scan. Explicit incompatibility remains a refusal. Command/odometry matching uses operational endpoints. [Implementation](../../tools/diagnostics/step77_3_nav2.py#L274). |
 | R27 **F** | [step77_3_nav2.py:212](https://github.com/stanisked/SIE/blob/e204cd5378b718ca85295096804aa245a6de9634/tools/diagnostics/step77_3_nav2.py#L212) | — | REFACTORED · during startup a replacement sole LD19 endpoint must supply a fresh scan. Operational scan input still rejects resolved conflicting publishers. [Implementation](../../tools/diagnostics/step77_3_nav2.py#L295). |
-| R28 **D** | [step75_5a_slam.py:452](https://github.com/stanisked/SIE/blob/e204cd5378b718ca85295096804aa245a6de9634/tools/diagnostics/step75_5a_slam.py#L452) | yes strict conflicts | PARTIAL · runtime distinguishes proven identities and uses message GIDs when available; the native audit retains its conflict rules. Complete live per-edge provenance with Jazzy MessageInfo missing GIDs remains open. [Implementation](../../tools/diagnostics/step75_5a_slam.py#L470). |
+| R28 **D** | [step75_5a_slam.py:452](https://github.com/stanisked/SIE/blob/e204cd5378b718ca85295096804aa245a6de9634/tools/diagnostics/step75_5a_slam.py#L452) | yes strict conflicts | PARTIAL · runtime distinguishes proven identities and uses message GIDs when available; the native audit retains its conflict rules. Pi Jazzy fixture confirmed the live native identity path; full per-edge provenance without a usable identity source remains open. [Implementation](../../tools/diagnostics/step75_5a_slam.py#L470). |
 | R29 **D** | [step75_5a_slam.py:472](https://github.com/stanisked/SIE/blob/e204cd5378b718ca85295096804aa245a6de9634/tools/diagnostics/step75_5a_slam.py#L472) | yes three per-edge owners | PARTIAL · real conflicting identities still refuse when established; absent native observer does not itself block commands. Duplicate same-edge dynamic writers without exposed GIDs require separate Jazzy verification. [Implementation](../../tools/diagnostics/step75_5a_slam.py#L490). |
 | R30 **C** | [step77_4_motion.py:124](https://github.com/stanisked/SIE/blob/e204cd5378b718ca85295096804aa245a6de9634/tools/diagnostics/step77_4_motion.py#L124) | TF attribution scope only | REMOVED · GOAL uses current stamped localization and a valid native plan. It no longer reads or requires native TF attribution evidence. [Implementation](../../tools/diagnostics/step77_4_motion.py#L292). |
 | R31 **B** | [step77_4_motion.py:255](https://github.com/stanisked/SIE/blob/e204cd5378b718ca85295096804aa245a6de9634/tools/diagnostics/step77_4_motion.py#L255) | — | REMOVED · the whole-graph periodic guard is gone; protect actual inputs and known conflicts through the binding, observed TF, native Nav2 freshness and the single UART owner. [Implementation](../../tools/diagnostics/step77_4_motion.py#L261). |
