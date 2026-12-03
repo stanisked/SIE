@@ -1,4 +1,5 @@
 """Verify the supervised action sequence with the Step 77.2 mock UART."""
+import json
 from types import SimpleNamespace
 
 import pytest
@@ -10,6 +11,7 @@ from geometry_msgs.msg import PoseStamped
 from nav_msgs.msg import Path
 from test_step77_2_nav2_unified import Fixture
 from tools.diagnostics import step77_4_motion as motion
+from tools.diagnostics.step75_6b.recorded_grid import Footprint, Grid
 
 
 def future(value, *, done=lambda: True):
@@ -90,7 +92,7 @@ def motion_velocity(source):
 
 
 def test_rejected_plan_never_becomes_follow_path(monkeypatch):
-    monkeypatch.setattr(motion.planner, "evaluate_path", lambda *args: None)
+    monkeypatch.setattr(motion.planner, "evaluate_path", lambda *args, **kwargs: None)
     with pytest.raises(ValueError, match="LIVE_PATH_REFUSED:SWEPT_FOOTPRINT_BLOCKED"):
         motion.validate_path({"validation": "SWEPT_FOOTPRINT_BLOCKED"}, None, None)
 
@@ -125,9 +127,123 @@ def test_compute_path_preserves_planner_payload_and_pumps_uart():
 
 def test_path_clearance_includes_navigation_turns(monkeypatch):
     route = [(0., 0., 0.), (0., 1., 0.), (1., 1., 0.)]
-    monkeypatch.setattr(motion.planner, "evaluate_path", lambda *_: route)
+    monkeypatch.setattr(motion.planner, "evaluate_path", lambda *args, **kwargs: route)
     checked = []
-    footprint = SimpleNamespace(sweep=lambda _, poses: checked.extend(poses))
+    footprint = SimpleNamespace(sweep=lambda _, poses, **kwargs: checked.extend(poses))
     result, tangents = motion.validate_path({"validation": "PASS"}, None, footprint)
     assert result == route and tangents == checked
     assert (0., 1., pytest.approx(1.57079632679)) in tangents
+
+
+START = (0., 0., 0.)
+REFUSED_GOAL = (.5, 0., 0.)
+CLEAR_GOAL = (.12, 0., 0.)
+
+
+@pytest.fixture
+def footprint_failure_grid():
+    # Saved Step 77.4 grid geometry and the three UNKNOWN cells intersecting
+    # START/GOAL. All other cells are synthetic FREE for a focused regression.
+    width, height = 93, 124
+    grid = Grid({"width": width, "height": height, "resolution_m": .05000000074505806,
+                 "origin": {"position_m": [-.4206816122813903, -2.5231526359730903, 0.],
+                            "orientation_xyzw": [0., 0., 0., 1.]},
+                 "frame": "map", "header_stamp_ns": 1, "data": [0] * (width * height)})
+    for x in (3, 13, 14):
+        grid.data[47 * width + x] = -1
+    return grid, Footprint([[.034, .16], [-.2645, .16], [-.2645, -.16], [.034, -.16]])
+
+
+def test_recorded_footprint_refusal_distinguishes_start_and_goal(footprint_failure_grid):
+    grid, footprint = footprint_failure_grid
+    attempt = {}
+    with pytest.raises(motion.GoalRefused, match="GOAL_FOOTPRINT_NOT_OBSERVED_FREE"):
+        motion.admit_footprints(grid, footprint, START, REFUSED_GOAL, attempt)
+    assert attempt["start_nonfree_cells"] == [{"cell": [3, 47], "occupancy": -1}]
+    assert attempt["goal_nonfree_cells"] == [{"cell": [x, 47], "occupancy": -1} for x in (13, 14)]
+
+    before = grid.data.copy()
+    assert footprint.sweep(grid, [START, CLEAR_GOAL])["cell"] == [3, 47]
+    assert footprint.sweep(grid, [START, CLEAR_GOAL], allow_initial_unknown=True) is None
+    assert grid.data == before
+
+
+def test_sweep_refuses_reentry_and_never_waives_occupied_start(footprint_failure_grid):
+    grid, footprint = footprint_failure_grid
+    hit = footprint.sweep(grid, [START, CLEAR_GOAL, START, CLEAR_GOAL], allow_initial_unknown=True)
+    assert hit == {"path_pose": 2, "cell": [3, 47], "occupancy": -1}
+
+    grid.data[47 * grid.width + 3] = 100
+    with pytest.raises(ValueError, match="START_FOOTPRINT_OCCUPIED_OR_OUTSIDE_MAP"):
+        motion.admit_footprints(grid, footprint, START, CLEAR_GOAL, {})
+    assert footprint.sweep(grid, [START, CLEAR_GOAL], allow_initial_unknown=True)["occupancy"] == 100
+
+
+def test_unknown_intermediate_cell_blocks_even_with_free_endpoints(footprint_failure_grid):
+    grid, footprint = footprint_failure_grid
+    goal = (.75, 0., 0.)
+    motion.admit_footprints(grid, footprint, START, goal, {})
+    hit = footprint.sweep(grid, [START, goal], allow_initial_unknown=True)
+    assert hit["cell"] == [13, 47] and hit["occupancy"] == -1
+    assert "subinterval" in hit
+
+
+@pytest.mark.parametrize("stale_preview", [False, True])
+def test_rejected_goal_reuses_planner_and_writes_decision_snapshots(
+        monkeypatch, tmp_path, footprint_failure_grid, stale_preview):
+    grid, footprint = footprint_failure_grid
+    check = SimpleNamespace(live_map=grid.source, evidence=tmp_path)
+    check.grids = {motion.planner.COSTMAP: {"frame": "map", "stamp_ns": 2, "width": grid.width,
+                                          "height": grid.height, "resolution_m": grid.resolution,
+                                          "origin_m": grid.origin, "orientation_xyzw": grid.orientation,
+                                          "data": grid.expected_costs()}}
+    prompts = ["GOAL 0.5 0 0", "GOAL 0.12 0 0", "DRIVE"]
+    if stale_preview:
+        prompts.extend(["GOAL 0.12 0 0", "DRIVE"])
+    inputs = iter(prompts)
+    path = Path()
+    clients, destroyed, goals, preflights = [], [], [], []
+
+    def client(*args):
+        clients.append(args)
+        return SimpleNamespace(server_is_ready=lambda: True, destroy=lambda: destroyed.append(True))
+
+    def submit(node, action, start, goal, kind, *, start_stamp, pump, on_path):
+        goals.append(goal)
+        on_path(path)
+        return {"status": GoalStatus.STATUS_SUCCEEDED, "error_code": 0, "start": start, "goal": goal,
+                "path_frame": "map", "path": [{"frame_id": "map", "position_m": [x, y, 0.],
+                                               "orientation_xyzw": [0., 0., 0., 1.]}
+                                              for x, y, _ in (start, goal)]}
+
+    def preflight():
+        preflights.append(True)
+        grid.data[50 * grid.width + 10] = 100 if stale_preview and len(preflights) == 1 else 0
+        check.grids[motion.planner.COSTMAP]["data"] = grid.expected_costs()
+
+    def read_operator(*args):
+        line = next(inputs)
+        if line.startswith("GOAL"):
+            grid.data[50 * grid.width + 10] = 0
+            check.grids[motion.planner.COSTMAP]["data"] = grid.expected_costs()
+        return line
+
+    monkeypatch.setattr(motion, "ActionClient", client)
+    monkeypatch.setattr(motion, "verify_tf_owners", lambda _: None)
+    monkeypatch.setattr(motion, "live_inputs", lambda _: True)
+    monkeypatch.setattr(motion, "localization", lambda _: (START, 123))
+    monkeypatch.setattr(motion, "read_operator", read_operator)
+    monkeypatch.setattr(motion.planner, "submit", submit)
+    monkeypatch.setattr(motion.planner, "render", lambda *args, **kwargs: None)
+
+    reviewed, route = motion.select_route(check, lambda seconds, ready: ready(), footprint, preflight)
+    assert reviewed is path and route[-1] == CLEAR_GOAL
+    assert len(clients) == len(destroyed) == 1
+    assert goals == [CLEAR_GOAL] * (2 if stale_preview else 1)
+    rows = [json.loads(line) for line in (tmp_path / "goal_attempts.jsonl").read_text().splitlines()]
+    assert rows[0]["refusal"].startswith("GOAL_FOOTPRINT_NOT_OBSERVED_FREE")
+    assert rows[0]["start_stamp_ns"] == 123 and rows[0]["map_stamp_ns"] == 1
+    assert all((tmp_path / row[key]).is_file() for row in rows for key in ("map", "costmap"))
+    if stale_preview:
+        assert rows[2]["refusal"].startswith("REVIEWED_ROUTE_NO_LONGER_VALID")
+    assert rows[-1]["event"] == "PRE_ARM_REVALIDATION" and rows[-1]["refusal"] is None

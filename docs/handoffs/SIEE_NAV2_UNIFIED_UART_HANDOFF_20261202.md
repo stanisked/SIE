@@ -238,9 +238,10 @@ bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh nav2-superv
    and scale. Enter `GOAL x y yaw` in metres and radians in `map`.
    The live Nav2 Planner computes the path. Review `reviewed_path.svg`
    and confirm the full route and turning area are physically clear.
-   The runner refuses a route through occupied, unknown or out-of-map
-   footprint cells, including the turns. A route refusal leaves the
-   cart disarmed.
+   The swept-footprint check includes turns and rejects occupied or
+   out-of-map cells, entry into new UNKNOWN cells, and a goal with any
+   non-free footprint cells. A route refusal leaves the cart disarmed
+   and returns to `GOAL` selection on the same live stack.
 3. Use `DRIVE` only after reviewing the route, clearing the test area,
    and confirming the independent cutoff is available. The supervisor
    revalidates the live map, controller inputs and route. The existing
@@ -271,13 +272,53 @@ UART/encoder journals, scan and native TF coverage, verified STOP
 status and the operator's physical rest/cutoff attestation. Validate
 the saved run with `sha256sum -c --strict SHA256SUMS.txt`.
 
+**FACT — first live attempt, FAIL.** Executable
+`5158f4e24f75cd84da46302be0f51d8a69b90468`, evidence
+`step77_4_nav2.mjTMt3`, manifest SHA-256
+`4d65ee496ad30d845a0d0385b7e4a39a307e08f0c05e1ab49b43d057bf122632`.
+All 38 listed files verified on the laptop. For `GOAL 0.5 0.0 0.0`
+the diagnostic returned `START_OR_GOAL_FOOTPRINT_NOT_OBSERVED_FREE`
+before ComputePathToPose. No claim, arm, FollowPath or drive request
+was sent. Original evidence and verdict are preserved.
+
+**FACT — saved-grid reconstruction.** The saved first occupancy grid
+and saved global costmap agree cell for cell. On this grid, at the
+START pose shown in the saved review and at the requested GOAL,
+the qualified physical rectangle overlaps these cells:
+
+| Footprint | FREE cells | UNKNOWN cells `[x,y]` | Occupied cells |
+|---|---:|---|---:|
+| START, saved map | 48 | `[3,47]` | 0 |
+| GOAL, saved map | 47 | `[13,47]`, `[14,47]` | 0 |
+| START, saved local costmap in `odom` | 55 | `[33,35]` | 0 |
+
+UNKNOWN is `-1` in the occupancy grid and `255` in the saved
+costmaps. The old condition short-circuits on START in the saved
+replay, and GOAL independently fails. The decision-time map, matched
+costmap and map-frame pose were not saved, so the exact side that
+triggered the real refusal is unverified. The saved local costmap
+independently shows unknown space under the rear footprint.
+
+**DECISION — corrected diagnostic admission.** In Step 77.4 only,
+the tangent-aware sweep permits departure with a contiguous overlap
+of already-covered UNKNOWN cells at the initial pose. A departed cell
+cannot be re-entered, and the final footprint must be observed free.
+The map values stay intact. The swept check uses the grid's cell
+resolution and does not resolve clearance within an UNKNOWN cell.
+The default strict sweep used by other diagnostics and the configured
+Nav2 collision checking remain in force. Each goal attempt records
+the decision map, global costmap, source stamps and non-free endpoint
+cells. The pre-arm recheck also saves its input snapshots. If the goal
+or route becomes invalid before motion authorization is applied, the
+selection loop can request a different goal.
+
 **HYPOTHESIS.** The accepted Step 77.3 graph should support the real
 Planner-to-Controller action chain. The local action and UART mocks
 exercise the same software interface and do not establish floor
 tracking or stopping performance.
 
-**OPEN.** Pi Step 77.4, observed path tracking, and stopping under load
-remain pending. The launcher was not run on the Pi during preparation.
+**OPEN.** The corrected retry, observed path tracking and stopping
+under load are pending. The corrected launcher was not run on the Pi.
 
 ## Original transition prompt
 Title: SIEE | Autonomous Spatial Exploration | Nav2 + UnifiedUart | 02.12.2026.

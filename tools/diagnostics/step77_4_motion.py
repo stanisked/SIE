@@ -17,13 +17,17 @@ from .step75_6b import diagnostic as planner
 from .step75_6b.recorded_grid import Grid
 from .step75_6d import local_costmap
 from .step75_6e import controller
-from .step76.motor_off_v16 import require
+from .step76.motor_off_v16 import record, require
 
 FOLLOW_PATH = "/sie/diagnostics/step77_4/follow_path"
 
 
 class OperatorCancel(RuntimeError):
     pass
+
+
+class GoalRefused(ValueError):
+    """The operator may choose another goal while the stack stays disarmed."""
 
 
 def operator_line():
@@ -80,9 +84,7 @@ def live_inputs(check):
     return False
 
 
-def validate_path(row, grid, footprint):
-    route = planner.evaluate_path(row, grid, footprint)
-    require(route is not None, f"LIVE_PATH_REFUSED:{row['validation']}")
+def tangent_route(route):
     # NavFn does not necessarily encode tangent yaw on intermediate poses.
     # Include direction changes and final yaw when validating the footprint.
     tangents = [route[0]]
@@ -91,8 +93,29 @@ def validate_path(row, grid, footprint):
             yaw = math.atan2(b[1] - a[1], b[0] - a[0])
             tangents.extend([(*a[:2], yaw), (*b[:2], yaw)])
     tangents.append(route[-1])
-    require(not footprint.sweep(grid, tangents), "LIVE_PATH_TANGENT_SWEEP_BLOCKED")
+    return tangents
+
+
+def validate_path(row, grid, footprint):
+    route = planner.evaluate_path(row, grid, footprint, validate_sweep=False)
+    if route is None:
+        raise GoalRefused(f"LIVE_PATH_REFUSED:{row['validation']}")
+    tangents = tangent_route(route)
+    hit = footprint.sweep(grid, tangents, allow_initial_unknown=True)
+    row.update(swept_footprint_collision=hit, validation="SWEPT_FOOTPRINT_BLOCKED" if hit else "PASS")
+    if hit:
+        raise GoalRefused(f"LIVE_PATH_TANGENT_SWEEP_BLOCKED:{hit}")
     return route, tangents
+
+
+def admit_footprints(grid, footprint, start, goal, attempt):
+    start_hits = list(footprint.covered_cells(grid, start, only_nonfree=True))
+    goal_hits = list(footprint.covered_cells(grid, goal, only_nonfree=True))
+    attempt.update(start_nonfree_cells=start_hits, goal_nonfree_cells=goal_hits)
+    require(all(hit["occupancy"] == -1 for hit in start_hits),
+            "START_FOOTPRINT_OCCUPIED_OR_OUTSIDE_MAP")
+    if goal_hits:
+        raise GoalRefused(f"GOAL_FOOTPRINT_NOT_OBSERVED_FREE:{goal_hits}")
 
 
 def wait_future(pump, future, seconds, reason):
@@ -200,8 +223,17 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
     require(report.get("priority_stop_verified"), "PRIORITY_STOP_UNVERIFIED")
 
 
-def exercise(check, owner, pump, report, footprint, verify_graph):
-    require(sys.stdin.isatty(), "SUPERVISED_TRIAL_REQUIRES_OPERATOR_TERMINAL")
+def route_refusal(grid, footprint, pose, route):
+    grid.require_axis_aligned_costmap()
+    if math.dist(pose[:2], route[0][:2]) > grid.resolution:
+        return "REVIEWED_ROUTE_START_SHIFTED"
+    hit = footprint.sweep(grid, tangent_route([pose, *route[1:]]), allow_initial_unknown=True)
+    if hit:
+        return f"REVIEWED_ROUTE_NO_LONGER_VALID:{hit}"
+    return None
+
+
+def select_route(check, pump, footprint, preflight):
     require(pump(5, lambda: check.live_map is not None and live_inputs(check)), "LIVE_INPUTS_UNVERIFIED")
     # Verify native message-level TF ownership before exposing a motion prompt.
     verify_tf_owners(check)
@@ -214,53 +246,95 @@ def exercise(check, owner, pump, report, footprint, verify_graph):
     print(f"Live map: {review_map}\nRobot [x m, y m, yaw rad]: {start}", flush=True)
     print(f"Map bottom-left [x m, y m]: {grid.origin[:2]}; "
           f"size {grid.width} × {grid.height} cells at {grid.resolution:.4g} m per cell.", flush=True)
-    line = read_operator(pump, "Enter GOAL x y yaw in map metres/radians, or CANCEL.")
-    parts = line.split()
-    require(len(parts) == 4 and parts[0] == "GOAL", "INVALID_GOAL")
-    goal = tuple(map(float, parts[1:]))
-    require(all(map(math.isfinite, goal)), "INVALID_GOAL")
-    require(pump(5, lambda: live_inputs(check) and planner.costmap_matches(
-        Grid(check.live_map), check.grids.get(planner.COSTMAP))), "LIVE_MAP_COSTMAP_INGESTION_UNVERIFIED")
-    grid = Grid(check.live_map)
-    start, stamp = localization(check)
-    require(not footprint.blocked(grid, start) and not footprint.blocked(grid, goal),
-            "START_OR_GOAL_FOOTPRINT_NOT_OBSERVED_FREE")
-    path = []
     plan = ActionClient(check, ComputePathToPose, "/compute_path_to_pose")
     try:
         require(pump(5, plan.server_is_ready), "COMPUTE_PATH_TO_POSE_UNAVAILABLE")
-        row = planner.submit(check, plan, start, goal, "step77_4",
-                             start_stamp=Time(nanoseconds=stamp).to_msg(), pump=pump, on_path=path.append)
+        with (check.evidence / "goal_attempts.jsonl").open("x") as journal:
+            index = 0
+            while True:
+                line = read_operator(pump, "Enter GOAL x y yaw in map metres/radians, or CANCEL.")
+                parts = line.split()
+                try:
+                    if len(parts) != 4 or parts[0] != "GOAL":
+                        raise ValueError("INVALID_GOAL")
+                    goal = tuple(map(float, parts[1:]))
+                    require(all(map(math.isfinite, goal)), "INVALID_GOAL")
+                except ValueError:
+                    print("Invalid goal. Enter GOAL x y yaw again.", flush=True)
+                    continue
+                index += 1
+                prefix = f"goal_attempt_{index}"
+                require(pump(5, lambda: live_inputs(check) and planner.costmap_matches(
+                    Grid(check.live_map), check.grids.get(planner.COSTMAP))), "LIVE_MAP_COSTMAP_INGESTION_UNVERIFIED")
+                grid = Grid(check.live_map)
+                grid.require_axis_aligned_costmap()
+                start, stamp = localization(check)
+                map_name, cost_name = prefix + "_map.json", prefix + "_costmap.json"
+                planner.json_file(check.evidence / map_name, grid.source)
+                planner.json_file(check.evidence / cost_name, check.grids[planner.COSTMAP])
+                attempt = {"attempt": index, "start": start, "goal": goal, "start_stamp_ns": stamp,
+                           "map_stamp_ns": grid.stamp, "map": map_name, "costmap": cost_name}
+                path = []
+                try:
+                    admit_footprints(grid, footprint, start, goal, attempt)
+                    row = planner.submit(check, plan, start, goal, "step77_4",
+                                         start_stamp=Time(nanoseconds=stamp).to_msg(), pump=pump, on_path=path.append)
+                    action_name = prefix + "_action.json"
+                    attempt["action_result"] = action_name
+                    try:
+                        route, _ = validate_path(row, grid, footprint)
+                    finally:
+                        planner.json_file(check.evidence / action_name, row)
+                except GoalRefused as exc:
+                    attempt["refusal"] = str(exc)
+                    print(f"{exc}. Choose another goal or CANCEL.", flush=True)
+                    continue
+                except (ValueError, RuntimeError) as exc:
+                    attempt["refusal"] = str(exc)
+                    raise
+                finally:
+                    record(journal, attempt)
+
+                preview = check.evidence / "reviewed_path.svg"
+                planner.render(preview, grid, None, route, "VALIDATED", live=True, robot=start, goal=goal,
+                               title="SIE Step 77.4 · Operator route review")
+                print(f"Validated Nav2 path: {preview} ({row['path_length_m']:.3f} m)", flush=True)
+                decision = read_operator(pump, "Review the route. Clear the full test area, including obstacles "
+                                         "below the LD19 plane, and keep the independent traction cutoff in reach. "
+                                         "Type DRIVE to authorize this route, RETRY to select again, or CANCEL.")
+                if decision == "RETRY":
+                    continue
+                require(decision == "DRIVE", "MOTION_NOT_AUTHORIZED")
+                preflight()
+                current = Grid(check.live_map)
+                pose, stamp = localization(check)
+                map_name, cost_name = prefix + "_pre_arm_map.json", prefix + "_pre_arm_costmap.json"
+                planner.json_file(check.evidence / map_name, current.source)
+                planner.json_file(check.evidence / cost_name, check.grids[planner.COSTMAP])
+                refusal = route_refusal(current, footprint, pose, route)
+                record(journal, {"attempt": index, "event": "PRE_ARM_REVALIDATION", "start": pose,
+                                 "goal": goal, "start_stamp_ns": stamp, "map_stamp_ns": current.stamp,
+                                 "map": map_name, "costmap": cost_name, "refusal": refusal})
+                if refusal:
+                    print(f"{refusal}. Choose another goal or CANCEL.", flush=True)
+                    continue
+                return path[0], route
     finally:
         plan.destroy()
-    try:
-        route, tangents = validate_path(row, grid, footprint)
-    finally:
-        planner.json_file(check.evidence / "planning_action.json", row)
-    planner.json_file(check.evidence / "planning_map.json", grid.source)
-    preview = check.evidence / "reviewed_path.svg"
-    planner.render(preview, grid, None, route, "VALIDATED", live=True, robot=start, goal=goal,
-                   title="SIE Step 77.4 · Operator route review")
-    print(f"Validated Nav2 path: {preview} ({row['path_length_m']:.3f} m)", flush=True)
-    require(read_operator(pump, "Review the route. Clear the full test area, including obstacles below the "
-                               "LD19 plane, and keep the independent traction cutoff in reach. "
-                               "Type DRIVE to authorize this specific route or CANCEL.") == "DRIVE",
-            "MOTION_NOT_AUTHORIZED")
+
+
+def exercise(check, owner, pump, report, footprint, verify_graph):
+    require(sys.stdin.isatty(), "SUPERVISED_TRIAL_REQUIRES_OPERATOR_TERMINAL")
+
+    def preflight():
+        require(pump(5, lambda: live_inputs(check) and owner.quiet_feedback()
+                     and planner.costmap_matches(Grid(check.live_map), check.grids.get(planner.COSTMAP))
+                     and verify_graph(check) is not None), "SUPERVISED_MOTION_PREFLIGHT_UNVERIFIED")
+        verify_tf_owners(check)
+
+    path, route = select_route(check, pump, footprint, preflight)
     report["operator_route_and_cutoff_attested"] = True
-    report["authorized_goal_map_xy_yaw"] = goal
-
-    require(pump(5, lambda: live_inputs(check) and owner.quiet_feedback()
-                 and planner.costmap_matches(Grid(check.live_map), check.grids.get(planner.COSTMAP))
-                 and verify_graph(check) is not None), "SUPERVISED_MOTION_PREFLIGHT_UNVERIFIED")
-    verify_tf_owners(check)
-    def route_current():
-        current = Grid(check.live_map)
-        current.require_axis_aligned_costmap()
-        pose, _ = localization(check)
-        require(math.dist(pose[:2], start[:2]) <= current.resolution
-                and not footprint.sweep(current, [pose, *tangents]), "REVIEWED_ROUTE_NO_LONGER_VALID")
-
-    route_current()
+    report["authorized_goal_map_xy_yaw"] = route[-1]
     report["pre_motion_localization"] = localization(check)
     print("CANCEL + Enter or Ctrl+C requests STOP. Use the independent cutoff if safety is in doubt.", flush=True)
     action = ActionClient(check, FollowPath, FOLLOW_PATH)
@@ -272,7 +346,9 @@ def exercise(check, owner, pump, report, footprint, verify_graph):
             raise OperatorCancel("UNEXPECTED_INPUT_WHILE_SUPERVISING")
         require(not check.failure and live_inputs(check), "MOTION_INPUTS_LOST")
         if "armed_epoch" not in report:
-            route_current()
+            pose, _ = localization(check)
+            refusal = route_refusal(Grid(check.live_map), footprint, pose, route)
+            require(refusal is None, refusal)
         now = time.monotonic_ns()
         if now >= next_graph_check:
             require(verify_graph(check) is not None, "MOTION_GRAPH_AUTHORITY_LOST")
@@ -289,7 +365,7 @@ def exercise(check, owner, pump, report, footprint, verify_graph):
                     return ready()
                 return pump(seconds, poll)
 
-            execute_follow_path(check, owner, active_pump, report, action, path[0], guard)
+            execute_follow_path(check, owner, active_pump, report, action, path, guard)
         except (OperatorCancel, KeyboardInterrupt):
             outcome = "OPERATOR_CANCELLED"
             require(report.get("priority_stop_verified"), "CANCEL_STOP_UNVERIFIED")

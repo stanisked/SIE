@@ -269,7 +269,7 @@ def submit(node, action, start, goal, kind, *, start_stamp=None, pump=None, on_p
     return row
 
 
-def evaluate_path(row, grid, footprint):
+def evaluate_path(row, grid, footprint, *, validate_sweep=True):
     if (row.get("status") != GoalStatus.STATUS_SUCCEEDED
             or row.get("error_code") != ComputePathToPose.Result.NONE):
         row["validation"] = "ACTION_DID_NOT_SUCCEED"
@@ -292,6 +292,8 @@ def evaluate_path(row, grid, footprint):
         row["validation"] = "PATH_ENDPOINT_OUTSIDE_CELL_SCALE"
         return None
     swept = [row["start"], *poses, row["goal"]]
+    if not validate_sweep:
+        return swept
     row["swept_footprint_collision"] = footprint.sweep(grid, swept)
     row["validation"] = "SWEPT_FOOTPRINT_BLOCKED" if row["swept_footprint_collision"] else "PASS"
     return swept if row["validation"] == "PASS" else None
