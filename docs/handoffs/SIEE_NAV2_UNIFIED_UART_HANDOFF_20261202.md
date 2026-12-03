@@ -176,9 +176,45 @@ motor-off readiness check.
 installed packages; local tests pair the existing command and UART
 paths with synthetic graph and encoder evidence.
 
-**OPEN.** Pi hardware execution and graph qualification are pending.
+**DECISION — OWNER_ACCEPTED, 2026-12-03.** Step 77.3 closed as
+`LIVE_INTEGRATION_PASS` for the motor-off, disarmed Pi Jazzy run at
+`f8edc3931b0bad2da7901b7d7d2b6c80a0bfa742`. Primary evidence is
+`/home/elwis/.local/state/sie/evidence/step77_3_nav2.w2xDjd`.
+
+**FACT — evidence provenance.** The local copy of `qualification.json`
+and `tf_receipt_coverage.json` independently matched the corresponding
+entries in the original 37-entry manifest. The other 35 files were not
+in the local copy. Full integrity was confirmed by the operator. SHA-256:
+
+| File | SHA-256 |
+| --- | --- |
+| `SHA256SUMS.txt` | `599cd228ed104b83de40aa35a42c3bcd3565fddf0037a27e344faefe39971bff` |
+| `qualification.json` | `b0d02cbf5ffec843f37906e6054aa86c1f2176f3a19c74bf8114a0b272cff162` |
+| `tf_receipt_coverage.json` | `511cfc50768f74aa67705e3e0df032099719237a5dbf77b6f6a751e68669a56e` |
+
+**FACT — run.** Boot `A53EF8D039126BD0`, ROS domain 0, Fast DDS and
+SLAM Toolbox 2.8.5. One UART owner, 93 encoder reads, 92 valid odometry
+estimates. No claim, arm or action goal. One zero TwistStamped.
+Input TF available for 95/95 scans. Full map TF available for 85/95,
+with all ten misses preceding the first attributed map TF
+(85/85 after initialization). Native receipt drain parsed 558
+receipts, with no missing or unattributed observer stamp on any of
+the three edges. The unique native stamps were 1 mount, 92 odom and
+80 map. Each edge had one verified publisher GID. The map was
+94 × 125 cells at nominal 0.05 m resolution. The map and both costmaps
+were observed. SLAM, Planner and Controller Server reached ACTIVE,
+each reached FINALIZED, all child exits were clean, both ports were
+released and there were no refusals.
+
+The mapper log contains **three queue-full events**. Exactly **one**
+scan stamp matched an observed mapper pose. Scan-time TF availability
+does not establish which individual scans SLAM processed, and the log
+event count does not establish an exact scan-loss count.
 Physical LD19 acquisition time remains UNKNOWN.
-`navigation_admitted=false` and `powered_motion_authorized=false`.
+
+**OPEN.** Physical motion, cancellation under load and independent
+physical stopping were outside Step 77.3. General navigation admission
+and powered-motion authorization remain false.
 
 ## Original transition prompt
 Title: SIEE | Autonomous Spatial Exploration | Nav2 + UnifiedUart | 02.12.2026.
