@@ -121,61 +121,30 @@ class Footprint:
                         and abs(-s * dx + c * dy) <= half_y + projected_cell + epsilon):
                     yield {"cell": [ix, iy], "occupancy": value}
 
-    def sweep(self, grid, poses, *, allow_initial_unknown=False):
+    def sweep(self, grid, poses):
         if not poses:
             raise ValueError("EMPTY_PATH")
-        initial = None
-        if allow_initial_unknown:
-            initial = {tuple(hit["cell"]) for hit in self.covered_cells(grid, poses[0], only_nonfree=True)
-                       if hit["occupancy"] == -1}
-
-        def blocked(pose, drift=0.0, *, update=True):
-            if initial is None:
-                return self.blocked(grid, pose, drift)
-            covered_unknown = set()
-            for hit in self.covered_cells(grid, pose, drift, only_nonfree=True):
-                cell = tuple(hit["cell"])
-                if hit["occupancy"] != -1 or cell not in initial:
-                    return hit
-                covered_unknown.add(cell)
-            if update:
-                initial.intersection_update(covered_unknown)
-            return None
-
-        first = blocked(poses[0])
+        first = self.blocked(grid, poses[0])
         if first:
             return {"interval": 0, **first}
         for i, (a, b) in enumerate(zip(poses, poses[1:])):
-            hit = blocked(b, update=False)
+            hit = self.blocked(grid, b)
             if hit:
                 return {"path_pose": i + 1, **hit}
             dx, dy = b[0] - a[0], b[1] - a[1]
             yaw_delta = math.remainder(b[2] - a[2], math.tau)
             # A half-turn has two equally short interpolations.
             deltas = (yaw_delta, -yaw_delta) if math.isclose(abs(yaw_delta), math.pi, abs_tol=1e-10) else (yaw_delta,)
-            remaining = None if initial is None else initial.copy()
-            retained = None if remaining is None else remaining.copy()
             for delta in deltas:
-                if remaining is not None:
-                    initial.update(remaining)
                 length_bound = math.hypot(dx, dy) + self.radius * abs(delta)
                 steps = max(1, math.ceil(length_bound / (grid.resolution / 4)))
                 # The drift bound covers the whole interval, including between samples.
                 drift = length_bound / (2 * steps)
                 for step in range(steps):
                     t = (step + 0.5) / steps
-                    hit = blocked((a[0] + t * dx, a[1] + t * dy, a[2] + t * delta), drift)
+                    hit = self.blocked(grid, (a[0] + t * dx, a[1] + t * dy, a[2] + t * delta), drift)
                     if hit:
                         return {"interval": i, "subinterval": step, **hit}
-                if retained is not None:
-                    retained.intersection_update(initial)
-            if retained is not None:
-                initial.intersection_update(retained)
-                hit = blocked(b)
-                if hit:
-                    return {"path_pose": i + 1, **hit}
-        if initial:
-            return {"path_pose": len(poses) - 1, "cell": list(min(initial)), "occupancy": -1}
         return None
 
 

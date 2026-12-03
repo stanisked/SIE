@@ -238,10 +238,9 @@ bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh nav2-superv
    and scale. Enter `GOAL x y yaw` in metres and radians in `map`.
    The live Nav2 Planner computes the path. Review `reviewed_path.svg`
    and confirm the full route and turning area are physically clear.
-   The swept-footprint check includes turns and rejects occupied or
-   out-of-map cells, entry into new UNKNOWN cells, and a goal with any
-   non-free footprint cells. A route refusal leaves the cart disarmed
-   and returns to `GOAL` selection on the same live stack.
+   Nav2 plans and checks the commanded motion. The supervisor checks
+   endpoint evidence and returns to goal selection on a refusal while
+   the cart stays disarmed.
 3. Use `DRIVE` only after reviewing the route, clearing the test area,
    and confirming the independent cutoff is available. The supervisor
    revalidates the live map, controller inputs and route. The existing
@@ -299,7 +298,7 @@ costmap and map-frame pose were not saved, so the exact side that
 triggered the real refusal is unverified. The saved local costmap
 independently shows unknown space under the rear footprint.
 
-**DECISION — corrected diagnostic admission.** In Step 77.4 only,
+**HISTORICAL DECISION — first admission correction, superseded by Step 77.4b.** In Step 77.4 only,
 the tangent-aware sweep permits departure with a contiguous overlap
 of already-covered UNKNOWN cells at the initial pose. A departed cell
 cannot be re-entered, and the final footprint must be observed free.
@@ -311,6 +310,32 @@ the decision map, global costmap, source stamps and non-free endpoint
 cells. The pre-arm recheck also saves its input snapshots. If the goal
 or route becomes invalid before motion authorization is applied, the
 selection loop can request a different goal.
+
+### Step 77.4b — navigation admission ownership
+
+**FACT.** All 42 files in `step77_4_nav2.Jumigq` verified. NavFn solved
+`GOAL 0.6 0.0 0.0` with 22 poses and a 0.632875 m path. The current
+pose was (0, 0, 0). The first NavFn sample was (-0.022405, 0.024058),
+followed by samples heading east. The supervisor constructed an
+in-place 132.962-degree rotation toward that first sample. The second
+subinterval hit UNKNOWN [3,46] at a midpoint yaw of 3.439 degrees
+with a 6.184 mm sweep bound. The cell centre in map was
+(-0.247405, -0.200942) m. The operator then cancelled. FollowPath
+had not been submitted.
+
+**DECISION.** Pass the original Nav2 path to the controller after
+review. Remove the synthetic tangent sweep and its cell exceptions
+from live admission. RPP uses a transformed lookahead point and
+checks the projected velocity against the rolling local costmap.
+Retain input/authority checks and the check that the reviewed start
+has not shifted. Retain the occupied/out-of-map START and full
+observed GOAL footprint checks for this supervised trial. NavFn plans
+a point path and clears its start cell. RPP checks a local projection,
+can accept UNKNOWN with tracking enabled, and does not guarantee
+observability of the final resting footprint. START UNKNOWN is recorded
+as UNKNOWN. Historical offline planning still uses its strict sweep.
+A valid plan remains planning evidence, with live tracking and physical
+stopping unverified.
 
 **HYPOTHESIS.** The accepted Step 77.3 graph should support the real
 Planner-to-Controller action chain. The local action and UART mocks

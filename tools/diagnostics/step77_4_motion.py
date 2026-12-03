@@ -84,28 +84,12 @@ def live_inputs(check):
     return False
 
 
-def tangent_route(route):
-    # NavFn does not necessarily encode tangent yaw on intermediate poses.
-    # Include direction changes and final yaw when validating the footprint.
-    tangents = [route[0]]
-    for a, b in zip(route, route[1:]):
-        if a[:2] != b[:2]:
-            yaw = math.atan2(b[1] - a[1], b[0] - a[0])
-            tangents.extend([(*a[:2], yaw), (*b[:2], yaw)])
-    tangents.append(route[-1])
-    return tangents
-
-
-def validate_path(row, grid, footprint):
-    route = planner.evaluate_path(row, grid, footprint, validate_sweep=False)
+def validate_path(row, grid):
+    route = planner.evaluate_path(row, grid, None, validate_sweep=False)
     if route is None:
         raise GoalRefused(f"LIVE_PATH_REFUSED:{row['validation']}")
-    tangents = tangent_route(route)
-    hit = footprint.sweep(grid, tangents, allow_initial_unknown=True)
-    row.update(swept_footprint_collision=hit, validation="SWEPT_FOOTPRINT_BLOCKED" if hit else "PASS")
-    if hit:
-        raise GoalRefused(f"LIVE_PATH_TANGENT_SWEEP_BLOCKED:{hit}")
-    return route, tangents
+    row["validation"] = "NAV2_PATH_RESULT_VALID"
+    return route
 
 
 def admit_footprints(grid, footprint, start, goal, attempt):
@@ -227,9 +211,10 @@ def route_refusal(grid, footprint, pose, route):
     grid.require_axis_aligned_costmap()
     if math.dist(pose[:2], route[0][:2]) > grid.resolution:
         return "REVIEWED_ROUTE_START_SHIFTED"
-    hit = footprint.sweep(grid, tangent_route([pose, *route[1:]]), allow_initial_unknown=True)
-    if hit:
-        return f"REVIEWED_ROUTE_NO_LONGER_VALID:{hit}"
+    try:
+        admit_footprints(grid, footprint, pose, route[-1], {})
+    except ValueError as exc:
+        return str(exc)
     return None
 
 
@@ -282,7 +267,7 @@ def select_route(check, pump, footprint, preflight):
                     action_name = prefix + "_action.json"
                     attempt["action_result"] = action_name
                     try:
-                        route, _ = validate_path(row, grid, footprint)
+                        route = validate_path(row, grid)
                     finally:
                         planner.json_file(check.evidence / action_name, row)
                 except GoalRefused as exc:
@@ -296,9 +281,9 @@ def select_route(check, pump, footprint, preflight):
                     record(journal, attempt)
 
                 preview = check.evidence / "reviewed_path.svg"
-                planner.render(preview, grid, None, route, "VALIDATED", live=True, robot=start, goal=goal,
+                planner.render(preview, grid, None, route, "NAV2 PLAN", live=True, robot=start, goal=goal,
                                title="SIE Step 77.4 · Operator route review")
-                print(f"Validated Nav2 path: {preview} ({row['path_length_m']:.3f} m)", flush=True)
+                print(f"Nav2 path for review: {preview} ({row['path_length_m']:.3f} m)", flush=True)
                 decision = read_operator(pump, "Review the route. Clear the full test area, including obstacles "
                                          "below the LD19 plane, and keep the independent traction cutoff in reach. "
                                          "Type DRIVE to authorize this route, RETRY to select again, or CANCEL.")
