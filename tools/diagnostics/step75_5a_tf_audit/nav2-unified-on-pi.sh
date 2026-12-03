@@ -16,9 +16,10 @@ if systemctl is-active --quiet serial-getty@ttyAMA0.service; then
 fi
 
 mode="${1:-nav2-unified-motor-off}"
+trace_flag=()
 case "$mode" in
   nav2-unified-motor-off) prefix=step77_3_nav2; flag=--traction-power-disconnected ;;
-  nav2-supervised-motion) prefix=step77_4_nav2; flag=--supervised-nav2-motion; test -t 0 ;;
+  nav2-supervised-motion|nav2-traction-trace) prefix=step77_4_nav2; flag=--supervised-nav2-motion; test -t 0 ;;
   *) exit 2 ;;
 esac
 root="$HOME/.local/state/sie/evidence"
@@ -31,7 +32,11 @@ cmake -S "$audit" -B "$stage/build-tf-audit" 2>&1 | tee "$evidence/tf-audit-conf
 cmake --build "$stage/build-tf-audit" --target sie_tf_receipts --parallel 2 2>&1 |
   tee "$evidence/tf-audit-build.log"
 
-if [[ "$mode" == nav2-supervised-motion ]]; then
+if [[ "$mode" == nav2-traction-trace ]]; then
+  trace_flag=(--traction-trace)
+fi
+
+if [[ "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace ]]; then
   if (cmake -S "$audit" -B "$stage/build-nav2-trace" -DSIE_NAV2_PUBLICATION_TRACE=ON &&
       cmake --build "$stage/build-nav2-trace" --target sie_nav2_publication_trace --parallel 2) 2>&1 |
       tee "$evidence/nav2-publication-trace-build.log"; then
@@ -51,4 +56,4 @@ if [[ "$mode" == nav2-unified-motor-off ]]; then
 fi
 cd "$stage"
 exec /usr/bin/python3 -m tools.diagnostics.step77_3_nav2 "$evidence" \
-  "$stage/build-tf-audit/sie_tf_receipts" "$flag"
+  "$stage/build-tf-audit/sie_tf_receipts" "$flag" "${trace_flag[@]}"

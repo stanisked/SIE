@@ -29,3 +29,13 @@ def test_trace_reader_preserves_disarmed_requirement_refusal():
     session = SimpleNamespace(request=lambda *args: (409, {"reason": "TRACTION_TRACE_READ_REQUIRES_DISARMED_STABLE_STATE"}))
     with pytest.raises(ValueError, match="TRACTION_TRACE_REFUSED:409"):
         read_trace(session, StringIO())
+
+
+def test_trace_reader_rejects_a_different_boot_before_recording():
+    reply = {"version": 1, "boot_session_id": "unexpected", "oldest": "1",
+             "next": "2", "cursor": "1", "record": {"epoch": 3}}
+    session = SimpleNamespace(request=lambda *args: (200, reply))
+    journal = StringIO()
+    with pytest.raises(ValueError, match="TRACTION_TRACE_BOOT_MISMATCH"):
+        read_trace(session, journal, expected_boot="expected")
+    assert not journal.getvalue()

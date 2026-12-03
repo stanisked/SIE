@@ -219,6 +219,8 @@ separate ESP32 monotonic microsecond fields. Synchronization status
 reports the enabled path-error correction and the trace carries the
 signed path error.
 
+For integrated extraction, upload, rollback and the two-goal retention assessment, see the [Step 77.6 deployment runbook](../diagnostics/esp32_traction_trace_deployment_step77_6.md).
+
 Use the read-only tool only after a separately authorized run has
 ended and released the UART, without resetting the controller.
 

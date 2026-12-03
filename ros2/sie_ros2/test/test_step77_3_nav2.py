@@ -209,3 +209,35 @@ def test_spatial_trace_preserves_tf_header_and_numeric_values():
     assert fields["stamp_ns"] == 15_000_000_123 and fields["receipt_monotonic_ns"] == 42
     assert tuple(fields["translation_m"]) == (-.3, 0., 0.)
     assert tuple(fields["rotation_xyzw"]) == (0., 0., .6, .8)
+
+
+@pytest.mark.parametrize(("stop", "devices", "reason"), [
+    (False, {str(live.PORT): []}, "STOP_UNVERIFIED"),
+    (True, {}, "UART_RELEASE_UNVERIFIED"),
+    (True, {str(live.PORT): [123]}, "UART_RELEASE_UNVERIFIED"),
+])
+def test_traction_trace_waits_for_stop_and_release(monkeypatch, tmp_path, stop, devices, reason):
+    from tools.diagnostics.step76 import read_traction_trace
+
+    monkeypatch.setattr(read_traction_trace, "extract_trace", lambda *_: pytest.fail("UART read reached"))
+    report = {"cleanup_stop_observed": stop, "device_owners_after_shutdown": devices, "boot_session_id": "boot"}
+    assert live.extract_after_stop(tmp_path, report) == {"result": "SKIPPED", "reason": reason}
+
+
+def test_traction_trace_reads_under_the_session_boot_after_uart_release(monkeypatch, tmp_path):
+    from tools.diagnostics.step76 import read_traction_trace
+
+    port = tmp_path / "uart"
+    port.touch()
+    monkeypatch.setattr(live, "PORT", port)
+
+    def extract(evidence, device, *, expected_boot):
+        assert (evidence, device, expected_boot) == (tmp_path, port, "boot")
+        return {"records": 384, "overwritten": 4}
+
+    monkeypatch.setattr(read_traction_trace, "extract_trace", extract)
+    monkeypatch.setattr(live.uart, "owners", lambda _: [])
+    report = {"cleanup_stop_observed": True, "device_owners_after_shutdown": {str(port): []},
+              "boot_session_id": "boot"}
+    assert live.extract_after_stop(tmp_path, report) == {
+        "result": "INCOMPLETE", "records": 384, "overwritten": 4, "uart_owners_after_read": []}

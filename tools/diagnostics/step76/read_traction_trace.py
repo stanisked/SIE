@@ -8,7 +8,7 @@ import tempfile
 from .motor_off_v16 import PORT, STATE_DIR, Session, record, require, uart
 
 
-def read_trace(session, journal):
+def read_trace(session, journal, *, expected_boot=None):
     cursor = 0
     bounds = None
     boot = None
@@ -22,6 +22,7 @@ def read_trace(session, journal):
         if bounds is None:
             bounds = oldest, end
             boot = row["boot_session_id"]
+            require(expected_boot is None or boot == expected_boot, "TRACTION_TRACE_BOOT_MISMATCH")
         require((oldest, end) == bounds and row["boot_session_id"] == boot, "TRACTION_TRACE_CHANGED")
         if current == end:
             require(row["record"] is None, "TRACTION_TRACE_TRAILING_RECORD")
@@ -32,6 +33,13 @@ def read_trace(session, journal):
         cursor = current + 1
 
 
+def extract_trace(evidence, port, *, expected_boot=None):
+    with (evidence / "traction_trace_uart_attempts.jsonl").open("x") as attempts, \
+         (evidence / "traction_trace.jsonl").open("x") as journal:
+        with uart.open_uart(port, STATE_DIR) as fd:
+            return read_trace(Session(fd, attempts), journal, expected_boot=expected_boot)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=Path, default=PORT)
@@ -40,14 +48,11 @@ def main():
     state.mkdir(parents=True, exist_ok=True)
     evidence = Path(tempfile.mkdtemp(prefix="step77_6_traction.", dir=state))
     print(evidence, flush=True)
-    with (evidence / "uart_attempts.jsonl").open("x") as attempts, \
-         (evidence / "traction_trace.jsonl").open("x") as journal:
-        with uart.open_uart(args.port, STATE_DIR) as fd:
-            summary = read_trace(Session(fd, attempts), journal)
+    summary = extract_trace(evidence, args.port)
     with (evidence / "qualification.json").open("x") as output:
         record(output, summary)
     with (evidence / "SHA256SUMS.txt").open("x") as manifest:
-        for name in ("qualification.json", "traction_trace.jsonl", "uart_attempts.jsonl"):
+        for name in ("qualification.json", "traction_trace.jsonl", "traction_trace_uart_attempts.jsonl"):
             digest = hashlib.sha256((evidence / name).read_bytes()).hexdigest()
             manifest.write(f"{digest}  {name}\n")
 

@@ -421,7 +421,31 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         check.remember_tf_endpoints(topic)
 
 
-def run(evidence, native, *, traction_power_disconnected, supervised=False):
+def extract_after_stop(evidence, report):
+    from .step76.read_traction_trace import extract_trace
+
+    devices = report.get("device_owners_after_shutdown", {})
+    boot = report.get("boot_session_id")
+    if report.get("cleanup_stop_observed") is not True:
+        return {"result": "SKIPPED", "reason": "STOP_UNVERIFIED"}
+    if str(PORT) not in devices or devices[str(PORT)]:
+        return {"result": "SKIPPED", "reason": "UART_RELEASE_UNVERIFIED"}
+    if not boot:
+        return {"result": "SKIPPED", "reason": "BOOT_UNVERIFIED"}
+    try:
+        summary = extract_trace(evidence, PORT, expected_boot=boot)
+        owners = sorted(uart.owners(PORT.resolve(strict=True)))
+        result = "PASS"
+        if owners:
+            result = "FAIL"
+        elif not summary["records"] or summary["overwritten"]:
+            result = "INCOMPLETE"
+        return {"result": result, **summary, "uart_owners_after_read": owners}
+    except Exception as exc:
+        return {"result": "FAIL", "reason": f"{type(exc).__name__}:{exc}"}
+
+
+def run(evidence, native, *, traction_power_disconnected, supervised=False, traction_trace=False):
     require(traction_power_disconnected != supervised, "TRACTION_POWER_DISCONNECT_NOT_CONFIRMED")
     report = {"result": "BLOCKED", "evidence": str(evidence), "navigation_admitted": False,
               "powered_motion_authorized": False, "supervised_physical_trial": supervised,
@@ -527,6 +551,8 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False):
     if supervised and (evidence / "uart_attempts.jsonl").is_file():
         with (evidence / "uart_attempts.jsonl").open() as journal:
             report["uart_operations"] = dict(Counter(json.loads(line)["operation"] for line in journal))
+    if traction_trace:
+        report["traction_trace"] = extract_after_stop(evidence, report)
     slam.json_file(evidence / "qualification.json", report)
     files = sorted(path for path in evidence.rglob("*") if path.is_file() and path.name != "SHA256SUMS.txt")
     (evidence / "SHA256SUMS.txt").write_text(
@@ -542,7 +568,10 @@ def main():
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--traction-power-disconnected", action="store_true")
     mode.add_argument("--supervised-nav2-motion", action="store_true")
+    parser.add_argument("--traction-trace", action="store_true")
     args = parser.parse_args()
+    if args.traction_trace and not args.supervised_nav2_motion:
+        parser.error("--traction-trace requires --supervised-nav2-motion")
     require(os.environ.get("ROS_DISTRO") == "jazzy", "ROS_JAZZY_REQUIRED")
 
     def terminate(signum, _):
@@ -551,7 +580,8 @@ def main():
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, terminate)
     return run(args.evidence.resolve(strict=True), args.native_tf_audit.resolve(strict=True),
-               traction_power_disconnected=args.traction_power_disconnected, supervised=args.supervised_nav2_motion)
+               traction_power_disconnected=args.traction_power_disconnected, supervised=args.supervised_nav2_motion,
+               traction_trace=args.traction_trace)
 
 
 if __name__ == "__main__":
