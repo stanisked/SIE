@@ -566,6 +566,10 @@ class ContinuousWheelControl {
         fault = "WHEEL_PROGRESS_MISSING";
         return {PinMode::BRAKE, 0};
       }
+      // Reuse the loaded profile's per-wheel rolling PWM while drive is requested.
+      // Overspeed below still removes drive entirely when necessary.
+      const int rolling_pwm = cal.rolling_min_pwm < profile.maximum_pwm
+          ? cal.rolling_min_pwm : profile.maximum_pwm;
       if (profile.smooth_velocity && !recovering) {
         if (!smooth_valid) {
           smooth_pwm = last_drive_pwm;
@@ -589,7 +593,7 @@ class ContinuousWheelControl {
                 (error > 0.f ? step : -step);
 
             smooth_pwm = static_cast<int>(
-                clamp(next, 0.f, profile.maximum_pwm));
+                clamp(next, rolling_pwm, profile.maximum_pwm));
           }
         }
       }
@@ -622,7 +626,8 @@ class ContinuousWheelControl {
         recovery_ms = recovery_ramp_ms = now;
         recovery_progress = 0;
         const int start = turn ? profile.turn_start_pwm : profile.start_pwm;
-        recovery_pwm = last_drive_pwm > start ? last_drive_pwm : start;
+        const int seed = profile.smooth_velocity ? rolling_pwm : start;
+        recovery_pwm = last_drive_pwm > seed ? last_drive_pwm : seed;
       }
       if (recovering) {
         // Reuse the measured ramp. Hold effort while signed progress is
@@ -642,12 +647,7 @@ class ContinuousWheelControl {
           smooth_valid = true;
         }
 
-        if (smooth_pwm == 0) {
-          traction = Traction::COASTING;
-          return {};
-        }
-
-        last_drive_pwm = smooth_pwm;
+        last_drive_pwm = smooth_pwm < rolling_pwm ? rolling_pwm : smooth_pwm;
         return {PinMode::DRIVE, direction * last_drive_pwm};
       }
 

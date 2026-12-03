@@ -33,7 +33,7 @@ def core(tmp_path_factory):
 
 @pytest.mark.parametrize("case", ["signs", "stop", "watchdog", "faults", "relocation", "telemetry",
                                   "loaded", "loaded_protection", "rate_guard", "stop_settle_retry",
-                                  "adaptive_velocity", "smooth_velocity", "traction_trace"])
+                                  "adaptive_velocity", "smooth_velocity", "low_speed_approach", "traction_trace"])
 def test_wheel_core(core, case):
     subprocess.run([core, case], check=True, timeout=5)
 

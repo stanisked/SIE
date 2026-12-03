@@ -877,6 +877,64 @@ void smooth_velocity_control() {
   }
 }
 
+// All accepted CVEL wheel targets from ClPASt, in sequence order.
+// Encoder inputs below are controlled stimuli, with a near-stall on the left.
+void low_speed_approach() {
+  auto profile = loaded;
+  profile.start_pwm = 210;
+  profile.smooth_velocity = true;
+  Rig rig(&profile);
+  rig.powered_output = true;
+  rig.enter();
+  rig.arm();
+
+  const int targets[][2] = {
+      {233, 271}, {233, 271}, {232, 271}, {232, 271}, {233, 271}, {235, 269},
+      {235, 269}, {235, 269}, {232, 272}, {237, 267}, {237, 267}, {245, 259},
+      {251, 253}, {251, 253}, {255, 249}, {260, 244}, {237, 208}, {237, 208},
+      {229, 179}, {214, 163}, {214, 163}, {199, 152}, {185, 137}, {174, 128},
+      {174, 128}, {167, 120}, {160, 114}, {160, 114}, {155, 108}, {151, 104},
+      {149, 102}, {149, 102}, {146, 101}, {144, 98}, {144, 98}, {140, 94},
+      {129, 88}, {119, 81}, {119, 81}, {106, 74}, {96, 66}, {96, 66},
+      {89, 61}, {84, 57}, {84, 57}, {84, 57}, {84, 57}, {90, 51},
+      {90, 51}, {94, 47},
+  };
+  bool left_recovered = false;
+  bool left_recovery_seen = false;
+  int previous_left_pwm = 0;
+  for (int i = 0; i < 50; ++i) {
+    rig.targets(targets[i][0], targets[i][1]);
+    // Use 80 ms command slots. After the slow approach begins, two zero
+    // windows challenge recovery, followed by resumed signed progress.
+    for (int tick = 0; tick < 4; ++tick) {
+      const int right = (targets[i][0] + 25) / 50;
+      const int left = i >= 42 && i <= 43 ? 0 : (targets[i][1] + 25) / 50;
+      rig.tick(20, right, left);
+      const auto output = rig.drive.output();
+      const auto trace = rig.drive.tractionTraceState();
+      assert(rig.drive.mode() == Mode::ARMED);
+      if (i == 0 && tick == 0) {
+        assert(output.right.pwm == 210 && output.left.pwm == 210);
+      }
+      if (output.left.mode == Pins::DRIVE && trace.left.traction != 1) {
+        assert(output.left.pwm >= profile.left.rolling_min_pwm);
+      }
+      if (output.right.mode == Pins::DRIVE && trace.right.traction != 1) {
+        assert(output.right.pwm >= profile.right.rolling_min_pwm);
+      }
+      if (trace.left.recovering && !left_recovery_seen) {
+        assert(output.left.pwm <= previous_left_pwm + profile.ramp_step_pwm);
+        left_recovery_seen = true;
+      }
+      if (i > 43 && left_recovery_seen && !trace.left.recovering) left_recovered = true;
+      if (output.left.mode == Pins::DRIVE) previous_left_pwm = output.left.pwm;
+    }
+  }
+  assert(left_recovery_seen && left_recovered);
+  rig.drive.priorityStop(rig.now);
+  rig.checkBrake("STOP_REQUESTED");
+}
+
 void traction_trace() {
   auto profile = loaded;
   profile.start_pwm = 210;
@@ -960,6 +1018,7 @@ int main(int argc, char **argv) {
   else if (std::strcmp(test, "stop_settle_retry") == 0) stop_settle_retry();
   else if (std::strcmp(test, "adaptive_velocity") == 0) adaptive_velocity();
   else if (std::strcmp(test, "smooth_velocity") == 0) smooth_velocity_control();
+  else if (std::strcmp(test, "low_speed_approach") == 0) low_speed_approach();
   else if (std::strcmp(test, "traction_trace") == 0) traction_trace();
   else return 2;
 }
