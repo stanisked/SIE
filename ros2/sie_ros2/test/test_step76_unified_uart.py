@@ -186,7 +186,7 @@ def test_latest_pending_and_preempting_stop(monkeypatch):
     assert not fx.owner.offer(fx.velocity())
 
 
-@pytest.mark.parametrize("interrupt", ["timeout", "new_boot", "old_epoch", "continuity", "wrong_thread"])
+@pytest.mark.parametrize("interrupt", ["timeout", "new_boot", "old_epoch", "wrong_thread"])
 def test_failed_transport_never_reissues_target(monkeypatch, interrupt):
     fx = Fixture(monkeypatch)
     fx.warm()
@@ -218,8 +218,6 @@ def test_failed_transport_never_reissues_target(monkeypatch, interrupt):
         fx.device.epoch += 1
         fx.device.advance(.003)
         assert fx.owner.offer(fx.velocity())
-    else:
-        fx.device.samples += 1
     fx.device.advance(.09)
     with pytest.raises((ValueError, TimeoutError)):
         for _ in range(4):
@@ -233,6 +231,25 @@ def test_failed_transport_never_reissues_target(monkeypatch, interrupt):
     with pytest.raises(ValueError, match="RESUME_AFTER_LINK"):
         fx.owner.step()
     assert len(fx.device.operations) == n
+
+
+def test_single_encoder_gap_stops_and_recovers_without_reissuing_target(monkeypatch):
+    fx = Fixture(monkeypatch)
+    fx.warm()
+    fx.owner.rearm()
+    assert fx.owner.offer(fx.velocity())
+    fx.send()
+    fx.device.samples += 1
+    fx.device.advance(.09)
+    fx.owner.step()
+    assert fx.owner.stop_pending == "ENCODER_ODOMETRY_STALE"
+    fx.owner.step()
+    assert fx.device.operations[-2:] == ["STOP", "CSTATUS_V1"]
+    assert not fx.owner.fatal and not fx.owner.armed and fx.owner.pending is None
+    fx.device.advance(.1)
+    fx.owner.step()
+    assert fx.owner.feedback_ns is not None
+    assert fx.device.operations.count("CVEL_V1") == 1
 
 
 def test_reverse_and_real_overlimit_commands_are_refused(monkeypatch):

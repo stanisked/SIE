@@ -470,3 +470,19 @@ def test_due_encoder_only_yields_to_refresh_with_feedback_margin(monkeypatch, fe
     else:
         owner.step()
         assert fx.device.operations[start:] == ["CVEL_V1", "WHEEL_ENCODERS_V1"]
+
+
+def test_transient_missing_command_endpoint_does_not_extend_or_stop_lease(monkeypatch):
+    fx = Fixture(monkeypatch)
+    assert fx.owner.rearm()
+    fx.command()
+    fx.deliver()
+    before = fx.owner.source_deadline
+    publisher = fx.node.endpoints["/planner_command"].pop()
+    fx.device.advance(.005)
+    fx.command()
+    assert fx.owner.source_deadline == before and not fx.owner.stop_pending
+    assert fx.owner.pending is None
+    fx.node.endpoints["/planner_command"].append(publisher)
+    fx.command()
+    assert fx.owner.pending is not None

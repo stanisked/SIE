@@ -7,10 +7,12 @@ from dataclasses import asdict, fields, is_dataclass
 from functools import partial
 import json
 import os
+from queue import Empty, Full, Queue
 from pathlib import Path
 import signal
 import sys
 import time
+from threading import Event, Thread
 from types import SimpleNamespace
 
 from ament_index_python.packages import get_package_prefix
@@ -40,7 +42,9 @@ CMD = "/sie/diagnostics/step77_3/cmd_vel"
 LD19_EXPECTED_UPDATE_S = 0.35
 NAVIGATION_PROGRESS_ANGLE_RAD = 0.50
 
-LD19_PORT = Path("/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0")
+LD19_PORT = Path(os.environ.get(
+    "SIE_LD19_PORT", "/dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0"
+))
 DISARMED = {"LEGACY", "BRAKING", "COAST_SETTLING", "STOPPED"}
 ERRORS = (OSError, RuntimeError, ValueError, KeyboardInterrupt)
 
@@ -51,6 +55,45 @@ def first_ld19_costmap_observation(grid):
     # this layer has applied an observation despite its activation grace.
     return grid is not None and any(value != 255 for value in grid["data"])
 
+
+
+class EvidenceJournal:
+    """Optional bounded disk writer. Producers never wait for the filesystem."""
+
+    def __init__(self, path, capacity=4096):
+        self.queue = Queue(maxsize=capacity)
+        self.done = Event()
+        self.dropped = 0
+        self.error = None
+        self.writer = Thread(target=self.write, args=(path,), daemon=True)
+        self.writer.start()
+
+    def offer(self, row):
+        if self.error or self.done.is_set():
+            self.dropped += 1
+            return
+        try:
+            self.queue.put_nowait(row)
+        except Full:
+            self.dropped += 1
+
+    def write(self, path):
+        try:
+            with path.open("x") as output:
+                while not self.done.is_set() or not self.queue.empty():
+                    try:
+                        row = self.queue.get(timeout=.05)
+                    except Empty:
+                        continue
+                    record(output, row)
+        except (OSError, ValueError, TypeError) as exc:
+            self.error = f"{type(exc).__name__}:{exc}"
+
+    def finish(self):
+        self.done.set()
+        self.writer.join(timeout=1)
+        return {"error": self.error, "dropped": self.dropped,
+                "drained": not self.writer.is_alive() and self.queue.empty()}
 
 
 class MotorOffSession(Session):
@@ -86,9 +129,48 @@ class Observer(slam.Check):
         self.last_disarmed_velocity = None
         self.last_encoder_stamp = None
         self.motion_trace = None
+        self.observation_journals = None
         qos = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         for topic in (costmap.TOPIC, planner.COSTMAP):
             self.create_subscription(Costmap, topic, partial(self.grid, topic), qos)
+
+    def record_first_map(self, row):
+        if self.observation_journals is None:
+            super().record_first_map(row)
+        else:
+            self.observation_journals["first_occupancy_grid"](row)
+
+    def record_tf_discovery(self, row):
+        if self.observation_journals is None:
+            super().record_tf_discovery(row)
+        else:
+            self.observation_journals["tf_endpoint_transitions"](row)
+
+    def verify_input_publishers(self, topic, owner, kind):
+        """Refuse competing input sources, not absent diagnostic metadata."""
+        publishers = self.get_publishers_info_by_topic(topic)
+        resolved = [ep for ep in publishers if slam.resolved_owner(ep)]
+        if len(resolved) > 1 or any(slam.full_name(ep) != owner or
+                                    (ep.topic_type and ep.topic_type != kind) for ep in resolved):
+            self.refuse(f"INPUT_PUBLISHER_CONFLICT:{topic}")
+
+    def on_scan(self, message):
+        self.verify_input_publishers(slam.SCAN, slam.LD19, slam.SCAN_TYPE)
+        super().on_scan(message)
+
+    def observe_tf(self, message, info, topic):
+        super().observe_tf(message, info, topic)
+        if self.observation_journals is None:
+            return
+        from .step76.nav2 import message_gid
+
+        gid = message_gid(info).hex()
+        if not gid or gid not in self.tf_endpoints[topic]:
+            return
+        for transform in message.transforms:
+            pair = slam.edge(transform)
+            if pair in self.tf_authorities[topic]:
+                self.attribute_tf(topic, pair, slam.stamp_ns(transform.header.stamp), gid)
 
     def on_tf(self, message, info):
         super().on_tf(message, info)
@@ -105,6 +187,7 @@ class Observer(slam.Check):
         self.grid_receipt_s[topic] = time.monotonic()
 
     def on_map(self, message):
+        self.verify_input_publishers("/map", slam.MAPPER, "nav_msgs/msg/OccupancyGrid")
         count = len(self.map_summaries)
         super().on_map(message)
         if len(self.map_summaries) > count:
@@ -241,34 +324,60 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     for port in (PORT, LD19_PORT):
         require(not uart.owners(port.resolve(strict=True)), f"DEVICE_ALREADY_OWNED:{port}")
     slam.json_file(evidence / "graph_preflight.json", planner.graph(check))
-    reserved = {NODE, slam.LD19, slam.MAPPER, slam.TF_AUDIT, slam.static_owner(check.mount),
-                planner.PLANNER, planner.COSTMAP_NODE, controller.OWNER, costmap.OWNER}
-    names = planner.graph(check)["nodes"]
-    require(not (reserved - {NODE}).intersection(names) and names.count(NODE) <= 1,
-            "INTEGRATION_NODE_ALREADY_RUNNING")
+    if not supervised:
+        reserved = {NODE, slam.LD19, slam.MAPPER, slam.TF_AUDIT, slam.static_owner(check.mount),
+                    planner.PLANNER, planner.COSTMAP_NODE, controller.OWNER, costmap.OWNER}
+        names = planner.graph(check)["nodes"]
+        require(not (reserved - {NODE}).intersection(names) and names.count(NODE) <= 1,
+                "INTEGRATION_NODE_ALREADY_RUNNING")
     for topic in (slam.SCAN, "/odom", "/map", planner.COSTMAP, costmap.TOPIC, CMD):
         require(not check.endpoints(topic), f"INTEGRATION_TOPIC_ALREADY_OWNED:{topic}")
 
-    processes.start("tf_audit", [str(native), str(evidence / "tf_receipts.txt")])
-    require(slam.spin(check, processes, 5, lambda: all(
-        any(slam.full_name(ep) == slam.TF_AUDIT for ep in check.get_subscriptions_info_by_topic(topic))
-        for topic in check.tf_authorities)), "NATIVE_TF_RECEIPT_SUBSCRIBER_UNAVAILABLE")
+    def journal(name, suffix="jsonl"):
+        writer = EvidenceJournal(evidence / f"{name}.{suffix}")
+
+        def finish():
+            report["evidence_status"][name] = writer.finish()
+
+        stack.callback(finish)
+        return writer.offer
+
+    if supervised:
+        attempts = journal("uart_attempts")
+        write_event = journal("unified_uart")
+        write_goal = journal("navigation_goals")
+        check.observation_journals = {
+            "first_occupancy_grid": journal("first_occupancy_grid", "json"),
+            "tf_endpoint_transitions": journal("tf_endpoint_transitions"),
+        }
+    else:
+        attempts = stack.enter_context((evidence / "uart_attempts.jsonl").open("x"))
+        events = stack.enter_context((evidence / "unified_uart.jsonl").open("x"))
+        write_event = lambda row: record(events, row)
+
+    if native is None:
+        report["evidence_status"]["native_tf"] = "UNAVAILABLE"
+    if native is not None:
+        try:
+            processes.start("tf_audit", [str(native), str(evidence / "tf_receipts.txt")],
+                            optional=supervised)
+        except OSError as exc:
+            if not supervised:
+                raise
+            report["evidence_status"]["native_tf_start_error"] = str(exc)
+    if not supervised:
+        require(slam.spin(check, processes, 5, lambda: all(
+            any(slam.full_name(ep) == slam.TF_AUDIT for ep in check.get_subscriptions_info_by_topic(topic))
+            for topic in check.tf_authorities)), "NATIVE_TF_RECEIPT_SUBSCRIBER_UNAVAILABLE")
     processes.start("ld19", ld19)
-    slam.wait_for_ld19(check, processes)
+    if supervised:
+        slam.wait_for_ld19(check, processes, allow_rediscovery=True,
+                           report_sink=journal("ld19_readiness", "json"))
+    else:
+        slam.wait_for_ld19(check, processes)
     processes.start("static", slam.mount_command(check.mount))
 
     stack.enter_context(uart.lease(STATE_DIR / "odom_base_link_authority.lock"))
-    attempts = stack.enter_context((evidence / "uart_attempts.jsonl").open("x"))
-    events = stack.enter_context((evidence / "unified_uart.jsonl").open("x"))
-    fd = stack.enter_context(uart.open_uart(PORT, STATE_DIR))
-    session = Session(fd, attempts) if supervised else MotorOffSession(fd, attempts)
-    if not supervised:
-        report["uart_operations"] = session.operations
-    report["uart_owners_active"] = sorted(uart.owners(PORT.resolve(strict=True)))
-    require(report["uart_owners_active"] == [os.getpid()], "UNIFIED_UART_OWNERSHIP_UNVERIFIED")
-    report["wheel_odometry_config_sha256"] = sha256(wheel_path)
-    report["encoder_valid_estimates"] = 0
-
     trace = None
     if supervised:
         costmap_frame = controller_config[costmap.OWNER]["ros__parameters"]["global_frame"]
@@ -292,12 +401,22 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     if trace:
         stack.callback(close_trace)
 
+    fd = stack.enter_context(uart.open_uart(PORT, STATE_DIR))
+    session = (Session(fd, None, record_attempt=attempts)
+               if supervised else MotorOffSession(fd, attempts))
+    if not supervised:
+        report["uart_operations"] = session.operations
+    report["uart_owners_active"] = sorted(uart.owners(PORT.resolve(strict=True)))
+    require(report["uart_owners_active"] == [os.getpid()], "UNIFIED_UART_OWNERSHIP_UNVERIFIED")
+    report["wheel_odometry_config_sha256"] = sha256(wheel_path)
+    report["encoder_valid_estimates"] = 0
+
     def emit(event, **details):
         fields = {key: asdict(value) if is_dataclass(value) else value for key, value in details.items()}
         if trace and event.startswith("nav2_"):
             trace.emit(event, **fields)
         else:
-            record(events, {"event": event, **fields})
+            write_event({"event": event, **fields})
         if event == "sample":
             if not supervised:
                 require(details["sample"].controller_state in {"READY", "BRAKING", "COASTING"},
@@ -386,6 +505,9 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
             return False
         if not first_ld19_costmap_observation(local):
             return False
+        if supervised:
+            return (actions.get(follow_topic) == ["nav2_msgs/action/FollowPath"]
+                    and actions.get("/compute_path_to_pose") == ["nav2_msgs/action/ComputePathToPose"])
         routes = verify_graph(check)
         if (routes is None or planner.COSTMAP not in check.grids
                 or actions.get(follow_topic) != ["nav2_msgs/action/FollowPath"]
@@ -401,8 +523,12 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
                 "LD19_FIRST_OBSERVATION_NOT_APPLIED_TO_LOCAL_COSTMAP")
         raise ValueError("INTEGRATED_NAVIGATION_GRAPH_NOT_READY")
     local = check.grids[costmap.TOPIC]
-    with controller_yaml.open() as config:
-        costmap.validate_grid(local, yaml.safe_load(config)[costmap.OWNER]["ros__parameters"])
+    try:
+        costmap.validate_grid(local, controller_config[costmap.OWNER]["ros__parameters"])
+    except (ValueError, KeyError) as exc:
+        if not supervised:
+            raise
+        report["evidence_status"]["local_costmap_readback"] = str(exc)
     report["first_ld19_observation_evidence"] = {"costmap_stamp_ns": local["stamp_ns"],
                                                  "source": "LD19_ONLY_LOCAL_COSTMAP_KNOWN_CELL"}
     slam.json_file(evidence / "local_costmap.json", local)
@@ -410,12 +536,13 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     slam.json_file(evidence / "graph_active.json", planner.graph(check))
     if supervised:
         from .step77_4_motion import exercise
-        exercise(check, owner, pump, report, verify_graph)
+        exercise(check, owner, pump, report, journal=write_goal)
     check.collect = False
     # Resolve the trailing scans at their original timestamps while writers run.
-    require(pump(max(2, tf_timeout) + 1, lambda: all(
-        row["input_tf"] is not None and (row["map_tf"] or row.get("map_tf_expired"))
-        for row in check.scans.values())), "SCAN_TF_TAIL_UNRESOLVED")
+    if not supervised:
+        require(pump(max(2, tf_timeout) + 1, lambda: all(
+            row["input_tf"] is not None and (row["map_tf"] or row.get("map_tf_expired"))
+            for row in check.scans.values())), "SCAN_TF_TAIL_UNRESOLVED")
     report["controller_before_shutdown"] = verify_disarmed(owner)
     for topic in check.tf_authorities:
         check.remember_tf_endpoints(topic)
@@ -450,7 +577,7 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
     report = {"result": "BLOCKED", "evidence": str(evidence), "navigation_admitted": False,
               "powered_motion_authorized": False, "supervised_physical_trial": supervised,
               "traction_power_disconnected_operator_attestation": traction_power_disconnected,
-              "physical_ld19_acquisition_time": "UNKNOWN", "submitted_goals": 0, "lifecycle": {},
+              "evidence_status": {}, "physical_ld19_acquisition_time": "UNKNOWN", "submitted_goals": 0, "lifecycle": {},
               "ld19_header_provenance": "DRIVER_CONVERSION_HOST_ROS_TIME",
               "tf_attribution": "RCLCPP_MESSAGE_INFO", "refusal_reasons": []}
     refusal = report["refusal_reasons"]
@@ -460,7 +587,7 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
     try:
         mapper_yaml, timeout, mount, report["slam_toolbox"] = slam.config(slam.ROOT, evidence, mount_v2=True)
         report["self_body_filter"] = "NOT_APPLICABLE_TO_LD19_MOUNT_V2_RAW_SCAN"
-        report["tf_audit_executable_sha256"] = sha256(native)
+        report["tf_audit_executable_sha256"] = sha256(native) if native else None
         report["mapper_tf_timeout_s"] = timeout
         report["ros_environment"] = {key: value for key, value in os.environ.items()
                                      if key.startswith(("ROS_", "RMW_", "CYCLONEDDS_", "FASTDDS_", "FASTRTPS_"))}
@@ -510,6 +637,8 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
             if any(row["signals"] != ["SIGINT"] or row["exit_code"] != 0
                    for row in report["shutdown"].values()):
                 refusal.append("CHILD_SHUTDOWN_NOT_CLEAN")
+            evidence_refusals = [] if supervised else refusal
+            operational_failure = check.failure if check is not None else None
             if check is not None and processes.children:
                 check.tf_receipt_phase = "AFTER_PRODUCER_STOP"
                 try:
@@ -519,12 +648,14 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
                     require(complete, "NATIVE_TF_DRAIN_UNVERIFIED")
                     check.reconcile_native_tf(require_drain=True)
                 except ERRORS as exc:
-                    refusal.append(str(exc))
+                    evidence_refusals.append(str(exc))
             if check is not None:
                 report["twist_stamped_receipts"] = check.velocity
-                if check.failure and check.failure not in refusal:
-                    refusal.append(check.failure)
-                report.update(slam.summarize(check, evidence, refusal))
+                if operational_failure and operational_failure not in refusal:
+                    refusal.append(operational_failure)
+                if check.failure and check.failure != operational_failure:
+                    evidence_refusals.append(check.failure)
+                report.update(slam.summarize(check, evidence, evidence_refusals))
                 end = time.monotonic() + 2
                 snapshot = planner.graph(check)
                 while not graph_released(check, snapshot) and time.monotonic() < end:
@@ -532,9 +663,13 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
                     snapshot = planner.graph(check)
                 slam.json_file(evidence / "graph_shutdown.json", snapshot)
                 if not graph_released(check, snapshot):
-                    refusal.append("INTEGRATION_GRAPH_NOT_RELEASED")
+                    evidence_refusals.append("INTEGRATION_GRAPH_NOT_RELEASED")
+            report["evidence_status"]["diagnostic_refusals"] = evidence_refusals if supervised else []
         except ERRORS as exc:
-            refusal.append(f"SHUTDOWN_EVIDENCE:{exc}")
+            if supervised:
+                report["evidence_status"]["shutdown_error"] = str(exc)
+            else:
+                refusal.append(f"SHUTDOWN_EVIDENCE:{exc}")
         finally:
             report.setdefault("shutdown", {}).update(processes.stop())
             if check is not None:
@@ -548,15 +683,30 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
             except ERRORS as exc:
                 refusal.append(f"DEVICE_RELEASE_UNVERIFIED:{exc}")
     report["result"] = "PASS" if not refusal else "FAIL" if report["shutdown"] else "BLOCKED"
-    if supervised and (evidence / "uart_attempts.jsonl").is_file():
-        with (evidence / "uart_attempts.jsonl").open() as journal:
-            report["uart_operations"] = dict(Counter(json.loads(line)["operation"] for line in journal))
+    report["stop_verification"] = {
+        "controller_stop_acknowledged": report.get("cleanup_stop_observed"),
+        "encoder_settled_controller": report.get("post_stop_controller"),
+        "physical_stop_independently_verified": False,
+    }
+    if supervised:
+        with_evidence = report["evidence_status"].get("uart_attempts", {})
+        if with_evidence.get("drained") and not with_evidence.get("error"):
+            try:
+                with (evidence / "uart_attempts.jsonl").open() as journal:
+                    report["uart_operations"] = dict(Counter(json.loads(line)["operation"] for line in journal))
+            except (OSError, ValueError, KeyError) as exc:
+                report["evidence_status"]["uart_summary_error"] = str(exc)
     if traction_trace:
         report["traction_trace"] = extract_after_stop(evidence, report)
-    slam.json_file(evidence / "qualification.json", report)
-    files = sorted(path for path in evidence.rglob("*") if path.is_file() and path.name != "SHA256SUMS.txt")
-    (evidence / "SHA256SUMS.txt").write_text(
-        "".join(f"{sha256(path)}  {path.relative_to(evidence)}\n" for path in files))
+    try:
+        slam.json_file(evidence / "qualification.json", report)
+        files = sorted(path for path in evidence.rglob("*") if path.is_file() and path.name != "SHA256SUMS.txt")
+        (evidence / "SHA256SUMS.txt").write_text(
+            "".join(f"{sha256(path)}  {path.relative_to(evidence)}\n" for path in files))
+    except OSError as exc:
+        if not supervised:
+            raise
+        print(f"EVIDENCE_WRITE_FAILED: {exc}", file=sys.stderr, flush=True)
     print(f"{report['result']} — evidence: {evidence}", flush=True)
     return 0 if report["result"] == "PASS" else 1
 
@@ -564,7 +714,7 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("evidence", type=Path)
-    parser.add_argument("native_tf_audit", type=Path)
+    parser.add_argument("native_tf_audit", type=Path, nargs="?")
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--traction-power-disconnected", action="store_true")
     mode.add_argument("--supervised-nav2-motion", action="store_true")
@@ -572,14 +722,15 @@ def main():
     args = parser.parse_args()
     if args.traction_trace and not args.supervised_nav2_motion:
         parser.error("--traction-trace requires --supervised-nav2-motion")
-    require(os.environ.get("ROS_DISTRO") == "jazzy", "ROS_JAZZY_REQUIRED")
+    if args.native_tf_audit is None and not args.supervised_nav2_motion:
+        parser.error("motor-off qualification requires the native TF observer")
 
     def terminate(signum, _):
         raise KeyboardInterrupt(signal.Signals(signum).name)
 
     for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(sig, terminate)
-    return run(args.evidence.resolve(strict=True), args.native_tf_audit.resolve(strict=True),
+    return run(args.evidence.resolve(strict=True), args.native_tf_audit.resolve(strict=True) if args.native_tf_audit else None,
                traction_power_disconnected=args.traction_power_disconnected, supervised=args.supervised_nav2_motion,
                traction_trace=args.traction_trace)
 

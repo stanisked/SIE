@@ -315,6 +315,16 @@ class UnifiedUart:
         timing = self.timing_check(attempt, self.now())
         update = self.engine.observe(sample, verified_boot=self.boot, timing_refusal=timing)
         self.emit("sample", attempt=attempt, sample=sample, update=update)
+        if update.reason == "SAMPLE_GAP":
+            # The odometry core has rebased without integrating missing data.
+            # A live goal must stop, but idle acquisition can establish a new
+            # fresh baseline for a separately submitted goal.
+            self.feedback_ns = None
+            self.feedback_stationary = False
+            self.totals = None
+            if self.armed or self.transition:
+                self.request_stop("ENCODER_ODOMETRY_STALE")
+            return
         require(update.reason in {"BASELINE", "VALID"}, f"ENCODER_ODOMETRY_{update.reason}")
         self.anchor(sample.sample_monotonic_us * 1000)
         counts = sample.right_total_signed_ticks, sample.left_total_signed_ticks

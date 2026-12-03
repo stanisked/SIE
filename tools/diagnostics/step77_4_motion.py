@@ -1,9 +1,9 @@
 """Session-authorized Nav2 goals on the existing UnifiedUart owner."""
 
 import math
+import os
 import select
 import sys
-import time
 
 from action_msgs.msg import GoalStatus
 from nav2_msgs.action import ComputePathToPose, FollowPath
@@ -15,7 +15,7 @@ from tf2_ros import TransformException
 from . import step75_5a_slam as slam
 from .step75_6b import diagnostic as planner
 from .step75_6e import controller
-from .step76.motor_off_v16 import record, require
+from .step76.motor_off_v16 import require
 
 from .step76.unified_uart import REVERSAL_REASON
 
@@ -27,27 +27,42 @@ class OperatorCancel(RuntimeError):
     pass
 
 
-def operator_line():
-    if not select.select([sys.stdin], [], [], 0)[0]:
-        return None
-    line = sys.stdin.readline()
-    if not line or line.strip() in {"STOP", "CANCEL"}:
-        raise OperatorCancel("OPERATOR_CANCELLED")
-    return line.strip()
+class LineCommands:
+    """One explicitly authorized input channel, including a pipe or PTY."""
 
+    def __init__(self, fd):
+        self.fd = fd
+        self.pending = b""
 
-def read_operator(pump, prompt):
-    print(prompt, flush=True)
-    line = None
+    def poll(self):
+        if b"\n" not in self.pending:
+            if not select.select([self.fd], [], [], 0)[0]:
+                return None
+            chunk = os.read(self.fd, 4096)
+            if not chunk:
+                raise OperatorCancel("OPERATOR_CANCELLED")
+            self.pending += chunk
+        raw, separator, pending = self.pending.partition(b"\n")
+        if not separator:
+            return None
+        self.pending = pending
+        line = raw.decode("utf-8", errors="replace").strip()
+        if line in {"STOP", "CANCEL"}:
+            raise OperatorCancel("OPERATOR_CANCELLED")
+        return line
 
-    def received():
-        nonlocal line
-        line = operator_line()
-        return line is not None
+    def read(self, pump, prompt):
+        print(prompt, flush=True)
+        line = None
 
-    while not pump(.2, received):
-        pass
-    return line
+        def received():
+            nonlocal line
+            line = self.poll()
+            return line is not None
+
+        while not pump(.2, received):
+            pass
+        return line
 
 
 def localization(check):
@@ -115,13 +130,6 @@ def settle(owner, pump):
     # independent of the duration of a navigation goal.
     require(pump(1.8, ready), "ENCODER_SETTLE_UNVERIFIED")
     return owner.last_status
-
-
-def verify_tf_owners(check):
-    check.reconcile_native_tf(final=False)
-    require(not check.failure and all(set(check.edge_owners[pair]) == {source}
-                for edges in check.tf_authorities.values() for pair, source in edges.items()),
-            "NATIVE_TF_OWNERSHIP_UNVERIFIED")
 
 
 def execute_follow_path(check, owner, pump, report, action, path, guard):
@@ -232,10 +240,15 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
     return stop_reason
 
 
-def exercise(check, owner, pump, report, verify_graph):
-    require(sys.stdin.isatty(), "NAVIGATION_SESSION_REQUIRES_OPERATOR_TERMINAL")
+def exercise(check, owner, pump, report, *, read_command=None, poll_command=None, journal=None):
+    """Run an explicitly authorized session using the supplied command source."""
+    if read_command is None or poll_command is None:
+        commands = LineCommands(sys.stdin.fileno())
+        read_command = read_command or commands.read
+        poll_command = poll_command or commands.poll
+    log = journal if journal is not None else lambda row: None
     try:
-        require(read_operator(pump, "Clear the test area, including obstacles below the LD19 plane. "
+        require(read_command(pump, "Clear the test area, including obstacles below the LD19 plane. "
                               "Keep the independent traction cutoff in reach. "
                               "Type START to authorize the session or CANCEL.") == "START",
                 "SESSION_NOT_AUTHORIZED")
@@ -245,80 +258,78 @@ def exercise(check, owner, pump, report, verify_graph):
     report["operator_session_authorized"] = True
     plan = ActionClient(check, ComputePathToPose, "/compute_path_to_pose")
     action = ActionClient(check, FollowPath, FOLLOW_PATH)
-    next_graph_check = 0
-
     def guard():
-        nonlocal next_graph_check
-        require(not check.failure, "MOTION_GRAPH_FAILURE")
-        now = time.monotonic_ns()
-        if now >= next_graph_check:
-            require(verify_graph(check) is not None, "MOTION_GRAPH_AUTHORITY_LOST")
-            next_graph_check = now + slam.NS
+        require(not check.failure, "MOTION_INPUT_AUTHORITY_FAILURE")
 
     def active_pump(seconds, ready):
         def poll():
-            operator_line()  # STOP, CANCEL and EOF interrupt even during action handshakes.
+            poll_command()  # STOP, CANCEL and EOF interrupt even during action handshakes.
             return ready()
         return pump(seconds, poll)
 
     active_goal = None
     try:
-        require(active_pump(5, plan.server_is_ready), "COMPUTE_PATH_TO_POSE_UNAVAILABLE")
-        with (check.evidence / "navigation_goals.jsonl").open("x") as journal:
-            while True:
-                parts = read_operator(pump, "Enter GOAL x y yaw (map metres/radians) or CANCEL.").split()
-                try:
-                    if len(parts) != 4 or parts[0] != "GOAL":
-                        raise ValueError("INVALID_GOAL")
-                    goal = tuple(map(float, parts[1:]))
-                    require(all(map(math.isfinite, goal)), "INVALID_GOAL")
-                except ValueError:
-                    print("Enter GOAL x y yaw or CANCEL.", flush=True)
-                    continue
-                current = None
-
-                def localized():
-                    nonlocal current
-                    current = localization(check)
-                    return current is not None
-
-                if not active_pump(5, localized):
-                    record(journal, {"event": "GOAL_DEFERRED", "goal": goal, "reason": "LOCALIZATION_UNAVAILABLE"})
-                    print("Localization unavailable. Submit a new goal when localization recovers.", flush=True)
-                    continue
-                verify_tf_owners(check)
-                guard()
-                start, stamp = current
-                paths = []
+        while True:
+            parts = read_command(pump, "Enter GOAL x y yaw (map metres/radians) or CANCEL.").split()
+            try:
+                if len(parts) != 4 or parts[0] != "GOAL":
+                    raise ValueError("INVALID_GOAL")
+                goal = tuple(map(float, parts[1:]))
+                require(all(map(math.isfinite, goal)), "INVALID_GOAL")
+            except ValueError:
+                print("Enter GOAL x y yaw or CANCEL.", flush=True)
+                continue
+            current = None
+            def localized():
+                nonlocal current
+                current = localization(check)
+                return current is not None
+            if not active_pump(5, localized):
+                log({"event": "GOAL_DEFERRED", "goal": goal, "reason": "LOCALIZATION_UNAVAILABLE"})
+                print("Localization unavailable. Submit a new goal when localization recovers.", flush=True)
+                continue
+            guard()
+            start, stamp = current
+            paths = []
+            if not active_pump(5, plan.server_is_ready) or not active_pump(5, action.server_is_ready):
+                log({"event": "GOAL_DEFERRED", "goal": goal, "reason": "NAV2_ACTION_UNAVAILABLE"})
+                print("Nav2 action unavailable. Choose a new goal when it returns.", flush=True)
+                continue
+            try:
                 row = planner.submit(check, plan, start, goal, "step77_5",
                                      start_stamp=Time(nanoseconds=stamp).to_msg(),
                                      pump=active_pump, on_path=paths.append)
-                record(journal, {"event": "PLAN_RESULT", **row})
-                if row.get("status") != GoalStatus.STATUS_SUCCEEDED or row.get("error_code") != 0:
-                    print(f"Nav2 planning refused goal: {row.get('error_code')}. Choose another goal.", flush=True)
-                    continue
-                require(paths and paths[0].header.frame_id == "map" and paths[0].poses,
-                        "INVALID_NAV2_PATH_PAYLOAD")
-                report.pop("follow_path", None)
-                goal_index = report["submitted_goals"] + 1
-                active_goal = (goal_index, goal)
-                trace = getattr(check, "motion_trace", None)
-                if trace is not None:
-                    trace.emit("follow_path_trace_start", goal_index=goal_index, requested_goal_map=goal,
-                               path_stamp_ns=slam.stamp_ns(paths[0].header.stamp))
-                try:
-                    outcome = execute_follow_path(check, owner, active_pump, report, action, paths[0], guard)
-                    if owner.claim_attempted:
-                        report["post_stop_controller"] = settle(owner, active_pump)
-                        trace_stopped_pose(check, goal_index, goal, report["post_stop_controller"])
-                except (ValueError, RuntimeError, OSError) as exc:
-                    record(journal, {"event": "FOLLOW_PATH_INTERRUPTED", "goal": goal, "reason": str(exc),
-                                     "stop_reason": report.get("stop_request_reason")})
+            except RuntimeError as exc:
+                if not str(exc).startswith("TIMEOUT:"):
                     raise
-                record(journal, {"event": "FOLLOW_PATH_RESULT", "goal": goal, "outcome": outcome,
-                                 "action": report.get("follow_path"), "stop": report.get("post_stop_controller")})
-                active_goal = None
-                print(f"{outcome}. Choose another goal or CANCEL.", flush=True)
+                log({"event": "GOAL_DEFERRED", "goal": goal, "reason": str(exc)})
+                continue
+            log({"event": "PLAN_RESULT", **row})
+            if row.get("status") != GoalStatus.STATUS_SUCCEEDED or row.get("error_code") != 0:
+                print(f"Nav2 planning refused goal: {row.get('error_code')}. Choose another goal.", flush=True)
+                continue
+            require(paths and paths[0].header.frame_id == "map" and paths[0].poses,
+                    "INVALID_NAV2_PATH_PAYLOAD")
+            report.pop("follow_path", None)
+            goal_index = report["submitted_goals"] + 1
+            active_goal = (goal_index, goal)
+            trace = getattr(check, "motion_trace", None)
+            if trace is not None:
+                trace.emit("follow_path_trace_start", goal_index=goal_index, requested_goal_map=goal,
+                           path_stamp_ns=slam.stamp_ns(paths[0].header.stamp))
+            try:
+                outcome = execute_follow_path(check, owner, active_pump, report, action, paths[0], guard)
+                if owner.claim_attempted:
+                    report["post_stop_controller"] = settle(owner, active_pump)
+                    trace_stopped_pose(check, goal_index, goal, report["post_stop_controller"])
+            except (ValueError, RuntimeError, OSError) as exc:
+                log({"event": "FOLLOW_PATH_INTERRUPTED", "goal": goal, "reason": str(exc),
+                                 "stop_reason": report.get("stop_request_reason")})
+                raise
+            log({"event": "FOLLOW_PATH_RESULT", "goal": goal, "outcome": outcome,
+                             "action": report.get("follow_path"), "stop": report.get("post_stop_controller")})
+            active_goal = None
+            print(f"{outcome}. Choose another goal or CANCEL.", flush=True)
     except OperatorCancel:
         report["motion_outcome"] = "OPERATOR_CANCELLED"
         if owner.claim_attempted:

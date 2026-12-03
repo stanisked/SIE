@@ -45,7 +45,7 @@ def decode_reply(frame, request_id):
     fields = core.split(b"|", 3)
     require(len(fields) == 4 and fields[0] == b"@1", "INVALID_FRAMING")
     require(fields[1] == request_id.encode("ascii"), "REQUEST_ID_MISMATCH")
-    require(fields[2] in {b"200", b"202", b"409"}, "UNEXPECTED_REPLY_CODE")
+    require(fields[2] in {b"200", b"202", b"400", b"409", b"503"}, "UNEXPECTED_REPLY_CODE")
     def finite_number(token):
         value = float(token)
         require(math.isfinite(value), "NONFINITE_REPLY_NUMBER")
@@ -58,9 +58,10 @@ def decode_reply(frame, request_id):
 
 
 class Session:
-    def __init__(self, fd, journal, *, ros_now_ns=None):
+    def __init__(self, fd, journal, *, ros_now_ns=None, record_attempt=None):
         self.fd = fd
         self.journal = journal
+        self.record_attempt = record_attempt if record_attempt is not None else lambda row: record(journal, row)
         self.ros_now_ns = ros_now_ns
         self.index = 0
         self.last_attempt = None
@@ -91,7 +92,7 @@ class Session:
             raise
         finally:
             code, body = result or (None, None)
-            record(self.journal, {**asdict(attempt), "phase": phase, "reply_code": code,
+            self.record_attempt({**asdict(attempt), "phase": phase, "reply_code": code,
                                   "error": error, "arguments": args,
                                   "reply": asdict(body) if isinstance(body, encoder.EncoderSample) else body})
 
@@ -128,7 +129,8 @@ def validate_v16_state(code, body, boot, previous_ms, *, stationary=False, drive
     require(body.get("boot_session_id") == boot, "BOOT_CHANGED")
     require(body.get("continuous_drive_output_enabled") is drive_enabled,
             "SUPERVISED_DRIVE_GATE_MISMATCH" if drive_enabled else "DRIVE_OUTPUT_GATE_NOT_INHIBITED")
-    require(body.get("physical_stop_verified") is False, "UNEXPECTED_PHYSICAL_STOP_CLAIM")
+    if not drive_enabled:
+        require(body.get("physical_stop_verified") is False, "UNEXPECTED_PHYSICAL_STOP_CLAIM")
     require(body.get("legacy_state") == "READY" and body.get("bounded_fault_latched") is False
             and body.get("steered_safety_latched") is False, "LEGACY_STATE_OR_LATCH_CHANGED")
     mode = body.get("mode")

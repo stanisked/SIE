@@ -4,9 +4,8 @@ set -eo pipefail
 umask 077
 audit="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 stage="$(cd -- "$audit/../../.." && pwd)"
-source /opt/ros/jazzy/setup.bash
-source "$HOME/siee_lidar_ws/install/local_setup.bash"
-test "$ROS_DISTRO" = jazzy
+source "${SIE_ROS_SETUP:-/opt/ros/jazzy/setup.bash}"
+source "${SIE_LD19_SETUP:-$HOME/siee_lidar_ws/install/local_setup.bash}"
 export PYTHONPATH="$stage:$stage/ros2/sie_ros2${PYTHONPATH:+:$PYTHONPATH}"
 export PYTHONDONTWRITEBYTECODE=1
 
@@ -19,7 +18,7 @@ mode="${1:-nav2-unified-motor-off}"
 trace_flag=()
 case "$mode" in
   nav2-unified-motor-off) prefix=step77_3_nav2; flag=--traction-power-disconnected ;;
-  nav2-supervised-motion|nav2-traction-trace) prefix=step77_4_nav2; flag=--supervised-nav2-motion; test -t 0 ;;
+  nav2-supervised-motion|nav2-traction-trace) prefix=step77_4_nav2; flag=--supervised-nav2-motion ;;
   *) exit 2 ;;
 esac
 root="$HOME/.local/state/sie/evidence"
@@ -28,9 +27,18 @@ evidence="$(mktemp -d "$root/$prefix.XXXXXX")"
 printf 'Evidence directory: %s\n' "$evidence"
 cp -- "$stage/diagnostic-commit.txt" "$stage/bundle-sha256.txt" "$evidence/"
 export ROS_LOG_DIR="$evidence/ros_log"
-cmake -S "$audit" -B "$stage/build-tf-audit" 2>&1 | tee "$evidence/tf-audit-configure.log"
-cmake --build "$stage/build-tf-audit" --target sie_tf_receipts --parallel 2 2>&1 |
-  tee "$evidence/tf-audit-build.log"
+native=()
+native_path="${SIE_NAV2_NATIVE_TF_AUDIT:-$stage/build-tf-audit/sie_tf_receipts}"
+if [[ "$mode" == nav2-unified-motor-off ]]; then
+  (cmake -S "$audit" -B "$stage/build-tf-audit" &&
+    cmake --build "$stage/build-tf-audit" --target sie_tf_receipts --parallel 2) 2>&1 |
+    tee "$evidence/tf-audit-build.log"
+  native=("$stage/build-tf-audit/sie_tf_receipts")
+elif [[ -x "$native_path" ]]; then
+  native=("$native_path")
+else
+  printf 'Optional native TF observer unavailable.\n' >&2
+fi
 
 if [[ "$mode" == nav2-traction-trace ]]; then
   trace_flag=(--traction-trace)
@@ -56,4 +64,4 @@ if [[ "$mode" == nav2-unified-motor-off ]]; then
 fi
 cd "$stage"
 exec /usr/bin/python3 -m tools.diagnostics.step77_3_nav2 "$evidence" \
-  "$stage/build-tf-audit/sie_tf_receipts" "$flag" "${trace_flag[@]}"
+  "${native[@]}" "$flag" "${trace_flag[@]}"

@@ -241,3 +241,45 @@ def test_traction_trace_reads_under_the_session_boot_after_uart_release(monkeypa
               "boot_session_id": "boot"}
     assert live.extract_after_stop(tmp_path, report) == {
         "result": "INCOMPLETE", "records": 384, "overwritten": 4, "uart_owners_after_read": []}
+
+
+def test_failed_journal_does_not_interrupt_stop(monkeypatch, tmp_path):
+    device = Device()
+    device.build = wire.uart.V16_SUPERVISED_BUILD
+    device.mode = "STOPPED"
+    monkeypatch.setattr(wire.uart, "exchange_frame", device.exchange)
+    failed = live.EvidenceJournal(tmp_path / "missing" / "uart.jsonl")
+    failed.writer.join(timeout=1)
+    session = wire.Session(100, None, record_attempt=failed.offer)
+    assert session.request("cleanup", "STOP")[1]["basis"] == "CONTINUOUS_STOP_REQUEST"
+    assert device.operations == ["STOP"]
+    outcome = failed.finish()
+    assert "FileNotFoundError" in outcome["error"] and outcome["dropped"] == 1
+
+
+def test_optional_native_observer_exit_is_not_a_control_failure(tmp_path):
+    processes = live.slam.Processes(tmp_path)
+    processes.children = [("tf_audit", SimpleNamespace(poll=lambda: 1))]
+    processes.optional.add("tf_audit")
+    processes.check()
+    processes.children.append(("controller", SimpleNamespace(poll=lambda: 1, returncode=1)))
+    with pytest.raises(RuntimeError, match="CONTROLLER_EXITED"):
+        processes.check()
+
+
+def test_extra_static_transform_is_not_a_mount_mismatch():
+    def transform(parent, child):
+        value = TransformStamped()
+        value.header.frame_id = parent
+        value.child_frame_id = child
+        value.transform.rotation.w = 1.
+        return value
+
+    mount = transform("base_link", "ld19_sensor")
+    mount.transform.translation.x = -.225
+    mount.transform.translation.z = .430
+    owner = SimpleNamespace(observe_tf=lambda *args: None,
+                            mount={"translation_xyz_m": [-.225, 0., .430]},
+                            refuse=lambda reason: pytest.fail(reason))
+    live.slam.Check.on_static(owner, SimpleNamespace(
+        transforms=[mount, transform("base_link", "camera")]), {})

@@ -163,7 +163,10 @@ def test_compute_path_preserves_planner_payload_and_pumps_uart():
 
 
 def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(monkeypatch, tmp_path):
-    check = SimpleNamespace(evidence=tmp_path, failure=None)
+    check = SimpleNamespace(
+        evidence=tmp_path, failure=None, edge_owners={("base_link", "ld19_sensor"): []},
+        reconcile_native_tf=lambda **_: pytest.fail("GOAL depended on an audit journal"),
+    )
     owner = SimpleNamespace(claim_attempted=False)
     report = {"submitted_goals": 0}
     inputs = iter(["START", "GOAL 0.4 0 0", "GOAL 0.5 0 0", "GOAL 0.6 0 0", "GOAL 2 0 0"])
@@ -195,21 +198,18 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
         report.update(priority_stop_verified=True, follow_path={"status": 6})
         return "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT" if len(followed) == 1 else "FOLLOW_PATH_SUCCEEDED"
 
-    monkeypatch.setattr(motion.sys, "stdin", SimpleNamespace(isatty=lambda: True))
-    monkeypatch.setattr(motion, "read_operator", prompt)
-    monkeypatch.setattr(motion, "operator_line", lambda: None)
     monkeypatch.setattr(motion, "ActionClient", client)
-    monkeypatch.setattr(motion, "verify_tf_owners", lambda _: None)
     poses = iter([None, ((0., 0., 0.), 123), ((0., 0., 0.), 124), ((0., 0., 0.), 125)])
     monkeypatch.setattr(motion, "localization", lambda _: next(poses))
     monkeypatch.setattr(motion.planner, "submit", submit)
     monkeypatch.setattr(motion, "execute_follow_path", follow)
     monkeypatch.setattr(motion, "settle", lambda *_: {"mode": "STOPPED"})
 
-    motion.exercise(check, owner, lambda seconds, ready: ready(), report, lambda _: {})
+    rows = []
+    motion.exercise(check, owner, lambda seconds, ready: ready(), report,
+                    read_command=prompt, poll_command=lambda: None, journal=rows.append)
     assert report["operator_session_authorized"] and report["motion_outcome"] == "OPERATOR_CANCELLED"
     assert len(planned) == 3 and len(followed) == 2 and len(clients) == len(destroyed) == 2
-    rows = [json.loads(line) for line in (tmp_path / "navigation_goals.jsonl").read_text().splitlines()]
     assert rows[0]["event"] == "GOAL_DEFERRED"
     assert [row["outcome"] for row in rows if row["event"] == "FOLLOW_PATH_RESULT"] == [
         "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT", "FOLLOW_PATH_SUCCEEDED"]
@@ -240,3 +240,19 @@ def test_stopped_pose_trace_preserves_lookup_stamps_and_reports_missing_frame():
     assert fields["poses"]["odom"]["position_m"][0] == .42
     assert "unavailable" in fields["poses"]["map"]
     assert calls == [("odom", "base_link", 123), ("map", "base_link", 123), ("map", "base_link", 0)]
+
+
+def test_pipe_operator_source_retains_explicit_start_and_cancel():
+    import os
+
+    reader, writer = os.pipe()
+    try:
+        os.write(writer, b"START\nGOAL 0.6 0 0\nCANCEL\n")
+        commands = motion.LineCommands(reader)
+        assert commands.poll() == "START"
+        assert commands.poll() == "GOAL 0.6 0 0"
+        with pytest.raises(motion.OperatorCancel):
+            commands.poll()
+    finally:
+        os.close(writer)
+        os.close(reader)

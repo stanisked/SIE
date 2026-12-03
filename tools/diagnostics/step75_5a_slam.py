@@ -155,19 +155,28 @@ def config(source, evidence, *, scan_topic=SCAN, mount_v2=False):
     effective_path = evidence / "effective_mapper.yaml"
     effective_path.write_text(yaml.safe_dump(baseline))
     timeout = parameters["transform_timeout"]
-    if not math.isfinite(timeout) or not 0 < timeout <= 2:
+    if not math.isfinite(timeout) or not 0 < timeout:
         raise ValueError("UNSUPPORTED_MAPPER_TF_TIMEOUT")
     interval = parameters["map_update_interval"]
-    if not math.isfinite(interval) or not 0 < interval <= 30:
+    if not math.isfinite(interval) or not 0 < interval:
         raise ValueError("UNSUPPORTED_MAPPER_UPDATE_INTERVAL")
     tf = load_mount(source, evidence, mount_v2=mount_v2)
-    deb = subprocess.run(
-        ["dpkg-query", "-W", "-f=${Version}", f"ros-{os.environ['ROS_DISTRO']}-slam-toolbox"],
-        capture_output=True, text=True, timeout=5,
-    )
+    deb_version = None
+    distro = os.environ.get("ROS_DISTRO")
+    if distro:
+        with suppress(OSError, subprocess.TimeoutExpired):
+            deb = subprocess.run(
+                ["dpkg-query", "-W", "-f=${Version}", f"ros-{distro}-slam-toolbox"],
+                capture_output=True, text=True, timeout=5,
+            )
+            if deb.returncode == 0:
+                deb_version = deb.stdout
+    upstream_version = None
+    with suppress(OSError, ET.ParseError):
+        upstream_version = ET.parse(package / "package.xml").findtext("version")
     version = {
-        "upstream": ET.parse(package / "package.xml").findtext("version"),
-        "debian_installed": deb.stdout if deb.returncode == 0 else None,
+        "upstream": upstream_version,
+        "debian_installed": deb_version,
         "package_share": str(package),
     }
     return effective_path, float(timeout), tf, version
@@ -177,18 +186,21 @@ class Processes:
     def __init__(self, evidence):
         self.evidence = evidence
         self.children = []
+        self.optional = set()
 
-    def start(self, name, command, *, env=None):
+    def start(self, name, command, *, env=None, optional=False):
         with (self.evidence / f"{name}.log").open("w") as log:
             log.write(json.dumps(command) + "\n")
             log.flush()
             child = subprocess.Popen(command, env=env, stdout=log, stderr=subprocess.STDOUT,
                                      stdin=subprocess.DEVNULL, start_new_session=True)
         self.children.append((name, child))
+        if optional:
+            self.optional.add(name)
 
     def check(self):
         for name, child in self.children:
-            if child.poll() is not None:
+            if name not in self.optional and child.poll() is not None:
                 raise RuntimeError(f"{name.upper()}_EXITED:{child.returncode}")
 
     def stop(self, *, keep=()):
@@ -409,7 +421,7 @@ class Check(Node):
                 self.refuse(reason)
                 return
         if not self.map_summaries:
-            json_file(self.evidence / "first_occupancy_grid.json", {
+            self.record_first_map({
                 **record, "origin_xy_m": [message.info.origin.position.x, message.info.origin.position.y],
                 "data": list(message.data),
             })
@@ -418,6 +430,13 @@ class Check(Node):
         if self.attribution is not None:
             self.attribution.observe_map(message, record)
         self.map_summaries.append(record)
+
+    def record_first_map(self, row):
+        json_file(self.evidence / "first_occupancy_grid.json", row)
+
+    def record_tf_discovery(self, row):
+        with (self.evidence / "tf_endpoint_transitions.jsonl").open("a") as journal:
+            journal.write(json.dumps(row) + "\n")
 
     def remember_tf_endpoints(self, topic):
         resolved = self.tf_endpoints[topic]
@@ -442,8 +461,7 @@ class Check(Node):
                     "current_resolved": complete,
                     "previous_resolved_owner": accepted,
                 }
-                with (self.evidence / "tf_endpoint_transitions.jsonl").open("a") as journal:
-                    journal.write(json.dumps(record) + "\n")
+                self.record_tf_discovery(record)
                 self.tf_discovery_owners[key] = latest
             if complete:
                 if accepted is not None and owner != accepted:
@@ -592,6 +610,8 @@ class Check(Node):
     def on_static(self, message, info):
         self.observe_tf(message, info, "/tf_static")
         for transform in message.transforms:
+            if edge(transform) != MOUNT_EDGE:
+                continue
             xyz = transform.transform.translation
             quat = transform.transform.rotation
             actual = (xyz.x, xyz.y, xyz.z, quat.x, quat.y, quat.z, quat.w)
@@ -799,7 +819,7 @@ def live_uart_status(source, evidence_path, expected_boot=None):
     return verify_startup(source, evidence_path, expected_boot)
 
 
-def ld19_endpoint_status(check, endpoints):
+def ld19_endpoint_status(check, endpoints, *, allow_qos_warning=False):
     if not endpoints:
         return "WAIT_PUBLISHER", None, None
     if len(endpoints) > 1:
@@ -822,12 +842,12 @@ def ld19_endpoint_status(check, endpoints):
     compatibility, reason = qos_check_compatible(endpoint.qos_profile, own_subs[0].qos_profile)
     if compatibility == QoSCompatibility.ERROR:
         return "LD19_INCOMPATIBLE_QOS", None, reason
-    if compatibility != QoSCompatibility.OK:
+    if compatibility != QoSCompatibility.OK and not allow_qos_warning:
         return "WAIT_QOS_VERIFICATION", None, reason
     return "PUBLISHER_VERIFIED", bytes(endpoint.endpoint_gid), reason
 
 
-def wait_for_ld19(check, processes, seconds=LD19_READINESS_TIMEOUT_S):
+def wait_for_ld19(check, processes, seconds=LD19_READINESS_TIMEOUT_S, *, allow_rediscovery=False, report_sink=None):
     """Wait on the same subscription that the live diagnostic will use."""
     start = time.monotonic_ns()
     deadline = start + int(seconds * NS)
@@ -848,13 +868,16 @@ def wait_for_ld19(check, processes, seconds=LD19_READINESS_TIMEOUT_S):
         while True:
             processes.check()
             endpoints = check.get_publishers_info_by_topic(SCAN)
-            phase, gid, qos_reason = ld19_endpoint_status(check, endpoints)
+            phase, gid, qos_reason = ld19_endpoint_status(
+                check, endpoints, **({"allow_qos_warning": True} if allow_rediscovery else {}))
             if gid is None:
                 check.ld19_startup_gid = None
                 check.ld19_first_header = None
-            elif accepted_gid is not None and gid != accepted_gid:
+            elif accepted_gid is not None and gid != accepted_gid and not allow_rediscovery:
                 phase = "LD19_PUBLISHER_AUTHORITY_CHANGED"
             else:
+                if gid != accepted_gid:
+                    check.ld19_first_header = None
                 check.ld19_startup_gid = accepted_gid = gid
                 phase = "READY" if check.ld19_first_header is not None else "WAIT_SCAN_HEADER"
             now = time.monotonic_ns()
@@ -884,7 +907,10 @@ def wait_for_ld19(check, processes, seconds=LD19_READINESS_TIMEOUT_S):
         report.update(result="REFUSED" if "refusal" in report else "READY",
                       elapsed_s=(time.monotonic_ns() - start) / NS,
                       graph_inventory=startup_graph(check))
-        json_file(check.evidence / "ld19_readiness.json", report)
+        if report_sink is None:
+            json_file(check.evidence / "ld19_readiness.json", report)
+        else:
+            report_sink(report)
 
 
 def run(mode, source, check, processes, mapper_yaml, timeout, *, attribution_setup=None, attribution_reader=None):

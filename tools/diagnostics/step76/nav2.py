@@ -101,7 +101,10 @@ class CommandTrace:
 
     def close(self):
         self.done.set()
-        self.thread.join()
+        self.thread.join(timeout=1)
+        if self.thread.is_alive():
+            self.error = self.error or "TRACE_WRITER_DRAIN_TIMEOUT"
+            return
         if self.socket:
             self.socket.close()
         if self.directory:
@@ -277,6 +280,11 @@ class Nav2UnifiedUart:
             self.refuse("NAV2_ODOMETRY_AUTHORITY_CHANGED")
             return
         endpoints = self.node.get_publishers_info_by_topic(self.command_topic)
+        if (not endpoints or (len(endpoints) == 1 and
+                             endpoints[0].node_name in {"", "_NODE_NAME_UNKNOWN_"})):
+            # An absent discovery entry cannot authenticate a new command.
+            # Preserve the last accepted deadline and let its lease expire.
+            return
         if (len(endpoints) != 1 or endpoint_owner(endpoints[0]) != self.controller
                 or endpoints[0].topic_type != TWIST_STAMPED):
             self.refuse("NAV2_VELOCITY_AUTHORITY_MISMATCH")
