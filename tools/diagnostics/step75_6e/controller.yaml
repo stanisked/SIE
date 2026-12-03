@@ -16,7 +16,7 @@
       movement_time_allowance: 4.0
     goal_checker:
       plugin: nav2_controller::SimpleGoalChecker
-      xy_goal_tolerance: 0.08
+      xy_goal_tolerance: 0.02
       yaw_goal_tolerance: 0.15
       stateful: false
     FollowPath:
@@ -30,5 +30,5 @@
       use_collision_detection: true
       use_cost_regulated_linear_velocity_scaling: false
       min_approach_linear_velocity: 0.07
-      approach_velocity_scaling_dist: 0.25
+      approach_velocity_scaling_dist: 0.15
       use_cancel_deceleration: false
