@@ -1,4 +1,6 @@
 # SIEE — Nav2 + UnifiedUart + Velocity Smooth handoff
+
+**ARCH-014 remediation checkpoint.** The supervised navigation candidate separates optional evidence from goal admission and command execution. STOP, single UART ownership, native obstacle checking and the approved Precision Approach configuration remain. Local software checks passed. Full remediation and live Jazzy verification remain open. [Per-item review, scope and deployment](../diagnostics/arch014_remediation_e204cd5.md)
 Date: 2026-12-02
 
 ## Owner-approved development order
