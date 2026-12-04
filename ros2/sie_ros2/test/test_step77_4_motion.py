@@ -381,3 +381,31 @@ def test_handshake_operator_interrupt_drains_delayed_planner_goal(monkeypatch, c
     finally:
         os.close(reader)
     assert calls == ["accepted", "cancel", "accepted"]
+
+
+def test_worker_fault_invalidates_prior_stop_and_captures_fresh_latch_before_cancel(monkeypatch):
+    calls = []
+    fault = {"mode": "FAULT", "epoch": 80, "reason": "BREAKAWAY_NOT_FOUND", "fault_wheel": "LEFT"}
+    owner = SimpleNamespace(mode="STOPPED", claim_attempted=True,
+                            request_stop=lambda why, **kw: calls.append("stop_requested") or why)
+
+    def step():
+        raise ValueError("ENCODER_ODOMETRY_FAULT_LATCHED")
+
+    def cleanup():
+        calls.append("emergency_stop_and_status")
+        owner.last_status = fault
+        return True
+
+    owner.step, owner.cleanup = step, cleanup
+    action = SimpleNamespace(server_is_ready=lambda: True,
+                             send_goal_async=lambda _: future(SimpleNamespace(accepted=False)))
+    monkeypatch.setattr(motion.planner, "finish_action", lambda *_: (calls.append("action_cleanup") is None, None))
+    report = {"submitted_goals": 5, "priority_stop_verified": True}
+    with pytest.raises(ValueError, match="ENCODER_ODOMETRY_FAULT_LATCHED"):
+        motion.execute_follow_path(SimpleNamespace(), owner, lambda _, ready: ready(),
+                                   report, action, Path(), lambda: None)
+    assert report["submitted_goals"] == 6 and report["priority_stop_verified"] is False
+    assert report["emergency_stop_acknowledged"]
+    assert report["terminal_controller_fault"] == fault
+    assert calls == ["stop_requested", "emergency_stop_and_status", "action_cleanup"]

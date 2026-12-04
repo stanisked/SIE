@@ -191,3 +191,33 @@ def test_physical_trial_map_replay():
     assert mission.report["exploration_progress"]["robot_map_cell"] == (25, 54)
     assert mission.report["exploration_progress"]["robot_cell_occupancy"] == -1
     assert mission.grid.data == first["data"]
+
+
+def test_second_trial_map_replay_diversifies_failed_approach():
+    import math
+    import os
+    from pathlib import Path
+
+    evidence = os.environ.get("SIE_EXPLORATION_SECOND_REPLAY_EVIDENCE")
+    if evidence is None:
+        pytest.skip("set SIE_EXPLORATION_SECOND_REPLAY_EVIDENCE to verified xkavDq evidence")
+    directory = Path(evidence)
+    source = json.loads((directory / "unified_occupancy_grid.json").read_text())
+    with (directory / "navigation_goals.jsonl").open() as stream:
+        selections = [row for line in stream if (row := json.loads(line))["event"] == "EXPLORATION_GOAL_SELECTED"]
+    assert len(selections) == 6
+    current = selections[-1]
+    mission = exploration_mission.ExplorationMission(
+        SimpleNamespace(live_map=source), {}, commands=object(),
+        locate=lambda _: (tuple(current["robot_pose_map"]), current["pose_stamp_ns"]))
+    mission.next_goal()
+    assert mission.revision.hex() == current["map_revision_sha256"]
+    mission.attempted = {tuple(row["goal"][:2]) for row in selections[2:5]}
+    failed = {tuple(row["goal"][:2]) for row in selections[3:5]}
+    mission.failed = failed.copy()
+    mission.last_successful_start = tuple(selections[2]["robot_pose_map"][:2])
+    goal = tuple(map(float, mission.next_goal().split()[1:]))
+    assert min(math.dist(goal[:2], point) for point in failed) > min(
+        math.dist(current["goal"][:2], point) for point in failed)
+    assert mission.grid.cell(*mission.grid.index(*goal[:2])) == 0
+    assert source == mission.grid.source

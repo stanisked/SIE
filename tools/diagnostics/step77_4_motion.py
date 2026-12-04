@@ -221,9 +221,22 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
         # Attempt action cancellation even if the UART stop pathway fails.
         try:
             if owner.claim_attempted:
+                # A failed worker RPC must invalidate the preceding goal's
+                # stop proof before this attempt propagates its exception.
+                report["priority_stop_verified"] = False
                 selected_reason = owner.request_stop(stop_reason, reuse_confirmed=True)
                 report["stop_request_reason"] = selected_reason
-                owner.step()
+                try:
+                    owner.step()
+                except (ValueError, RuntimeError, OSError):
+                    # The normal RPC rejects a failed worker. Its existing
+                    # emergency cleanup path can still issue priority STOP
+                    # and read the latched controller state on the same UART.
+                    report["emergency_stop_acknowledged"] = owner.cleanup()
+                    state = owner.last_status
+                    if state is not None and state["mode"] == "FAULT":
+                        report["terminal_controller_fault"] = state
+                    raise
                 report["priority_stop_verified"] = owner.drive_state() == ("STOPPED", selected_reason)
         finally:
             if stop_reason == "FOLLOW_PATH_INTERRUPTED":

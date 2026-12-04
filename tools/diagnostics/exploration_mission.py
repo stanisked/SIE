@@ -30,6 +30,8 @@ class ExplorationMission:
         self.attempted = set()
         self.failed = set()
         self.inflight = None
+        self.inflight_start = None
+        self.last_successful_start = None
         self.last_status = None
         self.retry_after_stamp = None
         self.goal_map_stamp = None
@@ -78,6 +80,7 @@ class ExplorationMission:
                 self.attempted.clear()
                 self.failed.clear()
                 self.retry_after_stamp = None
+                self.last_successful_start = None
             self.grid = grid
         self.world.observe_navigation(self.grid, self.locate(self.check))
         observation = self.world.navigation
@@ -119,8 +122,12 @@ class ExplorationMission:
             self.attempted.difference_update(self.failed)
             self.failed.clear()
             self.retry_after_stamp = None
+        repeated = self.failed
+        if self.last_successful_start is not None:
+            repeated = repeated | {self.last_successful_start}
         candidate = exploration_goal(observation, progress, self.attempted,
-                                     travel_reference=self.travel_reference, lookahead=self.lookahead)
+                                     travel_reference=self.travel_reference, lookahead=self.lookahead,
+                                     recent_approaches=repeated)
         if candidate is None:
             if self.failed and self.retry_after_stamp is None:
                 self.retry_after_stamp = self.grid.stamp
@@ -129,6 +136,7 @@ class ExplorationMission:
         self.goal_map_stamp = self.grid.stamp
         goal, view = candidate
         self.inflight = goal[:2]
+        self.inflight_start = observation.pose[:2]
         self.attempted.add(self.inflight)
         if self.journal is not None:
             self.journal({"event": "EXPLORATION_GOAL_SELECTED", **self.report["exploration_progress"],
@@ -141,6 +149,8 @@ class ExplorationMission:
 
     def observe_outcome(self, row):
         event = row["event"]
+        if event == "FOLLOW_PATH_RESULT" and row.get("outcome") == "FOLLOW_PATH_SUCCEEDED":
+            self.last_successful_start = self.inflight_start
         if event == "GOAL_DEFERRED" or (
             event == "PLAN_RESULT" and (row.get("status"), row.get("error_code")) != (GoalStatus.STATUS_SUCCEEDED, 0)
         ) or (event == "FOLLOW_PATH_RESULT" and row.get("outcome") != "FOLLOW_PATH_SUCCEEDED"):

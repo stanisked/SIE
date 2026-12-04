@@ -703,11 +703,19 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
                 if binding is not None:
                     owner = worker or binding.owner
                     try:
-                        if report.get("priority_stop_verified") and not owner.armed and not owner.transition:
+                        if (report.get("emergency_stop_acknowledged")
+                                or report.get("priority_stop_verified") and not owner.fatal
+                                and not owner.armed and not owner.transition):
                             report["cleanup_stop_observed"] = True
                         elif owner.claim_attempted:
                             owner.request_stop("OPERATOR_STOP")
-                            require(owner.cleanup(), "CONTINUOUS_CLEANUP_STOP_UNVERIFIED")
+                            stopped = owner.cleanup()
+                            # CSTATUS after priority STOP preserves the firmware
+                            # latch reason. Keep it separate from a settled pose.
+                            state = owner.last_status
+                            if state is not None and state["mode"] == "FAULT":
+                                report["terminal_controller_fault"] = state
+                            require(stopped, "CONTINUOUS_CLEANUP_STOP_UNVERIFIED")
                             report["cleanup_stop_observed"] = True
                         else:
                             report["cleanup_stop_observed"] = "NOT_REQUIRED_WITHOUT_CONTINUOUS_CLAIM"
@@ -800,6 +808,7 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
             "subsystem": "encoder_odometry" if matching_encoder else "navigation_integration",
             "refusals": refusal,
             "measurement": encoder if matching_encoder else None,
+            "controller_fault": report.get("terminal_controller_fault"),
             "cleanup": {"stop": report.get("cleanup_stop_observed"),
                         "processes": report["shutdown"],
                         "device_owners": report.get("device_owners_after_shutdown")},
