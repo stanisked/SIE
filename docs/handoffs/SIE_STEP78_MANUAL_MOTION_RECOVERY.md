@@ -219,3 +219,9 @@ specific retreat or arc maneuvers.
 Graphify code-only rebuild used the exact archive above and produced 9561
 nodes and 25695 edges, SHA-256 `51407521a96308b5fa59a5f58574f7c7240d4ecbd541a54410fa9ac3751f9aaa`.
 Local export `../graphify-step78-recovery-02402bee5114`.
+
+## Operational continuation
+
+The offline checkpoint above is historical. Phase B is now wired into
+the exploration runtime and software verified. Pi Jazzy and physical
+qualification are open. [Operational recovery and sixth mission](SIE_STEP78_AUTONOMOUS_MOTION_RECOVERY.md)

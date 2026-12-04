@@ -1,6 +1,6 @@
 # AI_CONTEXT.md
 
-**Step 78 Phase A.** The keyboard candidate handles insufficient wheel progress through verified stop and fresh explicit arm. Supervised DIRECT PWM recovery is physically accepted. Seven blocks stopped and allowed a fresh explicit maneuver. Autonomous recovery remains open. [Evidence, operator procedure and rollback](docs/handoffs/SIE_STEP78_MANUAL_MOTION_RECOVERY.md)
+**Step 78 Phase A.** The keyboard candidate handles insufficient wheel progress through verified stop and fresh explicit arm. Supervised DIRECT PWM recovery is physically accepted. Seven blocks stopped and allowed a fresh explicit maneuver. Phase B is operationally integrated and software verified. Pi Jazzy and the sixth supervised mission remain open. [Autonomous recovery handoff](docs/handoffs/SIE_STEP78_AUTONOMOUS_MOTION_RECOVERY.md). [Evidence, operator procedure and rollback](docs/handoffs/SIE_STEP78_MANUAL_MOTION_RECOVERY.md)
 
 
 **Step 77.7.1.** Autonomous exploration uses a geometry-consistent SLAM-only scan and a three-entry TF queue. The Step 77.7 A application image is built and its rollback verified. The Pi Jazzy runtime and fifth supervised mission remain open. [Evidence, deployment and rollback](docs/handoffs/SIE_STEP77_7_STABILITY_HANDOFF.md#step-7771--slam-observation-reliability-and-firmware-preparation)
