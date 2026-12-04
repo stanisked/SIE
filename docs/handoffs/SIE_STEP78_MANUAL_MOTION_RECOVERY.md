@@ -142,3 +142,57 @@ Rebuilt code-only from exact executable source `06a1229b639a`.
 Local export `../graphify-step78-06a1229b639a`, 9,542 nodes and 25,641
 edges. SHA-256 `4e0826a1752e820f8f69eea04d95709812e8acc1cee86cb33fbd69d526032fec`.
 Extraction reported 21 partially parsed files and 62 files without symbols.
+
+## Phase A physical review, 2026-12-04
+
+**Accepted scope: supervised manual DIRECT PWM stop and explicit recovery.**
+The session manifest `f6a597c16b6b0365da1b135e28acbba396308889cbb9c662e7f4301adbf9615b`
+and CTRACE manifest `625c805dc0fddab7714b26dd285a084f9bee5568ef4081af0ae36bae288f83da`
+each passed 3/3 checks. Packages `step76_velocity_smooth.v92wjwzk`
+and `step77_6_traction.fez6nw26` share boot `74CA1FAAC551FE84`.
+The session used executable `06a1229b639ac1da686243a189c9c9ec50e2deec`
+and its verified runtime archive. Upload evidence
+`step77_6_step78-manual-recovery_upload.MzA0xX` passed 8/8 checks.
+Esptool verified the application write of SHA-256
+`e313ee020e1cabd8502e94b1fde5415e23b7b1bbd6dcfc622e8ea0e1f8a80d4d`.
+The legacy expected digest in qualification.json is a static label, not
+device readback. The session itself negotiated `manual_recovery_v1`.
+
+**Video.** Movement and turns on laminate and carpet, floor transitions,
+doorway and corridor traversal, and return to the original room.
+**Operator attestation.** Contact with obstacles occurred. The operator
+saw a stop, released the direction control, acknowledged with Space and
+requested another direction. No reboot was needed. Physical contact
+avoidance and braking distance were outside the demonstrated scope.
+**Protocol.** Seven block events all transitioned through BRAKE to
+STOPPED with COAST, zero drive, valid fresh encoder feedback and arm readiness.
+All seven were followed by accepted CARM and CPWM_DRIVE in a new epoch.
+The Space key itself has no UART message and was attested by the operator.
+
+| Block epoch | Device ms | Reason | Wheel | Settled at ms | New epoch | First requested PWM R/L |
+| --- | ---: | --- | --- | ---: | ---: | --- |
+| 4 | 98890 | BREAKAWAY_NOT_FOUND | BOTH | 99403 | 5 | 225/225 |
+| 41 | 358910 | BREAKAWAY_NOT_FOUND | LEFT | 359373 | 42 | -225/-225 |
+| 65 | 403150 | WHEEL_PROGRESS_MISSING | RIGHT | 403654 | 66 | -225/-225 |
+| 73 | 423850 | BREAKAWAY_NOT_FOUND | LEFT | 424368 | 74 | -225/-225 |
+| 99 | 471910 | WHEEL_PROGRESS_MISSING | RIGHT | 472421 | 100 | 225/225 |
+| 101 | 477170 | BREAKAWAY_NOT_FOUND | BOTH | 477686 | 102 | -225/-225 |
+| 220 | 1023310 | WHEEL_PROGRESS_MISSING | LEFT | 1023774 | 221 | -225/-225 |
+
+Five first attempts after a block changed both wheel directions from the
+failed demand. Two explicitly requested forward again. Both encoders
+advanced in the requested direction before the next stop in all seven
+cases. The attempt at epoch 100 produced only small progress (+5/+2 ticks
+over the sampled span) and was followed by another blockage at epoch 101.
+The next backward attempt produced sustained encoder travel. Two in-flight
+old-epoch requests (64 and 98) received 409 CONTINUOUS_NOT_ARMED after
+blockage. There was no deliberate physical stale replay. Host replay
+rejection remains covered by the software regression.
+
+10445 encoder reads yielded one baseline and 10444 valid estimates.
+The qualification records 10441 odometry publications, final STOPPED
+epoch 288 and no UART owners after close. CTRACE kept cursors 4158–4541
+with 4157 overwritten records. Its device window starts at 1137130 ms,
+after the final block at 1023310 ms. It corroborates the final epoch and
+zero/COAST output, while the block timeline comes from UART and encoder
+journals. Original evidence and qualification JSON remain preserved.
