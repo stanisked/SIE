@@ -10,7 +10,7 @@ if [[ "${1:-}" == --laptop ]]; then
     trap 'rm -rf -- "$stage"' EXIT
     bundle="sie-jazzy-$commit-${stage##*.}.tar.gz"
     git archive --format=tar.gz -o "$stage/$bundle" "$commit" -- \
-        tools/diagnostics ros2/sie_ros2 firmware/esp32/tools vision_core
+        tools/diagnostics ros2/sie_ros2 firmware/esp32/tools vision_core sie
     read -r digest _ < <(sha256sum "$stage/$bundle")
     host="${SIE_PI_SSH_TARGET:-elwis@100.70.100.29}"
     scp "$stage/$bundle" "$host:$bundle"
@@ -49,7 +49,7 @@ export SIE_TF_RECEIVER="$out/build/sie_tf_receipts"
 } > "$out/source-and-environment.txt"
 cmake -S tools/diagnostics/step75_5a_tf_audit -B "$out/build" 2>&1 | tee "$out/configure.log"
 cmake --build "$out/build" --target sie_tf_receipts -j2 2>&1 | tee "$out/build.log"
-/usr/bin/python3 -m pytest -v ros2/sie_ros2/test/{test_step77_jazzy_runtime,test_step77_tf_authority,test_step77_4_motion}.py 2>&1 | tee "$out/test.log"
+/usr/bin/python3 -m pytest -v ros2/sie_ros2/test/{test_step77_jazzy_runtime,test_step77_tf_authority,test_step77_4_motion,test_exploration_mission}.py 2>&1 | tee "$out/test.log"
 (
     cd "$out"
     sha256sum source-and-environment.txt configure.log build.log test.log > SHA256SUMS.txt

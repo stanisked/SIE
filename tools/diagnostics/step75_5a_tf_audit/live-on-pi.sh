@@ -4,7 +4,7 @@ set -eo pipefail
 umask 077
 mode="${1:-}"
 expected_boot="${2:-}"
-if [[ "$mode" == nav2-unified-motor-off || "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace ]]; then
+if [[ "$mode" == nav2-unified-motor-off || "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace || "$mode" == explore-apartment ]]; then
   test -z "$expected_boot"
   audit_dir="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
   exec bash "$audit_dir/nav2-unified-on-pi.sh" "$mode"

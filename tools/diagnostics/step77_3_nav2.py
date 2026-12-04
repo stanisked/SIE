@@ -216,6 +216,9 @@ class Observer(slam.Check):
                 "origin": {"position_m": planner.xyz(message.info.origin.position),
                            "orientation_xyzw": planner.xyzw(message.info.origin.orientation)},
             }
+            mission = getattr(self, "exploration", None)
+            if mission is not None:
+                mission.world.observe_map(self.live_map)
 
     def update_scan_tf(self, timeout):
         now = time.monotonic_ns()
@@ -349,8 +352,20 @@ def poll_operational_tf(check, live_tf, status):
 
 
 def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_timeout, native, ld19,
-                  *, supervised=False, native_live=None):
+                  *, supervised=False, native_live=None, explore=False):
     source, evidence = slam.ROOT, check.evidence
+    def record_snapshot(name, value):
+        try:
+            slam.json_file(evidence / name, value)
+        except OSError as exc:
+            if not supervised:
+                raise
+            report["evidence_status"][name] = str(exc)
+
+    if explore:
+        from .exploration_mission import ExplorationMission
+        check.exploration = ExplorationMission(check, report)
+
     wheel_path = source / ODOMETRY_CONFIG
     params = yaml.safe_load(wheel_path.read_text())["sie_wheel_odometry"]["ros__parameters"]
     require(params["uart_timeout_s"] == 0.25, "UART_TIMEOUT_CONFIG_MISMATCH")
@@ -366,7 +381,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
             "SENSOR_DEVICE_IDENTITY_INVALID")
     for port in (PORT, LD19_PORT):
         require(not uart.owners(port.resolve(strict=True)), f"DEVICE_ALREADY_OWNED:{port}")
-    slam.json_file(evidence / "graph_preflight.json", planner.graph(check))
+    record_snapshot("graph_preflight.json", planner.graph(check))
     if not supervised:
         reserved = {NODE, slam.LD19, slam.MAPPER, slam.TF_AUDIT, slam.static_owner(check.mount),
                     planner.PLANNER, planner.COSTMAP_NODE, controller.OWNER, costmap.OWNER}
@@ -598,12 +613,20 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         report["evidence_status"]["local_costmap_readback"] = str(exc)
     report["first_ld19_observation_evidence"] = {"costmap_stamp_ns": local["stamp_ns"],
                                                  "source": "LD19_ONLY_LOCAL_COSTMAP_KNOWN_CELL"}
-    slam.json_file(evidence / "local_costmap.json", local)
-    slam.json_file(evidence / "global_costmap.json", check.grids[planner.COSTMAP])
-    slam.json_file(evidence / "graph_active.json", planner.graph(check))
+    record_snapshot("local_costmap.json", local)
+    if planner.COSTMAP in check.grids:
+        record_snapshot("global_costmap.json", check.grids[planner.COSTMAP])
+    record_snapshot("graph_active.json", planner.graph(check))
     if supervised:
         from .step77_4_motion import exercise
-        exercise(check, owner, pump, report, journal=write_goal)
+        if explore:
+            mission = check.exploration
+            exercise(check, owner, pump, report, read_command=mission.read,
+                     poll_command=mission.poll, journal=write_goal, on_outcome=mission.observe_outcome)
+            if report.get("motion_outcome") == "OPERATOR_CANCELLED":
+                mission.status("OPERATOR_CANCELLED")
+        else:
+            exercise(check, owner, pump, report, journal=write_goal)
     check.collect = False
     # Resolve the trailing scans at their original timestamps while writers run.
     if not supervised:
@@ -639,7 +662,7 @@ def extract_after_stop(evidence, report):
         return {"result": "FAIL", "reason": f"{type(exc).__name__}:{exc}"}
 
 
-def run(evidence, native, *, traction_power_disconnected, supervised=False, traction_trace=False, native_live=None):
+def run(evidence, native, *, traction_power_disconnected, supervised=False, traction_trace=False, native_live=None, explore=False):
     require(traction_power_disconnected != supervised, "TRACTION_POWER_DISCONNECT_NOT_CONFIRMED")
     report = {"result": "BLOCKED", "evidence": str(evidence), "navigation_admitted": False,
               "powered_motion_authorized": False, "supervised_physical_trial": supervised,
@@ -666,7 +689,7 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
         with ExitStack() as stack:
             try:
                 setup_and_run(check, processes, stack, started, report, mapper_yaml, timeout, native, ld19_command(),
-                              supervised=supervised, native_live=native_live)
+                              supervised=supervised, native_live=native_live, explore=explore)
             finally:
                 check.collect = False
                 for sig in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
@@ -777,6 +800,16 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
                         "processes": report["shutdown"],
                         "device_owners": report.get("device_owners_after_shutdown")},
         }), flush=True)
+    mission = getattr(check, "exploration", None)
+    if mission is not None:
+        try:
+            mission.save_map(evidence)
+        except OSError as exc:
+            report["mission_map_export_error"] = str(exc)
+            print(f"Mission map export failed: {exc}", flush=True)
+            if report.get("motion_outcome") == "EXPLORATION_COMPLETE":
+                report["motion_outcome"] = "EXPLORATION_COMPLETE_MAP_EXPORT_FAILED"
+                report["result"] = "FAIL"
     if traction_trace:
         report["traction_trace"] = extract_after_stop(evidence, report)
     try:
@@ -801,8 +834,11 @@ def main():
     mode.add_argument("--traction-power-disconnected", action="store_true")
     mode.add_argument("--supervised-nav2-motion", action="store_true")
     parser.add_argument("--traction-trace", action="store_true")
+    parser.add_argument("--explore-apartment", action="store_true")
     parser.add_argument("--native-live-tf", type=Path)
     args = parser.parse_args()
+    if args.explore_apartment and not args.supervised_nav2_motion:
+        parser.error("--explore-apartment requires --supervised-nav2-motion")
     if args.traction_trace and not args.supervised_nav2_motion:
         parser.error("--traction-trace requires --supervised-nav2-motion")
     if args.native_tf_audit is None and not args.supervised_nav2_motion:
@@ -815,7 +851,7 @@ def main():
         signal.signal(sig, terminate)
     return run(args.evidence.resolve(strict=True), args.native_tf_audit.resolve(strict=True) if args.native_tf_audit else None,
                traction_power_disconnected=args.traction_power_disconnected, supervised=args.supervised_nav2_motion,
-               traction_trace=args.traction_trace, native_live=args.native_live_tf)
+               traction_trace=args.traction_trace, native_live=args.native_live_tf, explore=args.explore_apartment)
 
 
 if __name__ == "__main__":

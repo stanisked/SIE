@@ -26,6 +26,10 @@ class OperatorCancel(RuntimeError):
     pass
 
 
+class MissionComplete(Exception):
+    """An autonomous provider determined that the mission has finished."""
+
+
 class LineCommands:
     """One explicitly authorized input channel, including a pipe or PTY."""
 
@@ -229,13 +233,15 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
     return stop_reason
 
 
-def exercise(check, owner, pump, report, *, read_command=None, poll_command=None, journal=None):
+def exercise(check, owner, pump, report, *, read_command=None, poll_command=None, journal=None, on_outcome=None):
     """Run an explicitly authorized session using the supplied command source."""
     if read_command is None or poll_command is None:
         commands = LineCommands(sys.stdin.fileno())
         read_command = read_command or commands.read
         poll_command = poll_command or commands.poll
     def log(row):
+        if on_outcome is not None:
+            on_outcome(row)
         if journal is None:
             return
         try:
@@ -333,8 +339,8 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
             log({"event": "FOLLOW_PATH_RESULT", "goal": goal, "outcome": outcome,
                              "action": attempt.get("follow_path"), "stop": attempt.get("post_stop_controller")})
             print(f"{outcome}. Choose another goal or CANCEL.", flush=True)
-    except OperatorCancel:
-        report["motion_outcome"] = "OPERATOR_CANCELLED"
+    except (OperatorCancel, MissionComplete) as exc:
+        report["motion_outcome"] = "EXPLORATION_COMPLETE" if isinstance(exc, MissionComplete) else "OPERATOR_CANCELLED"
         if owner.claim_attempted:
             require(report.get("priority_stop_verified"), "CANCEL_STOP_UNVERIFIED")
             require(report.get("follow_path_terminated") is not False, "FOLLOW_PATH_TERMINATION_UNVERIFIED")

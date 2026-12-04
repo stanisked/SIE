@@ -4,13 +4,13 @@ set -euo pipefail
 mode="${1:-}"
 boot="${2:-}"
 case "$mode" in
-  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live|execution-mock-live|nav2-unified-motor-off|nav2-supervised-motion|nav2-traction-trace) [[ $# -eq 1 ]] || exit 2 ;;
+  status|scan-capture|self-body-filter|self-body-attribution|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live|execution-mock-live|nav2-unified-motor-off|nav2-supervised-motion|nav2-traction-trace|explore-apartment) [[ $# -eq 1 ]] || exit 2 ;;
   live|manual|global-plan)
     [[ $# -eq 1 || ( $# -eq 2 && "$boot" =~ ^[0-9A-F]{16}$ ) ]] || exit 2 ;;
-  *) echo "Usage: $0 status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map | local-costmap-v2 | local-costmap-shutdown | controller-synthetic | controller-live | execution-mock-live | nav2-unified-motor-off | nav2-supervised-motion | nav2-traction-trace" >&2; exit 2 ;;
+  *) echo "Usage: $0 status | ld19-mount-v2 | ld19-mount-sweep | ld19-mount-v2-map | local-costmap-v2 | local-costmap-shutdown | controller-synthetic | controller-live | execution-mock-live | nav2-unified-motor-off | nav2-supervised-motion | nav2-traction-trace | explore-apartment" >&2; exit 2 ;;
 esac
 case "$mode" in
-  status|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live|execution-mock-live|nav2-unified-motor-off|nav2-supervised-motion|nav2-traction-trace) ;;
+  status|ld19-mount-v2|ld19-mount-sweep|ld19-mount-v2-map|local-costmap-v2|local-costmap-shutdown|controller-synthetic|controller-live|execution-mock-live|nav2-unified-motor-off|nav2-supervised-motion|nav2-traction-trace|explore-apartment) ;;
   *) echo 'BLOCKED: previous LD19 mount only. The revised mount requires isolated v2 qualification.' >&2; exit 2 ;;
 esac
 here="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -19,7 +19,7 @@ head="$(git -C "$repo" rev-parse HEAD)"
 audit=tools/diagnostics/step75_5a_tf_audit
 wheel_runtime=(ros2/sie_ros2/sie_ros2/{__init__,wheel_odometry,wheel_odometry_node,wheel_odometry_uart}.py)
 planning=()
-if [[ "$mode" == nav2-unified-motor-off || "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace ]]; then
+if [[ "$mode" == nav2-unified-motor-off || "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace || "$mode" == explore-apartment ]]; then
   planning=(tools/diagnostics/step77_3_nav2.py "$audit/nav2-unified-on-pi.sh"
             tools/diagnostics/step76/{execution,fixture,motor_off_v16,nav2,read_traction_trace,tf_authority,unified_uart}.py
             tools/diagnostics/step75_6b tools/diagnostics/step75_6d tools/diagnostics/step75_6e
@@ -28,8 +28,12 @@ if [[ "$mode" == nav2-unified-motor-off || "$mode" == nav2-supervised-motion || 
             ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v{1,2}.json
             firmware/esp32/tools/wheel_encoder_telemetry_v1.py
             vision_core/tools/uart_http_transport.py)
-  if [[ "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace ]]; then
+  if [[ "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace || "$mode" == explore-apartment ]]; then
     planning+=(tools/diagnostics/step77_4_motion.py "$audit/nav2_publication_trace.cpp")
+  fi
+  if [[ "$mode" == explore-apartment ]]; then
+    planning+=(tools/diagnostics/exploration_mission.py sie/__init__.py sie/world_state/updater.py
+              sie/task_evaluator/evaluator.py sie/decision_engine/engine.py)
   fi
 elif [[ "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ]]; then
   planning=(ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v2.json
@@ -63,7 +67,7 @@ elif [[ "$mode" == global-plan ]]; then
   planning=(tools/diagnostics/step75_6b/{__init__.py,diagnostic.py,planner.yaml,recorded_grid.py,review_plot.py}
             tools/diagnostics/step75_6c)
 fi
-if [[ "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace ]]; then
+if [[ "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace || "$mode" == explore-apartment ]]; then
   printf 'Staging committed source %s\n' "$head"
 else
   git -C "$repo" diff --exit-code "$head" -- "$audit" tools/diagnostics/step75_5a_slam.py \
@@ -94,6 +98,11 @@ stage="$(mktemp -d "$root/step75_5b_$3.XXXXXX")"
 mv -- "$archive" "$stage/bundle.tar.gz"
 printf "%s\n" "$5" > "$stage/diagnostic-commit.txt"
 tar --no-same-owner --no-same-permissions -xzf "$stage/bundle.tar.gz" -C "$stage"
+if [[ "$3" == explore-apartment ]]; then
+  printf "%s\n" "$2" > "$stage/bundle-sha256.txt"
+  printf "Exploration deployment directory: %s\n" "$stage"
+  exec bash "$stage/tools/diagnostics/step75_5a_tf_audit/live-on-pi.sh" "$3"
+fi
 if [[ "$3" == nav2-unified-motor-off || "$3" == nav2-supervised-motion || "$3" == nav2-traction-trace ]]; then
   printf "%s\n" "$2" > "$stage/bundle-sha256.txt"
   printf "Staged only. In your existing Pi ROS shell run:\n  bash %q %q\n" \

@@ -16,8 +16,10 @@ fi
 
 mode="${1:-nav2-unified-motor-off}"
 trace_flag=()
+exploration=()
 case "$mode" in
   nav2-unified-motor-off) prefix=step77_3_nav2; flag=--traction-power-disconnected ;;
+  explore-apartment) prefix=sie_exploration; flag=--supervised-nav2-motion; exploration=(--explore-apartment) ;;
   nav2-supervised-motion|nav2-traction-trace) prefix=step77_4_nav2; flag=--supervised-nav2-motion ;;
   *) exit 2 ;;
 esac
@@ -55,7 +57,7 @@ if [[ "$mode" == nav2-traction-trace ]]; then
   trace_flag=(--traction-trace)
 fi
 
-if [[ "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace ]]; then
+if [[ "$mode" == nav2-supervised-motion || "$mode" == nav2-traction-trace || "$mode" == explore-apartment ]]; then
   if (cmake -S "$audit" -B "$stage/build-nav2-trace" -DSIE_NAV2_PUBLICATION_TRACE=ON &&
       cmake --build "$stage/build-nav2-trace" --target sie_nav2_publication_trace --parallel 2) 2>&1 |
       tee "$evidence/nav2-publication-trace-build.log"; then
@@ -75,4 +77,4 @@ if [[ "$mode" == nav2-unified-motor-off ]]; then
 fi
 cd "$stage"
 exec /usr/bin/python3 -m tools.diagnostics.step77_3_nav2 "$evidence" \
-  "${native[@]}" "$flag" "${trace_flag[@]}" "${operational_tf[@]}"
+  "${native[@]}" "$flag" "${trace_flag[@]}" "${operational_tf[@]}" "${exploration[@]}"
