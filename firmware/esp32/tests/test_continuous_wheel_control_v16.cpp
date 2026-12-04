@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cassert>
 #include <cstring>
 #include <initializer_list>
@@ -1092,6 +1093,98 @@ void traction_trace() {
   assert(row.right.applied_mode == Pins::BRAKE && row.left.applied_mode == Pins::BRAKE);
 }
 
+void load_recovery() {
+  auto profile = loaded;
+  profile.right.rolling_min_pwm = profile.left.rolling_min_pwm = 170;
+  profile.start_pwm = 210;
+  profile.smooth_velocity = true;
+
+  const int signs[][2] = {{1, 1}, {-1, 1}, {1, -1}};
+  for (const auto &sign : signs) {
+    for (int feedback = 0; feedback < 3; ++feedback) {
+      Rig rig(&profile);
+      rig.powered_output = true;
+      rig.enter();
+      rig.arm();
+      const auto step = [&](int left) {
+        rig.targets(sign[0] * 59, sign[1] * 58);
+        rig.tick(20, sign[0], sign[1] * left);
+      };
+      for (int tick = 0; tick < 40; ++tick) step(1);
+      for (int tick = 0; tick < 10 && !rig.drive.tractionTraceState().left.recovering; ++tick) {
+        step(0);
+      }
+      assert(rig.drive.mode() == Mode::ARMED && rig.drive.tractionTraceState().left.recovering);
+      const auto recovery = rig.now;
+      int held_effort = -1;
+      bool coast = false;
+      uint64_t first_peak = 0;
+      for (int tick = 1; tick <= 26 && rig.drive.mode() == Mode::ARMED; ++tick) {
+        // Sparse progress, normal progress, or an overspeed burst
+        // small enough to leave the 15-count recovery unfinished.
+        const int left = feedback == 0 ? tick % 9 == 0
+            : feedback == 1 ? 1 : tick <= 3 ? 4 : 0;
+        step(left);
+        const auto output = rig.drive.output().left;
+        if (output.mode == Pins::COAST) {
+          coast = true;
+          assert(output.pwm == 0);
+        }
+        const int effort = output.pwm * sign[1];
+        assert(effort >= 0 && effort <= profile.maximum_pwm);
+        if (feedback == 1 && tick >= 6 && rig.drive.tractionTraceState().left.recovering) {
+          if (held_effort < 0) held_effort = effort;
+          assert(effort <= held_effort);
+        }
+        if (effort == profile.maximum_pwm && !first_peak) first_peak = rig.now;
+      }
+      if (feedback == 0) {
+        assert(first_peak && first_peak - recovery <= 120);
+        assert(rig.drive.mode() == Mode::FAULT);
+        rig.checkBrake("WHEEL_PROGRESS_MISSING");
+        assert(std::strcmp(rig.drive.faultWheel(), "LEFT") == 0);
+        assert(rig.now - recovery == 460);
+        assert(rig.drive.faultSnapshot().left.no_progress_ms < profile.stall_timeout_ms);
+      } else if (feedback == 1) {
+        assert(rig.drive.mode() == Mode::ARMED);
+        assert(!rig.drive.tractionTraceState().left.recovering);
+        assert(held_effort >= 0);
+      } else {
+        assert(coast && rig.drive.mode() == Mode::FAULT);
+        assert(rig.now - recovery <= 460);
+        rig.checkBrake("WHEEL_PROGRESS_MISSING");
+      }
+    }
+  }
+}
+
+void recorded_recovery_effort() {
+  constexpr int start_pwm = 205;
+  int early_progress_pwm = start_pwm, late_progress_pwm = start_pwm;
+  int first_max_early = -1, first_max_late = -1;
+  int ms, old_pwm, minimum_ticks, maximum_ticks;
+  float target, measured, quantum;
+  while (std::cin >> ms >> target >> measured >> quantum >> minimum_ticks >> maximum_ticks >> old_pwm) {
+    assert(0 <= minimum_ticks && minimum_ticks <= maximum_ticks && maximum_ticks < 15);
+    assert(old_pwm >= start_pwm && old_pwm <= loaded.maximum_pwm);
+    assert(0 <= ms && ms < 450);
+    if (ms > 0) {
+      if (velocitySmoothRecoveryNeedsEffort(target, measured, quantum,
+          (15 - maximum_ticks) * loaded.left.meters_per_tick, 450 - ms)) {
+        early_progress_pwm = std::min(early_progress_pwm + loaded.ramp_step_pwm, loaded.maximum_pwm);
+      }
+      if (velocitySmoothRecoveryNeedsEffort(target, measured, quantum,
+          (15 - minimum_ticks) * loaded.left.meters_per_tick, 450 - ms)) {
+        late_progress_pwm = std::min(late_progress_pwm + loaded.ramp_step_pwm, loaded.maximum_pwm);
+      }
+    }
+    if (early_progress_pwm == loaded.maximum_pwm && first_max_early < 0) first_max_early = ms;
+    if (late_progress_pwm == loaded.maximum_pwm && first_max_late < 0) first_max_late = ms;
+    std::cout << ms << ' ' << old_pwm << ' ' << early_progress_pwm << ' ' << late_progress_pwm << '\n';
+  }
+  assert(first_max_early == 120 && first_max_late == 120);
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *test = argv[1];
@@ -1111,5 +1204,7 @@ int main(int argc, char **argv) {
   else if (std::strcmp(test, "low_speed_stall") == 0) low_speed_stall();
   else if (std::strcmp(test, "speed_hysteresis_replay") == 0) speed_hysteresis_replay();
   else if (std::strcmp(test, "traction_trace") == 0) traction_trace();
+  else if (std::strcmp(test, "load_recovery") == 0) load_recovery();
+  else if (std::strcmp(test, "recorded_recovery_effort") == 0) recorded_recovery_effort();
   else return 2;
 }

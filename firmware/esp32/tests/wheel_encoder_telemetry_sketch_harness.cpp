@@ -97,6 +97,9 @@ void handleFaultDiagnostics() { sendJson(200, "{\"legacy\":\"fault\"}"); }
 #ifdef SIE_TEST_V16
 enum class MotionState { READY };
 MotionState motionState = MotionState::READY;
+constexpr int BREAKAWAY_START_PWM = 180, SHADOW_TURN_BREAKAWAY_START_PWM = 205,
+              BREAKAWAY_MAX_PWM = 235;
+ContinuousWheelControl::LoadedProfile continuousRuntimeProfile{};
 ContinuousWheelControl continuous;
 std::atomic<bool> continuousOwnsMotors{false};
 ContinuousWheelControl::Output continuousApplied;
@@ -315,6 +318,13 @@ void checkContinuousDispatch()
     handleUartFrame(framedRequest(String("@1|00000020|") + op));
     assert(!uartRequestActive);
   };
+  continuousRuntimeProfile.start_pwm = 210;
+  continuousRuntimeProfile.turn_start_pwm = 205;
+  transact("CPWM_GET_V1");
+  assert(reply.find("|200|") != std::string::npos);
+  assert(reply.find("\"start_pwm\":210") != std::string::npos);
+  transact("CPWM_SET_V1|0123456789ABCDEF|1|350|220|215");
+  assert(reply.find("PWM_CONFIG_REQUIRES_STOPPED") != std::string::npos);
   transact("CSTATUS_V1");
   assert(reply.find("|200|") != std::string::npos);
   assert(reply.find("\"mode\":\"LEGACY\"") != std::string::npos);
@@ -341,6 +351,15 @@ void checkContinuousDispatch()
   }
   transact("CSTATUS_V1");
   assert(reply.find("\"arm_ready\":true") != std::string::npos);
+  transact("CPWM_SET_V1|0123456789ABCDEF|2|830|220|215");
+  if (CONTINUOUS_DRIVE_OUTPUT_ENABLED) {
+    assert(reply.find("|202|") != std::string::npos);
+    assert(continuousRuntimeProfile.start_pwm == 220);
+    assert(continuousRuntimeProfile.turn_start_pwm == 215);
+  } else {
+    assert(reply.find("PWM_CONFIG_REQUIRES_STOPPED") != std::string::npos);
+    assert(continuousRuntimeProfile.start_pwm == 210);
+  }
   transact("CARM_V1|0123456789ABCDEF|2|830");
   assert(reply.find("|202|") != std::string::npos);
   transact("CVEL_V1|0123456789ABCDEF|3|830|1|200|-120");

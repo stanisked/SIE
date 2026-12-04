@@ -5,6 +5,15 @@
 
 #include "wheel_encoder_telemetry.h"
 
+// A single count per speed window is not evidence of sustained motion.
+inline bool velocitySmoothRecoveryNeedsEffort(float target_mps, float measured_mps,
+                                              float quantum_mps, float remaining_proof_m,
+                                              uint64_t remaining_ms) {
+  return quantum_mps > 0.f && target_mps - measured_mps > quantum_mps &&
+      (measured_mps <= quantum_mps ||
+       measured_mps * (remaining_ms * 0.001f) < remaining_proof_m);
+}
+
 // The adapter serializes access with one mutex. The scheduler calls tick()
 // independently of the UART writer and encoder telemetry sequence.
 class ContinuousWheelControl {
@@ -385,6 +394,7 @@ class ContinuousWheelControl {
     int32_t recovery_progress = 0;
     int recovery_pwm = 0;
     uint64_t recovery_ramp_ms = 0;
+    float recovery_speed_quantum = 0.f;
 
     bool reverses(int32_t value) const {
       return (value > 0 && direction < 0) || (value < 0 && direction > 0);
@@ -439,6 +449,7 @@ class ContinuousWheelControl {
       last_drive_pwm = 0;
       recovering = false;
       recovery_progress = recovery_pwm = 0;
+      recovery_speed_quantum = 0.f;
     }
 
     float desiredMps(const WheelCalibration &cal) const {
@@ -609,6 +620,7 @@ class ContinuousWheelControl {
         if (speed_update) integral *= 0.8f;
         adaptive_effort_pwm = 0;
         traction = Traction::COASTING;
+        recovery_speed_quantum = 0.f;
         return {};
       }
       if (traction == Traction::COASTING && profile.smooth_velocity) {
@@ -646,14 +658,21 @@ class ContinuousWheelControl {
         recovering = true;
         recovery_ms = recovery_ramp_ms = now;
         recovery_progress = 0;
+        recovery_speed_quantum = 0.f;
         const int start = turn ? profile.turn_start_pwm : profile.start_pwm;
         recovery_pwm = last_drive_pwm > start ? last_drive_pwm : start;
       }
       if (recovering) {
-        // Reuse the measured ramp. Hold effort while signed progress is
-        // returning; increase only when it is absent. Do not extend stall time.
-        if (now - last_progress_ms >= profile.rate_window_ms &&
-            now - recovery_ramp_ms >= profile.ramp_step_ms) {
+        // A fresh speed window authorizes bounded ramp steps until the
+        // next window. Keep the existing independent progress deadlines.
+        if (speed_update) recovery_speed_quantum = cal.meters_per_tick / speed_dt;
+        const bool ramp_needed = profile.smooth_velocity
+            ? velocitySmoothRecoveryNeedsEffort(
+                target_mps, loaded_rate_mps, recovery_speed_quantum,
+                (profile.movement_proof_ticks - recovery_progress) * cal.meters_per_tick,
+                profile.start_timeout_ms - (now - recovery_ms))
+            : now - last_progress_ms >= profile.rate_window_ms;
+        if (ramp_needed && now - recovery_ramp_ms >= profile.ramp_step_ms) {
           const int next = recovery_pwm + profile.ramp_step_pwm;
           recovery_pwm = next < profile.maximum_pwm ? next : profile.maximum_pwm;
           recovery_ramp_ms = now;
