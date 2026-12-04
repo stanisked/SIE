@@ -238,3 +238,22 @@ Local snapshot is at
 relative to the repo, with `freshness.json` in the same workspace export.
 All three changed files matched the executable commit byte for byte.
 Graphify reported 21 partially parsed files and 65 files without symbols.
+
+## Integrated Jazzy verification and Precision Approach readiness
+
+Executable `234a5f0377812496fb67780482ecc2928b63d26d` isolates goal evidence
+from the session's last STOP proof. A FollowPath server that goes unavailable
+after planning yields no current action, STOP or final-pose evidence. The
+session still retains the previous proof for cancellation and cleanup.
+Initial pose and source stamp are included with the FollowPath trace start.
+
+The 147-test software suite and both opt-in Lyrical DDS fixtures passed.
+Pi Jazzy verification and physical precision remain open.
+[Operator verification and measurement procedure](../diagnostics/step77_jazzy_precision_readiness.md)
+
+Graphify source was a fresh archive of the executable commit above.
+Code-only extraction without clustering produced 9,397 nodes and
+25,251 edges, SHA-256 `a39add3991aa665c084282463716c74155d086ee0172d8ef5ab0ef7c8169d15a`.
+The four changed files matched Git byte for byte. The extractor reported
+21 partially parsed files and 65 files without symbols. The local export
+is `../graphify-jazzy-goals-234a5f037781` relative to the repository.
