@@ -235,3 +235,50 @@ Graphify was rebuilt from the exact executable archive `a294645d9be2`.
 The 9,518-node, 25,571-edge snapshot has SHA-256
 `5276c494a6b8caf84eeebed5da151c90c903e28bbfdb6319bc4b233f5a8d1f1b`.
 Local export `../graphify-step77-observations-a294645d9be2`.
+
+## 4JVQp6 — LD19 range bound startup correction
+
+Preserved FAIL at `$HOME/SIEE_evidence/sie_exploration.4JVQp6`.
+All 28 files passed strict manifest verification. Manifest SHA-256
+`b18defdbeb014c9071be0a0ff87aed10630b96cb3b465621e80dec8e32b8b39c`.
+This run never reached START, claimed continuous traction or sent motion.
+Both serial devices were released and the mapper finalized and exited 0.
+
+The installed LD19 driver declared 25.0 m maximum on all 155 scans.
+The previous adapter assumed 12.0 m from the upstream example and
+rejected all 155 as `UNSUPPORTED_LD19_SCAN_GEOMETRY`. The angles satisfied
+the full-circle check (maximum span residual 3.43e-7 rad), with beam counts
+500:5, 501:19, 502:72, 503:55, 504:3 and 506:1. The raw input had
+scan-time TF for 154 scans, with one unresolved. The active mapper
+published zero maps and recorded no queue drops or Karto size errors.
+No derived message reached its filter. The preflight graph shows the
+derived BEST_EFFORT/VOLATILE publisher before mapper configuration.
+The native mapper subscribes using sensor-data QoS. The run did not
+capture live endpoint matching after activation.
+
+Executable `8c3707934c9fe225c765115150d2183efc7818b2` validates finite,
+ordered range bounds and carries the original values through. It
+keeps the fixed angular layout and NaN semantics. Both autonomous
+exploration and the existing motor-off integration now exercise
+the same input adapter and TF queue. The startup report records
+derived topic publisher and subscriber metadata alongside counts.
+Map readiness remains mandatory. Nav2 collision and ESP32 behavior
+are unchanged.
+
+Host regressions passed 114/114. An offline replay of all 155 recorded
+headers using synthetic missing ranges passed ROS wire conversion.
+The evidence contains no original range arrays for those 155 headers.
+Pi Jazzy verification remains OPEN because the host refused
+noninteractive authentication. With traction physically disconnected, run:
+
+```bash
+SIE_PI_SSH_TARGET=elwis@piecake.local bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh nav2-unified-motor-off
+```
+
+The launcher stages the bundle and prints the command for the Pi shell.
+The Pi command uses the existing MOTOR-OFF confirmation and disarmed
+UART operation allowlist. Verify the printed evidence directory using
+`sha256sum -c --strict SHA256SUMS.txt`. Review the derived publisher and
+mapper subscriber, normalized scan counts, actual map messages, mapper
+log, absence of motion commands and device release before resuming the
+fifth supervised mission.
