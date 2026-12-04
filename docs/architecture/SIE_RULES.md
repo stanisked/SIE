@@ -479,3 +479,17 @@ Rules SHALL never be deleted.
 ---
 
 End of Specification
+
+## Autonomous mobile MVP development priority
+
+**DECISION — OWNER_APPROVED, 2026-12-04.** Autonomous Mission Runtime is
+the primary development deliverable. A session-authorized exploration
+mission selects goals and returns a unified spatial map across accessible
+apartment space. Manual navigation and component diagnostics support
+engineering. Precision Approach progresses independently.
+
+ARCH-014 applies to autonomous mission distance, duration, room count,
+goal count and recovery attempts. World State Manager owns updates to
+observed mission spatial state. Task Evaluator measures exploration
+progress, Decision Engine selects goals, and Nav2 performs planning and
+control through the existing UnifiedUart execution authority.

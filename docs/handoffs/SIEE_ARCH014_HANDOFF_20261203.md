@@ -324,3 +324,10 @@ SHA-256 `18778e97a519569219ba47240dc0fa50ff58115ba3884abe044f6ba6cce09c2d`.
 The three changed files matched Git byte for byte. The extractor reported
 21 partially parsed files and 65 files without symbols. The local export
 is `../graphify-odom-recovery-58b9a39eef05` relative to the repository.
+
+## Owner-approved autonomous MVP continuation
+
+Autonomous apartment exploration is the primary development path from
+2026-12-04. [Mission Runtime v1](SIE_AUTONOMOUS_MISSION_RUNTIME_V1.md)
+records the implementation, tests, operator commands and physical limits.
+ARCH-014 remediation remains PARTIAL and compliance OPEN.
