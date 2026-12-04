@@ -345,3 +345,86 @@ def test_motor_off_attestation_blocks_before_ros_or_uart(tmp_path, monkeypatch):
     assert result["result"] == "BLOCKED"
     root = Path(result["evidence"])
     assert wire.sha256(root / "SHA256SUMS.txt") == result["manifest_sha256"]
+
+
+@pytest.mark.parametrize("reason", ["DEVICE_SAMPLE_INTERVAL_EXCEEDED", "HOST_TELEMETRY_STALE"])
+def test_idle_temporal_discontinuity_discards_interval_and_recovers(monkeypatch, reason):
+    fx = Fixture(monkeypatch)
+    fx.warm()
+    previous = fx.published[-1]
+    if reason == "HOST_TELEMETRY_STALE":
+        fx.owner.timing_check = lambda *_: reason
+    fx.device.advance(.37)
+    fx.owner.step()
+    assert fx.events[-1]["update"]["reason"] == reason
+    assert fx.owner.feedback_ns is None and not fx.owner.quiet_feedback()
+    assert not fx.owner.fatal and fx.owner.stop_pending is None
+    assert fx.published[-1] == previous
+    fx.owner.timing_check = lambda *_: None
+    for _ in range(3):
+        fx.device.advance(.1)
+        fx.owner.step()
+    assert fx.owner.quiet_feedback()
+    assert fx.published[-1][0].pose == previous[0].pose
+    assert fx.device.operations.count("CVEL_V1") == 0
+
+
+def test_active_interval_refusal_stops_before_new_command(monkeypatch):
+    fx = Fixture(monkeypatch)
+    fx.warm()
+    fx.owner.rearm()
+    assert fx.owner.offer(fx.velocity())
+    fx.send()
+    # Make the device interval large in a valid framed reply while keeping
+    # UART scheduling and host freshness clocks inside their active bounds.
+    fx.owner.engine.max_interval_us = 90_000
+    fx.device.advance(.1)
+    fx.owner.step()
+    assert fx.events[-1]["update"]["reason"] == "DEVICE_SAMPLE_INTERVAL_EXCEEDED"
+    assert fx.owner.feedback_ns is None
+    assert fx.owner.stop_pending == "ENCODER_ODOMETRY_STALE"
+    fx.owner.step()
+    assert fx.device.operations[-2:] == ["STOP", "CSTATUS_V1"]
+    fx.owner.engine.max_interval_us = 350_000
+    for _ in range(3):
+        fx.device.advance(.10)
+        fx.owner.step()
+    assert fx.owner.quiet_feedback()
+    assert not fx.owner.armed and not fx.owner.fatal and fx.owner.pending is None
+    assert fx.device.operations.count("CVEL_V1") == 1
+
+
+def test_nswwdh_recorded_idle_interval_replay(monkeypatch):
+    import os
+    from sie_ros2.wheel_odometry_node import ReceiptClock
+
+    evidence = os.environ.get("SIE_ODOM_REPLAY_EVIDENCE")
+    if evidence is None:
+        pytest.skip("set SIE_ODOM_REPLAY_EVIDENCE to the verified NswWDh evidence")
+    journal = Path(evidence) / "uart_attempts.jsonl"
+    rows = [json.loads(line) for line in journal.read_text().splitlines()]
+    samples = [row for row in rows if row["operation"] == "WHEEL_ENCODERS_V1"]
+    assert len(samples) == 148
+    fx = Fixture(monkeypatch)
+    fx.owner.boot = samples[0]["reply"]["boot_session_id"]
+    fx.owner.timing_check = ReceiptClock(.35, .05).check
+    for row in samples:
+        def reply(operation):
+            assert operation == "WHEEL_ENCODERS_V1"
+            fx.owner.session.last_attempt = SimpleNamespace(
+                started_ns=row["started_ns"], received_ns=row["received_ns"],
+                ros_receipt_ns=row["ros_receipt_ns"])
+            return 200, wire.encoder.decode_reply(bytes.fromhex(row["response_hex"]), row["request_id"])
+
+        fx.owner.now = lambda: row["received_ns"]
+        fx.owner.request = reply
+        fx.owner.update_odom()
+    last = fx.events[-1]
+    assert last["sample"]["sample_sequence"] == 148
+    assert last["sample_interval_us"] == 368_996
+    assert last["uart_elapsed_ns"] == 38_974_788
+    assert last["poll_lateness_ns"] == 267_387_300
+    assert last["update"]["reason"] == "DEVICE_SAMPLE_INTERVAL_EXCEEDED"
+    assert len(fx.published) == 146
+    assert fx.owner.engine.anchor.sample_sequence == 148
+    assert fx.owner.feedback_ns is None and fx.owner.stop_pending is None and not fx.owner.fatal

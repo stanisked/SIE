@@ -310,27 +310,35 @@ class UnifiedUart:
     def update_odom(self):
         _, sample = self.request("WHEEL_ENCODERS_V1")
         attempt = self.session.last_attempt
+        due_ns = self.next_sample_ns
         self.next_sample_ns = attempt.started_ns + self.period_ns
         require(sample.boot_session_id == self.boot, "BOOT_CHANGED")
         timing = self.timing_check(attempt, self.now())
+        previous = self.engine.anchor
         update = self.engine.observe(sample, verified_boot=self.boot, timing_refusal=timing)
-        self.emit("sample", attempt=attempt, sample=sample, update=update)
-        if update.reason == "SAMPLE_GAP":
-            # The odometry core has rebased without integrating missing data.
-            # A live goal must stop, but idle acquisition can establish a new
-            # fresh baseline for a separately submitted goal.
+        self.emit("sample", attempt=attempt, sample=sample, update=update,
+                  sample_interval_us=(sample.sample_monotonic_us - previous.sample_monotonic_us
+                                      if previous is not None else None),
+                  max_sample_interval_us=self.engine.max_interval_us,
+                  uart_elapsed_ns=attempt.received_ns - attempt.started_ns,
+                  poll_lateness_ns=max(0, attempt.started_ns - due_ns) if due_ns else None)
+        transient = {"SAMPLE_GAP", "DEVICE_SAMPLE_INTERVAL_EXCEEDED", "HOST_TELEMETRY_STALE"}
+        require(update.reason in transient | {"BASELINE", "RECOVERY_BASELINE", "VALID"},
+                f"ENCODER_ODOMETRY_{update.reason}")
+        require(not self.armed or sample.controller_state == "DRIVING", "CONTROLLER_ARM_STATE_LOST")
+        if update.reason in transient:
+            # Drop the interval and invalidate all cached feedback. A live
+            # goal must stop; subsequent valid samples never rearm it.
             self.feedback_ns = None
             self.feedback_stationary = False
             self.totals = None
             if self.armed or self.transition:
                 self.request_stop("ENCODER_ODOMETRY_STALE")
             return
-        require(update.reason in {"BASELINE", "VALID"}, f"ENCODER_ODOMETRY_{update.reason}")
         self.anchor(sample.sample_monotonic_us * 1000)
         counts = sample.right_total_signed_ticks, sample.left_total_signed_ticks
         self.feedback_stationary = counts == self.totals
         self.totals = counts
-        require(not self.armed or sample.controller_state == "DRIVING", "CONTROLLER_ARM_STATE_LOST")
         if update.estimate is not None:
             self.feedback_ns = attempt.received_ns
             self.publish(update.estimate, attempt.ros_receipt_ns)

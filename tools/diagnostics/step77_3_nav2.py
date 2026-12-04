@@ -479,6 +479,14 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
                 require(details["sample"].controller_state in {"READY", "BRAKING", "COASTING"},
                         "ENCODER_CONTINUOUS_STATE_NOT_DISARMED")
             report["encoder_valid_estimates"] += details["update"].estimate is not None
+            if details["update"].reason not in {"VALID", "BASELINE", "RECOVERY_BASELINE"}:
+                check.last_encoder_stamp = None
+                report["last_encoder_refusal"] = {
+                    "reason": details["update"].reason,
+                    "sample_sequence": details["sample"].sample_sequence,
+                    **{key: details[key] for key in ("sample_interval_us", "max_sample_interval_us",
+                                                     "uart_elapsed_ns", "poll_lateness_ns")},
+                }
             if details["update"].estimate is not None:
                 check.last_encoder_stamp = details["attempt"].ros_receipt_ns
                 estimate = details["update"].estimate
@@ -755,6 +763,20 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
                     report["uart_operations"] = dict(Counter(json.loads(line)["operation"] for line in journal))
             except (OSError, ValueError, KeyError) as exc:
                 report["evidence_status"]["uart_summary_error"] = str(exc)
+    if refusal:
+        encoder = report.get("last_encoder_refusal", {})
+        encoder_reason = encoder.get("reason")
+        matching_encoder = encoder_reason and any(
+            row == f"ValueError:ENCODER_ODOMETRY_{encoder_reason}" for row in refusal)
+        print(f"{report['result']} — evidence: {evidence}", flush=True)
+        print("Failure: " + json.dumps({
+            "subsystem": "encoder_odometry" if matching_encoder else "navigation_integration",
+            "refusals": refusal,
+            "measurement": encoder if matching_encoder else None,
+            "cleanup": {"stop": report.get("cleanup_stop_observed"),
+                        "processes": report["shutdown"],
+                        "device_owners": report.get("device_owners_after_shutdown")},
+        }), flush=True)
     if traction_trace:
         report["traction_trace"] = extract_after_stop(evidence, report)
     try:
@@ -766,7 +788,8 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
         if not supervised:
             raise
         print(f"EVIDENCE_WRITE_FAILED: {exc}", file=sys.stderr, flush=True)
-    print(f"{report['result']} — evidence: {evidence}", flush=True)
+    if not refusal:
+        print(f"{report['result']} — evidence: {evidence}", flush=True)
     return 0 if report["result"] == "PASS" else 1
 
 
