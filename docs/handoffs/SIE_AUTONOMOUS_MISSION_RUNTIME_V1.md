@@ -104,3 +104,123 @@ SHA-256 `2cbdfae7cc54e3e5b889644814304bfab4543ac9d1c220ad290bd7199615d340`.
 All 11 changed files matched Git byte for byte. The extractor reported
 21 partially parsed files and 62 files without symbols. The local export
 is `../graphify-mission-v1-290f30c242d8` relative to the repository.
+
+## First physical trial and viewpoint correction
+
+Operator-reported Pi Jazzy preflight passed 33/33 tests in 12.91 s with
+4/4 checksums. Physical evidence `sie_exploration.cWagux` verified locally
+36/36. Manifest SHA-256
+`0d3512f87f890c7fc457d6eaa2e9be9ec7358032bab12ab14e77e784a10578b9`.
+Preserve the original PASS for clean session execution and
+OPERATOR_CANCELLED as the mission outcome. No apartment coverage was
+qualified.
+
+### Correlated timeline
+
+Times are seconds since the first plan request. Pose and path coordinates
+are in map metres. Headings are radians.
+
+| t | Initial XY / yaw | Goal XY / yaw | Path poses | Result | Post-STOP XY / yaw | CVEL ACKs / reversal STOPs |
+|---:|---|---|---:|---|---|---|
+| 0.000 | 0.000, 0.000 / 0.000 | 0.167, 0.050 / +1.571 | 0 | NavFn 208 | No motion action | 0 / 0 |
+| 0.008 | 0.000, 0.000 / 0.000 | 0.117, 0.100 / 0.000 | 5 | Succeeded | 0.112, 0.081 / +0.063 | 62 / 3 |
+| 8.716 | 0.112, 0.081 / +0.063 | 0.167, 0.150 / −1.571 | 3 | Progress failure 105 | 0.178, 0.184 / −1.684 | 137 / 5 |
+| 23.422 | 0.178, 0.184 / −1.684 | 0.267, 0.200 / −1.571 | 3 | Succeeded | 0.269, 0.186 / −1.491 | 112 / 1 |
+| 32.833 | 0.269, 0.186 / −1.491 | 0.317, 0.200 / −1.571 | 2 | Progress failure 105 | 0.339, 0.168 / −1.424 | 151 / 5 |
+
+Every returned path ended at its requested XY and yaw. Goal distances
+were 0.050–0.175 m. Initial bearings to the final two goals were
++10.4° and +15.8°, while the requested terminal yaw was −90°. The
+failed goals ended with Goal Checker XY errors of 35.5 and 33.0 mm.
+The successful Goal Checker decisions recorded 19.0 and 12.8 mm. These
+are localization-derived measurements.
+
+All 669 Nav2 publications matched callbacks by source stamp and all 462
+CVEL ACKs matched source publications. Across active goal windows median
+publication spacing was about 66.7 ms and ACK spacing 67.5–71.9 ms.
+Some between-ACK intervals approached one second during direction
+transitions. Median publication-to-callback and publication-to-ACK
+latencies were 0.971 and 18.697 ms. UART reported no transaction errors.
+All four windows contained positive and negative Nav2 angular commands.
+The device logged 14 direction-transition STOPs and 13 reversal rearms.
+Nonzero encoder delta signs changed on both wheels, with right/left
+switch counts by goal of 1/3, 3/3, 1/1 and 4/4. The post-goal cumulative
+R/L totals were 156/137, 33/524, 167/601 and 283/697. Controller audits
+showed signed PWM spanning −226 to +235 right and −235 to +230 left.
+The audits are intermittent, so individual perceived jerks cannot be
+assigned to specific PWM transitions.
+
+The short paths and frontier-normal terminal headings gave Nav2
+alternating steering and rotation demands. UnifiedUart's essential
+STOP/settle/rearm response segmented those demands. The logs support
+this interaction as the cause of the recurring interrupted turns.
+UART transport failures and jumping map localization have no recorded
+support. The 17,404 logged map-to-odom transforms were all identity.
+Odometry reported 2.606 m of accumulated absolute wheel-derived travel
+and 17.328 rad of accumulated absolute heading change, but maximum
+net displacement from startup was only 0.393 m.
+
+### Waiting and map progress
+
+The final stamped map pose was (0.338680, 0.168405, −1.423745).
+It remained unchanged in the trace through the approximately 279 s
+wait. The final exported grid projects that pose to cell [25,54], value
+−1. Its occupancy payload and origin exactly match the initial grid.
+The old evaluator discarded any start whose occupancy was not zero,
+which reproduces the persistent wait with the recorded pose and grid.
+There are 2,748 valid encoder estimates after the last post-STOP pose
+and no interval or sample refusals in the whole run. The old combined
+status did not record its first trigger or the exact intermediate grid
+at that instant.
+
+The 101 × 202 grid at 0.05 m retained 1,419 free, 85 occupied and 18,898
+unknown cells. The 69 map messages and 3,440 scan-time map-chain
+lookups establish publication and transform availability. The log
+records one verified mapper pose and 52 queue-full messages. The
+first and exported maps show zero net cell change. Intermediate
+occupancy payloads and per-goal frontier revisions were not saved.
+
+Configured SLAM Toolbox had a 0.50 m travel threshold and precise
+heading checking disabled. In the 2.8.5 source that branch uses
+`dist² < 0.8 × minimum_travel_distance²`, equivalent to about
+0.447 m here. The measured maximum net displacement of 0.393 m is
+below that prefilter cutoff despite substantial accumulated turning.
+This explains why continuing to turn in place would not grow this
+map under the recorded motion. It cannot identify the outcome for
+every individual scan. [SLAM Toolbox 2.8.5 scan prefilter](https://github.com/SteveMacenski/slam_toolbox/blob/2.8.5/src/slam_toolbox_common.cpp)
+
+### Correction and verification
+
+Executable `3f6f3e3e0bb174f85c3e706973ed7f2db4ede375` ranks
+observed-free viewpoints using frontier-group information, grid
+clearance, standoff and turn cost. Existing mapper travel distance
+and Nav2 lookahead are soft scoring references. Short and turning
+routes remain eligible. The goal yaw follows the bearing to the
+viewpoint, replacing the arbitrary neighboring UNKNOWN cell normal.
+Nav2 remains responsible for actual planning and collision checks.
+No pose, cell, map or collision rule is overridden.
+
+When fresh localization falls in a nonfree map cell, the mission
+offers observed-free candidates to Nav2 without inferring connectivity
+or completion. Missing/stale encoder feedback and missing stamped
+map transforms are reported separately. New goal records include
+map revision digest, pose stamp, start cell occupancy, selected
+viewpoint and its frontier. The recorded-grid replay proposes a
+0.527 m initial goal and a 0.623 m candidate from the final UNKNOWN
+start. These are selection results, not planned or driven routes.
+Recoverable failures still require fresh feedback and the prior
+STOP/action ownership contract. There is no attempt or mission limit.
+
+The local suite passed 184 cases, including exact cWagux map replay,
+NswWDh UART replay and simulated multi-room execution. Firmware,
+controller, mapper and traction parameters are unchanged. The next
+supervised trial uses the same exploration launcher and must establish
+sustained motion and actual map growth before physical MVP acceptance.
+
+The focused local ROS 2 Lyrical run passed 35 cases in 13.54 s, including
+the replay and two real DDS fixtures. It overlaps the main suite.
+Graphify from the exact executable archive contains 9,465 nodes and
+25,435 edges, SHA-256 `7a1b1964564bc04312f5f53c578979e89be93d64c6333f4c5c3a743ec2a053a4`.
+All six executable/test changes match Git byte for byte. The local
+export is `../graphify-exploration-viewpoints-3f6f3e3e0bb1` relative to the repo.
+Extraction reported 21 partially parsed files and 62 files without symbols.
