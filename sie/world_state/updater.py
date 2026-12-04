@@ -14,6 +14,7 @@ class WorldStateManager:
     def __init__(self):
         self._observation = None
         self._map_source = None
+        self._stopped_motion_block = None
 
     def observe_map(self, source):
         self._map_source = source
@@ -31,3 +32,10 @@ class WorldStateManager:
     @property
     def navigation(self):
         return self._observation
+
+    def observe_stopped_motion_block(self, observation):
+        self._stopped_motion_block = observation
+
+    @property
+    def stopped_motion_block(self):
+        return self._stopped_motion_block

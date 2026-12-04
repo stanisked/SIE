@@ -94,3 +94,14 @@ def evaluate_exploration(observation):
                        for cell, (steps, frontier) in standoff.items())
     return ExplorationProgress(tuple(frontiers), len(free) if occupancy == 0 else 0,
                                grid.data.count(-1), reaches_map_boundary, start, occupancy, viewpoints)
+
+
+def evaluate_recovery(observation, block):
+    """Reuse frontier evaluation after STOP. Nav2 still validates the route."""
+    if observation is None or observation.pose_stamp_ns < block.stopped_pose_stamp_ns:
+        return None
+    progress = evaluate_exploration(observation)
+    if progress.start_occupancy != 0:
+        # Without a known-free start, this map does not prove connected free space.
+        return None
+    return progress
