@@ -194,6 +194,9 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
 
     def follow(check, owner, pump, report, action, path, guard):
         followed.append(path)
+        if len(followed) == 2:
+            absent = SimpleNamespace(server_is_ready=lambda: False)
+            return real_follow(check, owner, pump, report, absent, path, guard)
         owner.claim_attempted = True
         report.update(priority_stop_verified=True, follow_path={"status": 6})
         return "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT" if len(followed) == 1 else "FOLLOW_PATH_SUCCEEDED"
@@ -208,6 +211,7 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
     monkeypatch.setattr(motion, "localization", localization)
     monkeypatch.setattr(motion, "trace_stopped_pose", lambda *_: stopped_poses.append(True))
     monkeypatch.setattr(motion.planner, "submit", submit)
+    real_follow = motion.execute_follow_path
     monkeypatch.setattr(motion, "execute_follow_path", follow)
     monkeypatch.setattr(motion, "settle", lambda *_: {"mode": "STOPPED"})
 
@@ -215,11 +219,13 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
     motion.exercise(check, owner, lambda seconds, ready: ready(), report,
                     read_command=prompt, poll_command=lambda: None, journal=rows.append)
     assert report["operator_session_authorized"] and report["motion_outcome"] == "OPERATOR_CANCELLED"
-    assert len(planned) == 4 and len(followed) == 3 and len(stopped_poses) == 3 and len(clients) == len(destroyed) == 2
+    assert len(planned) == 4 and len(followed) == 3 and len(stopped_poses) == 2 and len(clients) == len(destroyed) == 2
     assert rows[0]["event"] == "GOAL_DEFERRED"
     assert [row["outcome"] for row in rows if row["event"] == "FOLLOW_PATH_RESULT"] == [
-        "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT", "FOLLOW_PATH_SUCCEEDED",
+        "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT", "FOLLOW_PATH_UNAVAILABLE",
         "FOLLOW_PATH_SUCCEEDED"]
+    unavailable = next(row for row in rows if row.get("outcome") == "FOLLOW_PATH_UNAVAILABLE")
+    assert unavailable["stop"] is None and unavailable["action"] is None
 
 
 def test_stopped_pose_trace_preserves_lookup_stamps_and_reports_missing_frame():

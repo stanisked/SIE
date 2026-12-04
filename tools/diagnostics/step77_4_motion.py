@@ -262,6 +262,7 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
             return ready()
         return pump(seconds, poll)
 
+    goal_index = 0
     try:
         while True:
             parts = read_command(pump, "Enter GOAL x y yaw (map metres/radians) or CANCEL.").split()
@@ -304,25 +305,33 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                 continue
             require(paths and paths[0].header.frame_id == "map" and paths[0].poses,
                     "INVALID_NAV2_PATH_PAYLOAD")
-            report.pop("follow_path", None)
-            report.pop("post_stop_controller", None)
-            goal_index = report["submitted_goals"] + 1
+            attempt = {"submitted_goals": report["submitted_goals"]}
+            goal_index += 1
             trace = getattr(check, "motion_trace", None)
             if trace is not None:
                 trace.emit("follow_path_trace_start", goal_index=goal_index, requested_goal_map=goal,
+                           initial_pose_map=start, initial_pose_stamp_ns=stamp,
                            path_stamp_ns=slam.stamp_ns(paths[0].header.stamp))
             try:
-                outcome = execute_follow_path(check, owner, active_pump, report, action, paths[0], guard)
+                outcome = execute_follow_path(check, owner, active_pump, attempt, action, paths[0], guard)
             except (ValueError, RuntimeError, OSError) as exc:
                 log({"event": "FOLLOW_PATH_INTERRUPTED", "goal": goal, "reason": str(exc),
-                                 "stop_reason": report.get("stop_request_reason")})
+                                 "stop_reason": attempt.get("stop_request_reason")})
                 raise
             finally:
-                if report.get("priority_stop_verified"):
-                    report["post_stop_controller"] = settle(owner, pump)
-                    trace_stopped_pose(check, goal_index, goal, report["post_stop_controller"])
+                # Keep the last execution proof for session shutdown. Goal
+                # evidence comes exclusively from this invocation.
+                if "priority_stop_verified" in attempt:
+                    for key in ("post_stop_controller", "follow_path", "follow_path_cancel_acknowledged",
+                                "follow_path_terminated", "armed_epoch", "stop_request_reason"):
+                        report.pop(key, None)
+                report.update(attempt)
+                if attempt.get("priority_stop_verified"):
+                    stopped = settle(owner, pump)
+                    report["post_stop_controller"] = attempt["post_stop_controller"] = stopped
+                    trace_stopped_pose(check, goal_index, goal, stopped)
             log({"event": "FOLLOW_PATH_RESULT", "goal": goal, "outcome": outcome,
-                             "action": report.get("follow_path"), "stop": report.get("post_stop_controller")})
+                             "action": attempt.get("follow_path"), "stop": attempt.get("post_stop_controller")})
             print(f"{outcome}. Choose another goal or CANCEL.", flush=True)
     except OperatorCancel:
         report["motion_outcome"] = "OPERATOR_CANCELLED"

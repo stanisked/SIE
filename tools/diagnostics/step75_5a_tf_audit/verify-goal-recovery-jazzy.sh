@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Run on Pi from the reviewed checkout. This fixture uses no serial devices.
+set -eo pipefail
+if [[ "${1:-}" == --laptop ]]; then
+    cd "$(git rev-parse --show-toplevel)"
+    domain="${2:?Specify an unused ROS domain on the Pi}"
+    [[ "$domain" =~ ^[0-9]+$ ]]
+    commit=$(git rev-parse HEAD)
+    stage=$(mktemp -d)
+    trap 'rm -rf -- "$stage"' EXIT
+    bundle="sie-jazzy-$commit-${stage##*.}.tar.gz"
+    git archive --format=tar.gz -o "$stage/$bundle" "$commit" -- \
+        tools/diagnostics ros2/sie_ros2 firmware/esp32/tools vision_core
+    read -r digest _ < <(sha256sum "$stage/$bundle")
+    host="${SIE_PI_SSH_TARGET:-elwis@100.70.100.29}"
+    scp "$stage/$bundle" "$host:$bundle"
+    ssh -T "$host" bash -s -- "$bundle" "$digest" "$commit" "$domain" <<'REMOTE'
+set -e
+printf '%s  %s\n' "$2" "$1" | sha256sum -c --strict
+checkout=$(mktemp -d "$HOME/sie-jazzy-fixture.XXXXXX")
+tar -xzf "$1" -C "$checkout"
+cd "$checkout"
+SIE_FIXTURE_COMMIT="$3" ROS_DOMAIN_ID="$4" bash tools/diagnostics/step75_5a_tf_audit/verify-goal-recovery-jazzy.sh
+REMOTE
+    exit
+fi
+if [[ -z "${SIE_FIXTURE_COMMIT:-}" ]]; then
+    cd "$(git rev-parse --show-toplevel)"
+fi
+source /opt/ros/jazzy/setup.bash
+: "${ROS_DOMAIN_ID:?Choose an unused ROS domain for the synthetic fixture}"
+export ROS_AUTOMATIC_DISCOVERY_RANGE=LOCALHOST
+umask 077
+out=$(mktemp -d "${TMPDIR:-/tmp}/sie-jazzy-goal-recovery.XXXXXX")
+printf 'Evidence: %s\n' "$out"
+export ROS_LOG_DIR="$out/ros"
+export PYTHONPATH="$PWD:$PWD/ros2/sie_ros2${PYTHONPATH:+:$PYTHONPATH}"
+export SIE_TF_RECEIVER="$out/build/sie_tf_receipts"
+{
+    if [[ -n "${SIE_FIXTURE_COMMIT:-}" ]]; then
+        printf 'Verified staged Git archive from %s\n' "$SIE_FIXTURE_COMMIT"
+    else
+        git rev-parse HEAD
+        git status --short --untracked-files=no
+    fi
+    uname -sm
+    printf 'ROS_DISTRO=%s ROS_DOMAIN_ID=%s\n' "$ROS_DISTRO" "$ROS_DOMAIN_ID"
+    dpkg-query -W ros-jazzy-rclcpp ros-jazzy-rclpy ros-jazzy-nav2-msgs
+} > "$out/source-and-environment.txt"
+cmake -S tools/diagnostics/step75_5a_tf_audit -B "$out/build" 2>&1 | tee "$out/configure.log"
+cmake --build "$out/build" --target sie_tf_receipts -j2 2>&1 | tee "$out/build.log"
+/usr/bin/python3 -m pytest -v ros2/sie_ros2/test/{test_step77_jazzy_runtime,test_step77_tf_authority,test_step77_4_motion}.py 2>&1 | tee "$out/test.log"
+(
+    cd "$out"
+    sha256sum source-and-environment.txt configure.log build.log test.log > SHA256SUMS.txt
+    sha256sum -c --strict SHA256SUMS.txt
+)
