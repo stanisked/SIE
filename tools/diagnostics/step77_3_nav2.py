@@ -21,7 +21,7 @@ from nav2_msgs.msg import Costmap
 from nav_msgs.msg import Path as RosPath
 import rclpy
 from rclpy.action.graph import get_action_names_and_types
-from rclpy.qos import DurabilityPolicy, QoSCompatibility, QoSProfile, qos_check_compatible
+from rclpy.qos import DurabilityPolicy, QoSCompatibility, QoSProfile, qos_check_compatible, qos_profile_sensor_data
 from rclpy.signals import SignalHandlerOptions
 from rclpy.time import Time
 from tf2_ros import TransformException
@@ -30,7 +30,7 @@ import yaml
 from sie_ros2 import wheel_odometry_uart as uart
 from sie_ros2.wheel_odometry import WheelGeometry
 from sie_ros2.wheel_odometry_node import Covariance, ReceiptClock
-from . import step75_5a_slam as slam
+from . import slam_scan_geometry, step75_5a_slam as slam
 from .step75_6b import diagnostic as planner
 from .step75_6c.self_body_scan import json_number, scan_record
 from .step75_6d import local_costmap as costmap
@@ -134,6 +134,8 @@ class Observer(slam.Check):
         self.last_encoder_stamp = None
         self.motion_trace = None
         self.observation_journals = None
+        self.slam_scan_publisher = None
+        self.slam_scan_counts = Counter()
         self.latest_scan = None
         self.latest_collision_arc = None
         self.collision_journal = None
@@ -166,6 +168,14 @@ class Observer(slam.Check):
         super().on_scan(message)
         stamp = slam.stamp_ns(message.header.stamp)
         observation = self.scans.get(stamp)
+        if self.slam_scan_publisher is not None and observation is not None and not self.failure:
+            try:
+                derived = slam_scan_geometry.slam_scan(message)
+            except ValueError as exc:
+                self.slam_scan_counts[str(exc)] += 1
+            else:
+                self.slam_scan_publisher.publish(derived)
+                self.slam_scan_counts["published"] += 1
         if self.collision_journal is not None and observation is not None:
             observation["scan_geometry"] = {
                 name: json_number(getattr(message, name))
@@ -725,7 +735,10 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
     processes = slam.Processes(evidence)
     started = []
     try:
-        mapper_yaml, timeout, mount, report["slam_toolbox"] = slam.config(slam.ROOT, evidence, mount_v2=True)
+        mapper_yaml, timeout, mount, report["slam_toolbox"] = slam.config(
+            slam.ROOT, evidence, mount_v2=True,
+            scan_topic=slam_scan_geometry.TOPIC if explore else slam.SCAN,
+            scan_queue_size=slam_scan_geometry.TF_QUEUE_SIZE if explore else None)
         report["self_body_filter"] = "NOT_APPLICABLE_TO_LD19_MOUNT_V2_RAW_SCAN"
         report["tf_audit_executable_sha256"] = sha256(native) if native else None
         report["mapper_tf_timeout_s"] = timeout
@@ -733,6 +746,13 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
                                      if key.startswith(("ROS_", "RMW_", "CYCLONEDDS_", "FASTDDS_", "FASTRTPS_"))}
         rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
         check = Observer(mount, evidence)
+        if explore:
+            check.slam_scan_publisher = check.create_publisher(
+                slam.LaserScan, slam_scan_geometry.TOPIC, qos_profile_sensor_data)
+            report["slam_scan_geometry"] = {
+                "input_topic": slam.SCAN, "mapper_topic": slam_scan_geometry.TOPIC,
+                "beam_count": slam_scan_geometry.BEAM_COUNT, "counts": check.slam_scan_counts,
+            }
         report["effective_ros_domain_id"] = check.context.get_domain_id()
         report["effective_rmw"] = slam.get_rmw_implementation_identifier()
         report["lifecycle"] = {name: [] for name in (slam.MAPPER, planner.PLANNER, controller.OWNER)}

@@ -144,7 +144,7 @@ def load_mount(source, evidence, *, mount_v2=False):
     return tf
 
 
-def config(source, evidence, *, scan_topic=SCAN, mount_v2=False):
+def config(source, evidence, *, scan_topic=SCAN, mount_v2=False, scan_queue_size=None):
     package = get_package_share_path("slam_toolbox")
     default_path = package / "config/mapper_params_online_async.yaml"
     baseline = yaml.safe_load(default_path.read_text())
@@ -152,6 +152,8 @@ def config(source, evidence, *, scan_topic=SCAN, mount_v2=False):
     path = ROOT / "ros2/sie_ros2/config/diagnostics/slam_toolbox_async_v1.yaml"
     parameters.update(yaml.safe_load(path.read_text())["slam_toolbox"]["ros__parameters"])
     parameters["scan_topic"] = scan_topic
+    if scan_queue_size is not None:
+        parameters["scan_queue_size"] = scan_queue_size
     effective_path = evidence / "effective_mapper.yaml"
     effective_path.write_text(yaml.safe_dump(baseline))
     timeout = parameters["transform_timeout"]
