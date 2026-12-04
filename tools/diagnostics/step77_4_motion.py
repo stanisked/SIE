@@ -7,7 +7,6 @@ import sys
 
 from action_msgs.msg import GoalStatus
 from nav2_msgs.action import ComputePathToPose, FollowPath
-import rclpy
 from rclpy.action import ActionClient
 from rclpy.time import Time
 from tf2_ros import TransformException
@@ -87,28 +86,21 @@ def trace_stopped_pose(check, goal_index, goal, state):
     stamp = check.last_encoder_stamp
     frames = {}
     for frame in ("odom", "map"):
-        requested = Time(nanoseconds=stamp) if stamp is not None else Time()
+        if stamp is None:
+            frames[frame] = {"unavailable": "NO_ENCODER_STAMP"}
+            continue
         try:
-            row = check.tf_buffer.lookup_transform(frame, "base_link", requested)
-            resolution = "ENCODER_STAMP" if stamp is not None else "LATEST_NO_ENCODER_STAMP"
+            row = check.tf_buffer.lookup_transform(frame, "base_link", Time(nanoseconds=stamp))
         except TransformException as exc:
-            resolution = "LATEST_AFTER_EXACT_LOOKUP_FAILED"
-            try:
-                row = check.tf_buffer.lookup_transform(frame, "base_link", Time())
-            except TransformException as latest_exc:
-                frames[frame] = {"unavailable": str(latest_exc), "exact_lookup_error": str(exc)}
-                continue
+            frames[frame] = {"unavailable": str(exc)}
+            continue
+        resolution = "ENCODER_STAMP"
         frames[frame] = {"resolution": resolution, "stamp_ns": slam.stamp_ns(row.header.stamp),
                          "position_m": planner.xyz(row.transform.translation),
                          "orientation_xyzw": planner.xyzw(row.transform.rotation)}
     trace.emit("post_stop_pose", goal_index=goal_index, requested_goal_map=goal,
                expected_encoder_stamp_ns=stamp, boot_session_id=state.get("boot_session_id"),
                stop_epoch=state.get("epoch"), poses=frames)
-
-
-def wait_future(pump, future, seconds, reason):
-    require(pump(seconds, future.done), reason)
-    return future.result()
 
 
 def settle(owner, pump):
@@ -135,17 +127,18 @@ def settle(owner, pump):
 def execute_follow_path(check, owner, pump, report, action, path, guard):
     """Keep stepping the existing owner while waiting on Nav2 actions."""
     handle = result = request = None
+    worker_stopped = False
+    stop_reason = "FOLLOW_PATH_INTERRUPTED"
+    if not pump(planner.ACTION_COMMUNICATION_S, action.server_is_ready):
+        return "FOLLOW_PATH_UNAVAILABLE"
+    if owner.mode == "LEGACY" and not pump(planner.ACTION_COMMUNICATION_S, owner.quiet_feedback):
+        report["follow_path"] = {"submitted": False, "reason": "FRESH_QUIET_FEEDBACK_MISSING"}
+        return "FRESH_QUIET_FEEDBACK_MISSING"
     report.pop("priority_stop_verified", None)
     report.pop("follow_path_cancel_acknowledged", None)
     report.pop("follow_path_terminated", None)
-    worker_stopped = False
-    stop_reason = "FOLLOW_PATH_INTERRUPTED"
     try:
-        require(pump(5, action.server_is_ready), "FOLLOW_PATH_UNAVAILABLE")
         if owner.mode == "LEGACY":
-            if not pump(5, owner.quiet_feedback):
-                report["follow_path"] = {"submitted": False, "reason": "FRESH_QUIET_FEEDBACK_MISSING"}
-                return "FRESH_QUIET_FEEDBACK_MISSING"
             owner.claim()
             settle(owner, pump)
         goal = FollowPath.Goal()
@@ -157,8 +150,11 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
         check.last_disarmed_velocity = None
         request = action.send_goal_async(goal)
         report["submitted_goals"] += 1
-        handle = wait_future(pump, request, 5, "FOLLOW_PATH_GOAL_RESPONSE_TIMEOUT")
-        if handle.accepted:
+        if not pump(planner.ACTION_COMMUNICATION_S, request.done):
+            stop_reason = "FOLLOW_PATH_GOAL_RESPONSE_TIMEOUT"
+        else:
+            handle = request.result()
+        if handle is not None and handle.accepted:
             result = handle.get_result_async()
 
         def nav2_ready():
@@ -170,7 +166,8 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
 
         if result is None:
             report["follow_path"] = {"accepted": False}
-            stop_reason = "FOLLOW_PATH_REJECTED"
+            if handle is not None:
+                stop_reason = "FOLLOW_PATH_REJECTED"
         else:
             ready = pump(5, nav2_ready)
             if not ready:
@@ -221,20 +218,12 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
         finally:
             if stop_reason == "FOLLOW_PATH_INTERRUPTED":
                 print("Motion interrupted. Use the independent traction cutoff now.", flush=True)
-            if handle is None and request is not None and not request.done():
-                rclpy.spin_until_future_complete(check, request, timeout_sec=3)
-            if handle is None and request is not None and request.done():
-                handle = request.result()
-            if handle is not None and handle.accepted and (result is None or not result.done()):
-                cancel = handle.cancel_goal_async()
-                rclpy.spin_until_future_complete(check, cancel, timeout_sec=3)
-                report["follow_path_cancel_acknowledged"] = bool(cancel.done() and cancel.result().goals_canceling)
-                if report["follow_path_cancel_acknowledged"]:
-                    if result is None:
-                        result = handle.get_result_async()
-                    rclpy.spin_until_future_complete(check, result, timeout_sec=3)
-                report["follow_path_terminated"] = result is not None and result.done()
-    require(report.get("priority_stop_verified"), "PRIORITY_STOP_UNVERIFIED")
+            terminated, acknowledged = planner.finish_action(check, request, handle, result)
+            if acknowledged is not None:
+                report["follow_path_cancel_acknowledged"] = acknowledged
+            report["follow_path_terminated"] = terminated
+    if owner.claim_attempted:
+        require(report.get("priority_stop_verified"), "PRIORITY_STOP_UNVERIFIED")
     require(report.get("follow_path_terminated") is not False, "FOLLOW_PATH_TERMINATION_UNVERIFIED")
     require(not worker_stopped or stop_reason in RECOVERABLE_STOPS, f"DRIVE_DISARMED:{stop_reason}")
     return stop_reason
@@ -246,7 +235,13 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
         commands = LineCommands(sys.stdin.fileno())
         read_command = read_command or commands.read
         poll_command = poll_command or commands.poll
-    log = journal if journal is not None else lambda row: None
+    def log(row):
+        if journal is None:
+            return
+        try:
+            journal(row)
+        except (OSError, ValueError, TypeError) as exc:
+            report["navigation_goal_evidence_error"] = str(exc)
     try:
         require(read_command(pump, "Clear the test area, including obstacles below the LD19 plane. "
                               "Keep the independent traction cutoff in reach. "
@@ -267,7 +262,6 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
             return ready()
         return pump(seconds, poll)
 
-    active_goal = None
     try:
         while True:
             parts = read_command(pump, "Enter GOAL x y yaw (map metres/radians) or CANCEL.").split()
@@ -298,7 +292,7 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
             try:
                 row = planner.submit(check, plan, start, goal, "step77_5",
                                      start_stamp=Time(nanoseconds=stamp).to_msg(),
-                                     pump=active_pump, on_path=paths.append)
+                                     pump=active_pump, on_path=paths.append, live=True)
             except RuntimeError as exc:
                 if not str(exc).startswith("TIMEOUT:"):
                     raise
@@ -311,33 +305,32 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
             require(paths and paths[0].header.frame_id == "map" and paths[0].poses,
                     "INVALID_NAV2_PATH_PAYLOAD")
             report.pop("follow_path", None)
+            report.pop("post_stop_controller", None)
             goal_index = report["submitted_goals"] + 1
-            active_goal = (goal_index, goal)
             trace = getattr(check, "motion_trace", None)
             if trace is not None:
                 trace.emit("follow_path_trace_start", goal_index=goal_index, requested_goal_map=goal,
                            path_stamp_ns=slam.stamp_ns(paths[0].header.stamp))
             try:
                 outcome = execute_follow_path(check, owner, active_pump, report, action, paths[0], guard)
-                if owner.claim_attempted:
-                    report["post_stop_controller"] = settle(owner, active_pump)
-                    trace_stopped_pose(check, goal_index, goal, report["post_stop_controller"])
             except (ValueError, RuntimeError, OSError) as exc:
                 log({"event": "FOLLOW_PATH_INTERRUPTED", "goal": goal, "reason": str(exc),
                                  "stop_reason": report.get("stop_request_reason")})
                 raise
+            finally:
+                if report.get("priority_stop_verified"):
+                    report["post_stop_controller"] = settle(owner, pump)
+                    trace_stopped_pose(check, goal_index, goal, report["post_stop_controller"])
             log({"event": "FOLLOW_PATH_RESULT", "goal": goal, "outcome": outcome,
                              "action": report.get("follow_path"), "stop": report.get("post_stop_controller")})
-            active_goal = None
             print(f"{outcome}. Choose another goal or CANCEL.", flush=True)
     except OperatorCancel:
         report["motion_outcome"] = "OPERATOR_CANCELLED"
         if owner.claim_attempted:
             require(report.get("priority_stop_verified"), "CANCEL_STOP_UNVERIFIED")
-            require(report.get("follow_path_cancel_acknowledged") is not False, "FOLLOW_PATH_CANCEL_UNVERIFIED")
-            report["post_stop_controller"] = settle(owner, pump)
-            if active_goal is not None and report["submitted_goals"] == active_goal[0]:
-                trace_stopped_pose(check, *active_goal, report["post_stop_controller"])
+            require(report.get("follow_path_terminated") is not False, "FOLLOW_PATH_TERMINATION_UNVERIFIED")
+            if report.get("post_stop_controller") is None:
+                report["post_stop_controller"] = settle(owner, pump)
     finally:
         print("Session ended. Disconnect traction power with the independent cutoff.", flush=True)
         action.destroy()

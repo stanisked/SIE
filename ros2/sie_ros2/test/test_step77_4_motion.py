@@ -93,7 +93,7 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
         if exit_reason == "input_loss":
             raise ValueError("MOTION_INPUTS_LOST")
 
-    monkeypatch.setattr(motion.rclpy, "spin_until_future_complete", lambda *args, **kwargs: None)
+    monkeypatch.setattr(motion.planner.rclpy, "spin_until_future_complete", lambda *args, **kwargs: None)
     action = SimpleNamespace(server_is_ready=lambda: True, send_goal_async=send)
     if exit_reason == "goal":
         motion.execute_follow_path(check, owner, pump, report, action, path, guard)
@@ -169,7 +169,7 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
     )
     owner = SimpleNamespace(claim_attempted=False)
     report = {"submitted_goals": 0}
-    inputs = iter(["START", "GOAL 0.4 0 0", "GOAL 0.5 0 0", "GOAL 0.6 0 0", "GOAL 2 0 0"])
+    inputs = iter(["START", "GOAL 0.4 0 0", "GOAL 0.5 0 0", "GOAL 0.6 0 0", "GOAL 2 0 0", "GOAL 3 0 0", "GOAL 4 0 0"])
     clients, destroyed, planned, followed = [], [], [], []
 
     def prompt(*args):
@@ -180,9 +180,9 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
 
     def client(node, kind, topic):
         clients.append(kind)
-        return SimpleNamespace(server_is_ready=lambda: True, destroy=lambda: destroyed.append(kind))
+        return SimpleNamespace(server_is_ready=lambda: len(ready_checks) != 2, destroy=lambda: destroyed.append(kind))
 
-    def submit(node, action, start, goal, kind, *, start_stamp, pump, on_path):
+    def submit(node, action, start, goal, kind, *, start_stamp, pump, on_path, live):
         planned.append(goal)
         if len(planned) == 1:
             return {"status": GoalStatus.STATUS_ABORTED, "error_code": 208}
@@ -199,8 +199,14 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
         return "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT" if len(followed) == 1 else "FOLLOW_PATH_SUCCEEDED"
 
     monkeypatch.setattr(motion, "ActionClient", client)
-    poses = iter([None, ((0., 0., 0.), 123), ((0., 0., 0.), 124), ((0., 0., 0.), 125)])
-    monkeypatch.setattr(motion, "localization", lambda _: next(poses))
+    ready_checks, stopped_poses = [], []
+
+    def localization(_):
+        ready_checks.append(None)
+        return None if len(ready_checks) == 1 else ((0., 0., 0.), 123)
+
+    monkeypatch.setattr(motion, "localization", localization)
+    monkeypatch.setattr(motion, "trace_stopped_pose", lambda *_: stopped_poses.append(True))
     monkeypatch.setattr(motion.planner, "submit", submit)
     monkeypatch.setattr(motion, "execute_follow_path", follow)
     monkeypatch.setattr(motion, "settle", lambda *_: {"mode": "STOPPED"})
@@ -209,10 +215,11 @@ def test_session_reuses_stack_after_nav2_failures_without_route_confirmation(mon
     motion.exercise(check, owner, lambda seconds, ready: ready(), report,
                     read_command=prompt, poll_command=lambda: None, journal=rows.append)
     assert report["operator_session_authorized"] and report["motion_outcome"] == "OPERATOR_CANCELLED"
-    assert len(planned) == 3 and len(followed) == 2 and len(clients) == len(destroyed) == 2
+    assert len(planned) == 4 and len(followed) == 3 and len(stopped_poses) == 3 and len(clients) == len(destroyed) == 2
     assert rows[0]["event"] == "GOAL_DEFERRED"
     assert [row["outcome"] for row in rows if row["event"] == "FOLLOW_PATH_RESULT"] == [
-        "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT", "FOLLOW_PATH_SUCCEEDED"]
+        "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT", "FOLLOW_PATH_SUCCEEDED",
+        "FOLLOW_PATH_SUCCEEDED"]
 
 
 def test_stopped_pose_trace_preserves_lookup_stamps_and_reports_missing_frame():
@@ -239,7 +246,7 @@ def test_stopped_pose_trace_preserves_lookup_stamps_and_reports_missing_frame():
     assert fields["poses"]["odom"]["stamp_ns"] == 123
     assert fields["poses"]["odom"]["position_m"][0] == .42
     assert "unavailable" in fields["poses"]["map"]
-    assert calls == [("odom", "base_link", 123), ("map", "base_link", 123), ("map", "base_link", 0)]
+    assert calls == [("odom", "base_link", 123), ("map", "base_link", 123)]
 
 
 def test_pipe_operator_source_retains_explicit_start_and_cancel():
@@ -256,3 +263,115 @@ def test_pipe_operator_source_retains_explicit_start_and_cancel():
     finally:
         os.close(writer)
         os.close(reader)
+
+
+def test_live_planner_keeps_waiting_beyond_offline_compute_budget():
+    stamp = Time(sec=42)
+    path = Path()
+    path.header.frame_id = "map"
+    intervals = []
+    result = future(SimpleNamespace(
+        status=GoalStatus.STATUS_SUCCEEDED,
+        result=SimpleNamespace(error_code=0, error_msg="", planning_time=Duration(sec=20), path=path)),
+        done=lambda: len(intervals) >= 5)
+    request = future(SimpleNamespace(accepted=True, get_result_async=lambda: result))
+    client = SimpleNamespace(send_goal_async=lambda goal: request, server_is_ready=lambda: True)
+    node = SimpleNamespace(get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: stamp)))
+
+    def pump(seconds, ready):
+        intervals.append(seconds)
+        return ready()
+
+    row = motion.planner.submit(node, client, (0., 0., 0.), (1., 0., 0.), "test", pump=pump, live=True)
+    assert row["status"] == GoalStatus.STATUS_SUCCEEDED
+    assert len(intervals) == 5
+
+
+@pytest.mark.parametrize("accepted", [False, True])
+def test_delayed_follow_acceptance_is_resolved_after_stop(monkeypatch, accepted):
+    calls = []
+    report = {"submitted_goals": 0}
+    reason = "FOLLOW_PATH_GOAL_RESPONSE_TIMEOUT"
+    owner = SimpleNamespace(mode="STOPPED", claim_attempted=True,
+                            request_stop=lambda why, **kw: calls.append("stop_requested") or why,
+                            step=lambda: calls.append("stop_confirmed"),
+                            drive_state=lambda: ("STOPPED", reason))
+    result = future(SimpleNamespace(status=GoalStatus.STATUS_CANCELED),
+                    done=lambda: "cancel_requested" in calls)
+
+    def cancel():
+        calls.append("cancel_requested")
+        return future(SimpleNamespace(goals_canceling=[]))
+
+    handle = SimpleNamespace(accepted=accepted, get_result_async=lambda: result, cancel_goal_async=cancel)
+    request = future(handle, done=lambda: "stop_confirmed" in calls)
+    action = SimpleNamespace(server_is_ready=lambda: True, send_goal_async=lambda _: request)
+    monkeypatch.setattr(motion.planner.rclpy, "spin_until_future_complete", lambda *args, **kw: None)
+
+    assert motion.execute_follow_path(SimpleNamespace(), owner, lambda _, ready: ready(), report,
+                                      action, Path(), lambda: None) == reason
+    assert report["follow_path_terminated"] and report["priority_stop_verified"]
+    assert calls == ["stop_requested", "stop_confirmed"] + (["cancel_requested"] if accepted else [])
+
+
+def test_unknown_request_is_fenced_and_late_acceptance_is_cancelled(monkeypatch):
+    callbacks, cancellations = [], []
+    handle = SimpleNamespace(accepted=True, cancel_goal_async=lambda: cancellations.append(True))
+    request = future(handle, done=lambda: False)
+    request.add_done_callback = callbacks.append
+    monkeypatch.setattr(motion.planner.rclpy, "spin_until_future_complete", lambda *args, **kw: None)
+    assert motion.planner.finish_action(SimpleNamespace(), request) == (False, None)
+    callbacks[0](future(handle))
+    assert cancellations == [True]
+
+
+@pytest.mark.parametrize("stop_verified,action_terminated", [(False, True), (True, False)])
+def test_follow_path_cannot_return_to_goals_with_unconfirmed_stop_or_action(monkeypatch,
+                                                                        stop_verified, action_terminated):
+    owner = SimpleNamespace(mode="STOPPED", claim_attempted=True,
+                            request_stop=lambda why, **kw: why, step=lambda: None,
+                            drive_state=lambda: ("STOPPED" if stop_verified else "STOPPING",
+                                                 "FOLLOW_PATH_REJECTED"))
+    action = SimpleNamespace(server_is_ready=lambda: True,
+                             send_goal_async=lambda _: future(SimpleNamespace(accepted=False)))
+    monkeypatch.setattr(motion.planner, "finish_action", lambda *args: (action_terminated, None))
+    reason = "FOLLOW_PATH_TERMINATION_UNVERIFIED" if stop_verified else "PRIORITY_STOP_UNVERIFIED"
+    with pytest.raises(ValueError, match=reason):
+        motion.execute_follow_path(SimpleNamespace(), owner, lambda _, ready: ready(),
+                                   {"submitted_goals": 0}, action, Path(), lambda: None)
+
+
+@pytest.mark.parametrize("command", ["STOP\n", "CANCEL\n", ""])
+def test_handshake_operator_interrupt_drains_delayed_planner_goal(monkeypatch, command):
+    import os
+
+    reader, writer = os.pipe()
+    if command:
+        os.write(writer, command.encode())
+    os.close(writer)
+    calls = []
+    result = future(SimpleNamespace(status=GoalStatus.STATUS_CANCELED),
+                    done=lambda: "cancel" in calls)
+
+    def cancel():
+        calls.append("cancel")
+        return future(SimpleNamespace(goals_canceling=[]))
+
+    handle = SimpleNamespace(accepted=True, get_result_async=lambda: result, cancel_goal_async=cancel)
+    request = future(handle, done=lambda: "accepted" in calls)
+    client = SimpleNamespace(send_goal_async=lambda _: request)
+    node = SimpleNamespace(get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(to_msg=lambda: Time(sec=1))))
+    monkeypatch.setattr(motion.planner.rclpy, "spin_until_future_complete",
+                        lambda *args, **kw: calls.append("accepted"))
+
+    def interrupted_pump(seconds, ready):
+        motion.LineCommands(reader).poll()
+        return ready()
+
+    try:
+        with pytest.raises(motion.OperatorCancel):
+            motion.planner.submit(node, client, (0., 0., 0.), (1., 0., 0.), "test",
+                                  pump=interrupted_pump, live=True)
+    finally:
+        os.close(reader)
+    assert calls == ["accepted", "cancel", "accepted"]

@@ -229,7 +229,52 @@ def pose_message(stamp, pose):
     return msg
 
 
-def submit(node, action, start, goal, kind, *, start_stamp=None, pump=None, on_path=None):
+ACTION_COMMUNICATION_S = 5
+ACTION_CLEANUP_S = 3
+TERMINAL_ACTION_STATES = {GoalStatus.STATUS_SUCCEEDED, GoalStatus.STATUS_ABORTED,
+                          GoalStatus.STATUS_CANCELED}
+
+
+def finish_action(node, request, handle=None, result=None):
+    """Cancel a live request and verify its terminal state before reuse."""
+    if request is None:
+        return True, None
+    if handle is None:
+        rclpy.spin_until_future_complete(node, request, timeout_sec=ACTION_CLEANUP_S)
+        if not request.done():
+            # The caller must fence the session and shut the server down.
+            # Meanwhile, cancel any acceptance received during teardown.
+            def cancel_late(future):
+                try:
+                    late = future.result()
+                    if late.accepted:
+                        late.cancel_goal_async()
+                except Exception:
+                    # Termination is still unverified and the session is fenced.
+                    return
+
+            request.add_done_callback(cancel_late)
+            return False, None
+        handle = request.result()
+    if not handle.accepted:
+        return True, None
+    if result is None:
+        result = handle.get_result_async()
+    acknowledged = None
+    if not result.done():
+        cancel = handle.cancel_goal_async()
+        rclpy.spin_until_future_complete(node, cancel, timeout_sec=ACTION_CLEANUP_S)
+        try:
+            acknowledged = bool(cancel.done() and cancel.result().goals_canceling)
+        except (RuntimeError, ValueError):
+            acknowledged = False
+        # Rejection or timeout of cancel can race with a terminal result.
+        if not result.done():
+            rclpy.spin_until_future_complete(node, result, timeout_sec=ACTION_CLEANUP_S)
+    return result.done() and result.result().status in TERMINAL_ACTION_STATES, acknowledged
+
+
+def submit(node, action, start, goal, kind, *, start_stamp=None, pump=None, on_path=None, live=False):
     def wait(future, seconds, phase):
         if pump is None:
             return await_future(node, future, seconds, phase)
@@ -243,18 +288,35 @@ def submit(node, action, start, goal, kind, *, start_stamp=None, pump=None, on_p
     request.goal = pose_message(stamp, goal)
     request.use_start = True
     request.planner_id = "GridBased"
-    handle = wait(action.send_goal_async(request), 5, kind + "_goal_response")
+    sent = action.send_goal_async(request)
+    handle = None
+    result_future = None
+    try:
+        handle = wait(sent, ACTION_COMMUNICATION_S, kind + "_goal_response")
+        if handle.accepted:
+            result_future = handle.get_result_async()
+            if live:
+                # The slice keeps callbacks and operator cancellation live.
+                # A healthy planner has no host-imposed compute deadline.
+                while not pump(ACTION_COMMUNICATION_S, result_future.done):
+                    if not action.server_is_ready():
+                        raise RuntimeError(f"TIMEOUT:{kind}_server_lost")
+                response = result_future.result()
+            else:
+                response = wait(result_future, 10, kind + "_result")
+            if response.status not in TERMINAL_ACTION_STATES:
+                raise RuntimeError("PLAN_RESULT_NOT_TERMINAL")
+    except (Exception, KeyboardInterrupt) as exc:
+        terminated, _ = finish_action(node, sent, handle, result_future)
+        if not terminated:
+            raise RuntimeError("PLANNER_ACTION_TERMINATION_UNVERIFIED") from exc
+        raise
     row = {"kind": kind, "accepted": handle.accepted, "start": start, "goal": goal,
            "request_stamp_ns": stamp.sec * 1_000_000_000 + stamp.nanosec, "planner_id": request.planner_id}
     if start_stamp is not None:
         row["start_stamp_ns"] = start_stamp.sec * 1_000_000_000 + start_stamp.nanosec
     if not handle.accepted:
         return row
-    try:
-        response = wait(handle.get_result_async(), 10, kind + "_result")
-    except RuntimeError:
-        wait(handle.cancel_goal_async(), 3, kind + "_cancel")
-        raise
     result = response.result
     if on_path is not None:
         on_path(result.path)
