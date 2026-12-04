@@ -368,3 +368,15 @@ It contains 9,473 nodes and 25,451 edges, SHA-256
 All six modified source and test files match Git byte for byte.
 Local export is `../graphify-exploration-fault-451fb3ab0c50`. The extractor
 reported 21 partially parsed files and 62 files without symbols.
+
+## BPuxDN load recovery candidate
+
+The third physical trial completed five routes before left-wheel
+`WHEEL_PROGRESS_MISSING` on carpet. Matching CTRACE establishes a
+340 ms plateau before reaching maximum PWM in the last control tick.
+This supports correcting effort escalation. It does not establish
+surface friction as the cause. The candidate retains all safety
+deadlines and is verified in software. Physical follow-up remains
+supervised autonomous apartment exploration, including normal
+household surfaces and in-place turns.
+[Evidence, replay and rollback](../diagnostics/esp32_traction_trace_deployment_step77_6.md#velocity-smooth-load-recovery-candidate)

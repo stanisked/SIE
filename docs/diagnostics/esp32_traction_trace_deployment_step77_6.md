@@ -198,3 +198,93 @@ next session. This is an evidence collection option. There is no cap on
 goals or runtime in the launcher. If one uninterrupted two-goal trace with
 guaranteed retention is required, review larger diagnostic-only storage
 or first-launch preservation in a separate candidate.
+
+## Velocity Smooth load recovery candidate
+
+Source `d13e2b481c18d15e753cf01f5572cc476241193a`. Software verification
+only. No ESP32 application image was produced or flashed for this change.
+
+BPuxDN CTRACE and UART evidence agree on boot `79210B7CE19C5675`,
+epoch 49, and the final left-wheel recovery. Verified manifests are
+`664819c4bf9b00ede37d1eed163ced464171f7a74b391003dae9864ce8809ed5`
+for the trace and
+`01cc266be43c3121b1937c5c446bf858df37538f77650a202d79738503e6d61b`
+for the mission. The final recovery lasted 460 ms and collected 5 of
+15 required signed ticks. The original controller held 215 for 340 ms.
+It reached 235 only 20 ms before the fault.
+
+A fresh encoder speed window supplies the existing calibration and
+one-count speed quantum. Velocity Smooth requests another ramp step
+when the measured deficit exceeds that quantum and the measured rate
+does not support the remaining signed proof within the existing
+recovery budget. A single-count window cannot demonstrate sustained
+motion. Sufficient measured speed holds the effort. The current
+corrected target is used, including wheel synchronization. COAST has
+priority and invalidates the ramp authorization until a new admissible
+speed window. The existing 5 PWM per 20 ms ramp and 235 ceiling remain.
+
+The 15-tick proof, 450 ms recovery deadline, 300 ms no-progress
+deadline, signed movement interpretation, physical breakaway profile,
+STOP, BRAKE, watchdog and latch behavior remain unchanged. New CVEL
+targets do not extend either deadline. The alternative non-smooth branch
+retains its legacy effort rule.
+
+The fixed-input replay uses the original CTRACE applied PWM as the
+original firmware result. It matches each row's targets to the UART
+epoch and sequence. The candidate runs the compiled recovery decision
+on the recorded speed estimates and the bounds on signed recovery
+progress from adjacent cumulative encoder samples. The UART journal
+does not locate every individual tick within those bounds. Both bounds
+give the same first-235 timing.
+
+| Time after recovery entry | Original PWM | Candidate PWM on recorded feedback |
+|---:|---:|---:|
+| 0 ms | 205 | 205 |
+| 40 ms | 215 | 215 |
+| 120 ms | 215 | 235 |
+| 380 ms | 220 | 235 |
+| 440 ms | 235 | 235 |
+
+The fixed-input candidate reaches maximum 320 ms earlier. On the same
+failed feedback the 460 ms observed fault tick still comes with 5 of
+15 ticks. No physical traction or timing improvement is inferred from
+the replay. Native forward, left-pivot and right-pivot cases verify
+sparse progress, adequate motion returning, overspeed COAST and
+persistent-stall latching. The earlier sBSzs1 replay remains covered.
+
+Both UART tests had omitted the sketch's real `handleContinuousPwm`
+from extraction. They now compile it and exercise framed PWM GET and
+guarded SET, including refusal in the inhibited image case. The native
+suite passed 22/22 with the original BPuxDN files. The host regression
+suite passed 186/186, including recorded mission and odometry replays.
+
+### Preserved applications and physical follow-up
+
+The deployed Step 77.6.5 source remains at
+`80a4a343741bbcee97449bc42d33fc683a78d274`. Its source tree matched the
+pre-candidate firmware tree. The retained upload package verified 7/7
+files. Application SHA-256
+`610292d05fd13efb8a7a9de2522bbbc7bf781ed2c529ffc1abb11b9fb5021d80`.
+Its application path is
+`$HOME/.local/state/sie/evidence/step77_6_speed-hysteresis_upload.GOW0Mp/application.bin`.
+For a separately authorized rollback with traction disconnected, use
+the existing `upload-traction-trace.sh speed-hysteresis` mode with
+that application. The earlier accepted Velocity Smooth baseline
+source `445c994854cc44f06ec1ca7056e12a3408d489d5` and backup remain
+available under the documented `rollback` mode. Its preserved binary
+hash is `55f4c397d019210bbfe1072203dce34e032e27a00ab7785fb73fc9db2fb73e57`.
+
+After an independently reviewed build and a separately authorized
+deployment, validate in the existing supervised `explore-apartment`
+mission. Include normal household surfaces and in-place turns as
+the mission requires. Capture sustained mission progress and traction
+trace across any recovery. Physical response, surface dependence and
+the ability to overcome the recorded load remain open. No fault is
+cleared or bypassed by the candidate.
+
+The unchanged encoder telemetry suite also passed 33/33. Graphify was
+rebuilt from the exact candidate archive with 9,482 nodes and
+25,481 edges, SHA-256 `47947156fccbacaea265c702f8424b410fcf530f784206102658cfe88af8e238`.
+All four modified source and test files match Git byte for byte.
+Local export is `../graphify-velocity-recovery-d13e2b481c18`. The extractor
+reported 21 partially parsed files and 62 files without symbols.
