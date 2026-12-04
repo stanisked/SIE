@@ -248,7 +248,23 @@ session still retains the previous proof for cancellation and cleanup.
 Initial pose and source stamp are included with the FollowPath trace start.
 
 The 147-test software suite and both opt-in Lyrical DDS fixtures passed.
-Pi Jazzy verification and physical precision remain open.
+On 2026-12-04 the Pi 5 Jazzy run passed 29/29 tests in 13.30 s, including
+2/2 real DDS fixtures. Native C++ TF receiver build passed. The laptop copy
+of `/tmp/sie-jazzy-goal-recovery.2LzgPf` verified 4/4 manifest entries.
+Manifest SHA-256:
+`144254e0f7c9065800ce7d950b7a1a99cd2cb7ae53d9283981e7051bbf43dfdc`.
+The environment log records Linux aarch64, Jazzy, domain 198, Nav2 messages
+1.3.14, rclcpp 28.1.23 and rclpy 7.1.13. It identifies staged commit
+`6018c4c6f1044f80314dc0bc3cf72da841310744`, whose executable source matches
+the executable commit above.
+
+R28/R29 verified delayed attribution of an already received native GID without
+republication, with the discovery snapshot deliberately withheld. A legitimate
+publisher restart passed. Natural discovery ordering and receipts that never
+acquire usable identity remain open. R41/R45/R120 and per-goal evidence isolation
+passed through the real DDS synthetic actions and mock-transport regression
+suite. R44 STOP and settle protections remain in place. Physical stopping and
+20 mm goal accuracy remain open. Remediation remains PARTIAL and compliance OPEN.
 [Operator verification and measurement procedure](../diagnostics/step77_jazzy_precision_readiness.md)
 
 Graphify source was a fresh archive of the executable commit above.

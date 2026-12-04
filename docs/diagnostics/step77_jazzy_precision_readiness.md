@@ -73,4 +73,7 @@ interpreting the Goal Checker result. Report the 20 mm comparison separately
 for localization and independent physical measurements. If physical uncertainty
 spans 20 mm, that comparison is inconclusive. Keep missing pose fields explicit.
 
-No Pi or physical run was performed for this preparation.
+The motor-off Pi run on 2026-12-04 passed 29/29 tests, including both DDS
+fixtures. All four files in its evidence manifest verified on the laptop.
+The supervised physical experiment remains pending.
+[Runtime evidence and scope](../handoffs/SIEE_ARCH014_HANDOFF_20261203.md#integrated-jazzy-verification-and-precision-approach-readiness)
