@@ -74,3 +74,25 @@ def test_measured_tf_wait_and_missing_tf_model():
     assert replay(TF_QUEUE_SIZE, 0.199) == [0]
     assert replay(TF_QUEUE_SIZE, None) == []
     assert replay(TF_QUEUE_SIZE, 0.201) == []
+
+
+def test_pi_4jvqp6_recorded_header_geometry():
+    # The first scan in scan_timing.jsonl, with synthetic obstacle ranges.
+    scan = source(502)
+    scan.angle_max = 6.2831854820251465
+    scan.angle_increment = 0.012541288509964943
+    scan.range_min = 0.019999999552965164
+    scan.range_max = 25.0
+    scan.ranges[30:34] = [1.0, 13.0, 25.0, math.inf]
+    adjusted = slam_scan(scan)
+    assert adjusted.header is scan.header
+    assert (adjusted.range_min, adjusted.range_max) == (scan.range_min, 25.0)
+    assert [value for value in adjusted.ranges if math.isfinite(value)] == [1.0, 13.0]
+
+
+@pytest.mark.parametrize("limits", ((-0.02, 25.0), (0.02, math.inf), (math.nan, 25.0), (25.0, 25.0)))
+def test_invalid_range_limits(limits):
+    scan = source(502)
+    scan.range_min, scan.range_max = limits
+    with pytest.raises(ValueError, match="INVALID_LD19_RANGE_LIMITS"):
+        slam_scan(scan)

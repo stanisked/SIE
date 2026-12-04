@@ -19,10 +19,11 @@ def normalize_ld19(source):
     if (count < 2 or not math.isclose(source.angle_min, 0, abs_tol=1e-6)
             or not math.isclose(source.angle_max, math.tau, abs_tol=1e-6)
             or not math.isclose(source.angle_increment * (count - 1), math.tau, abs_tol=1e-6)
-            or not math.isclose(source.range_min, 0.02, abs_tol=1e-6)
-            or not math.isclose(source.range_max, 12.0, abs_tol=1e-6)
             or len(source.intensities) not in (0, count)):
         raise ValueError("UNSUPPORTED_LD19_SCAN_GEOMETRY")
+
+    if not (math.isfinite(source.range_max) and 0 <= source.range_min < source.range_max):
+        raise ValueError("INVALID_LD19_RANGE_LIMITS")
 
     ranges = [math.nan] * BEAM_COUNT
     intensities = [math.nan] * BEAM_COUNT if source.intensities else []

@@ -135,7 +135,7 @@ class Observer(slam.Check):
         self.motion_trace = None
         self.observation_journals = None
         self.slam_scan_publisher = None
-        self.slam_scan_counts = Counter()
+        self.slam_scan_counts = Counter(published=0)
         self.latest_scan = None
         self.latest_collision_arc = None
         self.collision_journal = None
@@ -176,13 +176,14 @@ class Observer(slam.Check):
             else:
                 self.slam_scan_publisher.publish(derived)
                 self.slam_scan_counts["published"] += 1
-        if self.collision_journal is not None and observation is not None:
+        if observation is not None and (self.slam_scan_publisher is not None or self.collision_journal is not None):
             observation["scan_geometry"] = {
                 name: json_number(getattr(message, name))
                 for name in ("angle_min", "angle_max", "angle_increment", "time_increment",
                              "scan_time", "range_min", "range_max")
             }
-            self.latest_scan = message, stamp
+            if self.collision_journal is not None:
+                self.latest_scan = message, stamp
 
     def observe_collision_arc(self, message):
         self.latest_collision_arc = message, time.monotonic_ns()
@@ -304,7 +305,8 @@ def graph_released(check, snapshot):
                  planner.PLANNER, planner.COSTMAP_NODE, controller.OWNER, costmap.OWNER}
     return (not protected.intersection(snapshot["nodes"])
             and all(not snapshot["publishers"].get(topic)
-                    for topic in (slam.SCAN, "/odom", "/map", costmap.TOPIC, planner.COSTMAP, CMD)))
+                    for topic in (slam.SCAN, slam_scan_geometry.TOPIC, "/odom", "/map",
+                                  costmap.TOPIC, planner.COSTMAP, CMD)))
 
 
 def verify_disarmed(owner):
@@ -356,8 +358,10 @@ def verify_route(node, topic, owner, kind, subscriber=None):
 def verify_graph(check):
     grid_type = "nav2_msgs/msg/Costmap"
     map_type = "nav_msgs/msg/OccupancyGrid"
+    derived_scan = check.slam_scan_publisher is not None
     routes = {
-        slam.SCAN: verify_route(check, slam.SCAN, slam.LD19, slam.SCAN_TYPE, slam.MAPPER),
+        slam.SCAN: verify_route(check, slam.SCAN, slam.LD19, slam.SCAN_TYPE,
+                                None if derived_scan else slam.MAPPER),
         "/local_scan": verify_route(check, slam.SCAN, slam.LD19, slam.SCAN_TYPE, costmap.OWNER),
         "/odom": verify_route(check, "/odom", NODE, "nav_msgs/msg/Odometry", controller.OWNER),
         "/map": verify_route(check, "/map", slam.MAPPER, map_type, planner.COSTMAP_NODE),
@@ -365,6 +369,9 @@ def verify_graph(check):
         planner.COSTMAP: verify_route(check, planner.COSTMAP, planner.COSTMAP_NODE, grid_type, NODE),
         CMD: verify_route(check, CMD, controller.OWNER, TWIST_STAMPED, NODE),
     }
+    if derived_scan:
+        routes[slam_scan_geometry.TOPIC] = verify_route(
+            check, slam_scan_geometry.TOPIC, NODE, slam.SCAN_TYPE, slam.MAPPER)
     if routes[slam.SCAN]:
         require(routes[slam.SCAN]["publisher"]["gid"] == check.ld19_startup_gid.hex(),
                 "LD19_PUBLISHER_AUTHORITY_CHANGED")
@@ -618,7 +625,14 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
              [executable("slam_toolbox", "async_slam_toolbox_node"), "--ros-args", "-r", "__node:=slam_toolbox",
               "--params-file", str(mapper_yaml), "-p", "use_lifecycle_manager:=false"])
     interval = mapper_parameters["map_update_interval"]
-    require(pump(interval + 10, lambda: bool(check.map_summaries)), "LIVE_SLAM_MAP_NOT_OBSERVED")
+    map_observed = pump(interval + 10, lambda: bool(check.map_summaries))
+    if check.slam_scan_publisher is not None:
+        topic = slam_scan_geometry.TOPIC
+        report["slam_scan_geometry"]["dds_publishers"] = [
+            slam.endpoint_record(ep) for ep in check.get_publishers_info_by_topic(topic)]
+        report["slam_scan_geometry"]["dds_subscribers"] = [
+            slam.endpoint_record(ep) for ep in check.get_subscriptions_info_by_topic(topic)]
+    require(map_observed, "LIVE_SLAM_MAP_NOT_OBSERVED")
     _, planner_yaml = planner.effective_config(evidence,
                                                SimpleNamespace(resolution=check.map_summaries[-1]["resolution_m"]),
                                                footprint)
@@ -735,10 +749,11 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
     processes = slam.Processes(evidence)
     started = []
     try:
+        derived_scan = explore or traction_power_disconnected
         mapper_yaml, timeout, mount, report["slam_toolbox"] = slam.config(
             slam.ROOT, evidence, mount_v2=True,
-            scan_topic=slam_scan_geometry.TOPIC if explore else slam.SCAN,
-            scan_queue_size=slam_scan_geometry.TF_QUEUE_SIZE if explore else None)
+            scan_topic=slam_scan_geometry.TOPIC if derived_scan else slam.SCAN,
+            scan_queue_size=slam_scan_geometry.TF_QUEUE_SIZE if derived_scan else None)
         report["self_body_filter"] = "NOT_APPLICABLE_TO_LD19_MOUNT_V2_RAW_SCAN"
         report["tf_audit_executable_sha256"] = sha256(native) if native else None
         report["mapper_tf_timeout_s"] = timeout
@@ -746,7 +761,7 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
                                      if key.startswith(("ROS_", "RMW_", "CYCLONEDDS_", "FASTDDS_", "FASTRTPS_"))}
         rclpy.init(args=[], signal_handler_options=SignalHandlerOptions.NO)
         check = Observer(mount, evidence)
-        if explore:
+        if derived_scan:
             check.slam_scan_publisher = check.create_publisher(
                 slam.LaserScan, slam_scan_geometry.TOPIC, qos_profile_sensor_data)
             report["slam_scan_geometry"] = {
@@ -801,6 +816,9 @@ def run(evidence, native, *, traction_power_disconnected, supervised=False, trac
         refusal.append(f"{type(exc).__name__}:{exc}")
     finally:
         try:
+            if check is not None and check.slam_scan_publisher is not None:
+                check.destroy_publisher(check.slam_scan_publisher)
+                check.slam_scan_publisher = None
             report["shutdown"] = processes.stop(keep={"tf_audit"})
             if any(row["signals"] != ["SIGINT"] or row["exit_code"] != 0
                    for row in report["shutdown"].values()):
