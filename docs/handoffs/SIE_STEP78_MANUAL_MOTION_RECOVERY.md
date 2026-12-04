@@ -196,3 +196,26 @@ with 4157 overwritten records. Its device window starts at 1137130 ms,
 after the final block at 1023310 ms. It corroborates the final epoch and
 zero/COAST output, while the block timeline comes from UART and encoder
 journals. Original evidence and qualification JSON remain preserved.
+
+## Phase B offline policy checkpoint
+
+Source `02402bee51148f0e4d11f1940617c124817a9b16` prepares a stopped-motion
+observation with boot, epochs, fault metadata, pose stamp and failed goal.
+World State Manager owns its storage. The offline Task Evaluator uses fresh
+pose and connected observed-free space. The Decision Engine can select an
+alternative frontier viewpoint and excludes the failed goal cell and attempts
+provided by the caller. A selected viewpoint still requires a new native Nav2
+plan and collision-checked action. This prototype neither relabels UNKNOWN
+nor authorizes motion. Focused policy and execution regressions passed 60/60.
+
+The operational handoff from UnifiedUart's blocked event and verified settle
+to the mission's World State is open. Retain the prior action until Nav2
+confirms termination, pass a fresh stamped localization observation, and use
+a new plan and goal generation before explicit rearm. Test failed cancellation,
+stale feedback and repeated blockage before enabling this in the runtime.
+The offline policy exercises alternative approaches and does not implement
+specific retreat or arc maneuvers.
+
+Graphify code-only rebuild used the exact archive above and produced 9561
+nodes and 25695 edges, SHA-256 `51407521a96308b5fa59a5f58574f7c7240d4ecbd541a54410fa9ac3751f9aaa`.
+Local export `../graphify-step78-recovery-02402bee5114`.
