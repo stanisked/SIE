@@ -1,8 +1,10 @@
 # Step 78 Phase A — Manual motion recovery
 
-**Software candidate.** Source `06a1229b639ac1da686243a189c9c9ec50e2deec`.
+**Current status: physically accepted for supervised manual DIRECT PWM recovery.** See the physical review below. Phase B is operationally integrated and software verified; its Jazzy and physical acceptance remain open. [Current Phase B handoff](SIE_STEP78_AUTONOMOUS_MOTION_RECOVERY.md).
+
+**Historical software candidate.** Source `06a1229b639ac1da686243a189c9c9ec50e2deec`.
 Baseline `19ca48288efef1398a6641d7b4f063ac026cb33b`. Keep the original autonomous
-failure packages and v13 braking fault. Physical validation remains open.
+failure packages and v13 braking fault. Physical validation was open at candidate preparation.
 
 ## Fault lifecycle
 
@@ -126,7 +128,7 @@ Baseline images and original failure evidence remain available.
 
 ## Phase B boundary
 
-Phase B remains open. Carry the motion event with provenance through the
+Historical Phase B design boundary (physical acceptance remains open). Carry the motion event with provenance through the
 Data Contracts after Phase A physical review. World State Manager remains the
 sole writer of accepted facts. Task Evaluator assesses feasibility against
 current spatial and actuator evidence. Decision Engine can select retreat,
@@ -208,8 +210,8 @@ provided by the caller. A selected viewpoint still requires a new native Nav2
 plan and collision-checked action. This prototype neither relabels UNKNOWN
 nor authorizes motion. Focused policy and execution regressions passed 60/60.
 
-The operational handoff from UnifiedUart's blocked event and verified settle
-to the mission's World State is open. Retain the prior action until Nav2
+At this offline checkpoint, the operational handoff from UnifiedUart's blocked event and verified settle
+to the mission's World State was open; it was subsequently implemented in `a7896c3e527bb2756027fc2a031bdc4d47068e12`. See the current Phase B handoff. Retain the prior action until Nav2
 confirms termination, pass a fresh stamped localization observation, and use
 a new plan and goal generation before explicit rearm. Test failed cancellation,
 stale feedback and repeated blockage before enabling this in the runtime.
