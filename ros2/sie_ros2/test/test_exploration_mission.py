@@ -97,7 +97,7 @@ def test_multiroom_mission_uses_supervisor_and_mock_uart(monkeypatch, tmp_path):
     monkeypatch.setattr(motion.planner, "submit", plan)
     rows = []
     motion.exercise(check, owner, pump, report, read_command=mission.read, poll_command=mission.poll,
-                    journal=rows.append, on_outcome=mission.observe_outcome)
+                    journal=rows.append, on_outcome=mission.observe_outcome, orient_path=mission.orient_path)
     mission.save_map(tmp_path)
     assert report["motion_outcome"] == "EXPLORATION_COMPLETE"
     assert len(planned) == 4 and len(set(planned)) == 4 and report["submitted_goals"] == 3
@@ -221,3 +221,21 @@ def test_second_trial_map_replay_diversifies_failed_approach():
         math.dist(current["goal"][:2], point) for point in failed)
     assert mission.grid.cell(*mission.grid.index(*goal[:2])) == 0
     assert source == mission.grid.source
+
+
+def test_autonomous_orientation_follows_actual_final_approach_only():
+    mission = exploration_mission.ExplorationMission(SimpleNamespace(), {}, commands=object())
+    path = Path()
+    for x, y in ((0., 0.), (1., 0.), (1., .3), (1., .3)):
+        pose = PoseStamped()
+        pose.pose.position.x, pose.pose.position.y = x, y
+        pose.pose.orientation.w = 1.
+        path.poses.append(pose)
+    original = [(p.pose.position.x, p.pose.position.y) for p in path.poses]
+    from math import pi, atan2
+    assert mission.orient_path(path) == pytest.approx(pi / 2)
+    assert [(p.pose.position.x, p.pose.position.y) for p in path.poses] == original
+    assert path.poses[0].pose.orientation.w == 1.
+    end = path.poses[-1].pose.orientation
+    assert 2 * atan2(end.z, end.w) == pytest.approx(pi / 2)
+    assert mission.orient_path(Path()) is None

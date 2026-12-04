@@ -2,10 +2,11 @@
 
 from hashlib import sha256
 import json
+import math
 
 from action_msgs.msg import GoalStatus
 
-from sie.decision_engine.engine import exploration_goal
+from sie.decision_engine.engine import arrival_heading, exploration_goal
 from sie.task_evaluator.evaluator import evaluate_exploration
 from sie.world_state.updater import WorldStateManager
 
@@ -15,12 +16,13 @@ from .step77_4_motion import LineCommands, MissionComplete, localization
 
 class ExplorationMission:
     def __init__(self, check, report, *, commands=None, locate=localization, travel_reference=.5,
-                 lookahead=.3, journal=None):
+                 lookahead=.3, approach_distance=.15, journal=None):
         self.check = check
         self.commands = commands if commands is not None else LineCommands(0)
         self.locate = locate
         self.travel_reference = travel_reference
         self.lookahead = lookahead
+        self.approach_distance = approach_distance
         self.journal = journal
         self.progress_key = self.progress = None
         self.world = WorldStateManager()
@@ -146,6 +148,16 @@ class ExplorationMission:
         start_kind = {None: "OUTSIDE_MAP", -1: "UNKNOWN", 0: "FREE"}.get(progress.start_occupancy, "OCCUPIED")
         self.status("EXPLORING" if start_kind == "FREE" else f"EXPLORING_FROM_{start_kind}_START_USING_NAV2")
         return "GOAL " + " ".join(map(str, goal))
+
+    def orient_path(self, path):
+        points = [(row.pose.position.x, row.pose.position.y) for row in path.poses]
+        yaw = arrival_heading(points, self.approach_distance)
+        if yaw is not None:
+            orientation = path.poses[-1].pose.orientation
+            orientation.x = orientation.y = 0.
+            orientation.z = math.sin(yaw / 2)
+            orientation.w = math.cos(yaw / 2)
+        return yaw
 
     def observe_outcome(self, row):
         event = row["event"]

@@ -412,10 +412,11 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     mapper_parameters = yaml.safe_load(mapper_yaml.read_text())["slam_toolbox"]["ros__parameters"]
     if explore:
         from .exploration_mission import ExplorationMission
-        lookahead = controller_config[controller.OWNER]["ros__parameters"]["FollowPath"]["lookahead_dist"]
+        rpp = controller_config[controller.OWNER]["ros__parameters"]["FollowPath"]
         check.exploration = ExplorationMission(
             check, report, travel_reference=mapper_parameters["minimum_travel_distance"],
-            lookahead=lookahead, journal=write_goal)
+            lookahead=rpp["lookahead_dist"], approach_distance=rpp["approach_velocity_scaling_dist"],
+            journal=write_goal)
 
     live_tf = None
     if supervised:
@@ -626,7 +627,8 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         if explore:
             mission = check.exploration
             exercise(check, owner, pump, report, read_command=mission.read,
-                     poll_command=mission.poll, journal=write_goal, on_outcome=mission.observe_outcome)
+                     poll_command=mission.poll, journal=write_goal, on_outcome=mission.observe_outcome,
+                     orient_path=mission.orient_path)
             if report.get("motion_outcome") == "OPERATOR_CANCELLED":
                 mission.status("OPERATOR_CANCELLED")
         else:

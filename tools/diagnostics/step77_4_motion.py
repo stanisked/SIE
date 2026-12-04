@@ -252,7 +252,7 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
     return stop_reason
 
 
-def exercise(check, owner, pump, report, *, read_command=None, poll_command=None, journal=None, on_outcome=None):
+def exercise(check, owner, pump, report, *, read_command=None, poll_command=None, journal=None, on_outcome=None, orient_path=None):
     """Run an explicitly authorized session using the supplied command source."""
     if read_command is None or poll_command is None:
         commands = LineCommands(sys.stdin.fileno())
@@ -330,6 +330,13 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                 continue
             require(paths and paths[0].header.frame_id == "map" and paths[0].poses,
                     "INVALID_NAV2_PATH_PAYLOAD")
+            if orient_path is not None:
+                arrival_yaw = orient_path(paths[0])
+                if arrival_yaw is not None:
+                    log({"event": "AUTONOMOUS_ARRIVAL_HEADING", "goal": goal,
+                         "path_arrival_yaw_rad": arrival_yaw,
+                         "path_end_xy_m": [paths[0].poses[-1].pose.position.x,
+                                           paths[0].poses[-1].pose.position.y]})
             attempt = {"submitted_goals": report["submitted_goals"]}
             goal_index += 1
             trace = getattr(check, "motion_trace", None)

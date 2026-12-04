@@ -35,3 +35,23 @@ def exploration_goal(observation, progress, attempted, *, travel_reference, look
 
     selected = max(options(), key=lambda row: row[0], default=None)
     return None if selected is None else selected[1:]
+
+
+def arrival_heading(points, distance):
+    """Heading of the last approach, from the planner's actual route."""
+    if len(points) < 2 or distance <= 0:
+        return None
+    end = points[-1]
+    near = end
+    for far in reversed(points[:-1]):
+        segment = math.dist(near, far)
+        if segment > distance:
+            near = tuple(a + (b - a) * distance / segment for a, b in zip(near, far))
+            break
+        near = far
+        distance -= segment
+        if distance == 0:
+            break
+    if near == end:
+        return None
+    return math.atan2(end[1] - near[1], end[0] - near[0])
