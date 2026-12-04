@@ -592,6 +592,9 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         timing=ReceiptClock(params["max_host_age_s"], params["max_ros_offset_step_s"]),
         acquisition_hz=params["acquisition_hz"], max_interval_us=round(params["max_sample_interval_s"] * 1e6),
         emit=emit, command_topic=CMD, trace=trace.emit if trace else None)
+    # The validated firmware token selects stop-and-settle on insufficient
+    # progress. The session, not the token name, supplies recovery authority.
+    binding.owner.manual_recovery = explore
     worker = UartWorker(binding.owner, lambda: rclpy.spin_once(check, timeout_sec=.005)) if supervised else None
     if worker:
         stack.callback(worker.close)
@@ -603,6 +606,8 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     check.binding = binding
     report["boot_session_id"] = owner.initialize()
     report["controller_preflight"] = verify_disarmed(owner)
+    if explore:
+        report["motion_recovery_capability"] = owner.manual_recovery
 
     def tick():
         if worker:
@@ -696,7 +701,8 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
             mission = check.exploration
             exercise(check, owner, pump, report, read_command=mission.read,
                      poll_command=mission.poll, journal=write_goal, on_outcome=mission.observe_outcome,
-                     orient_path=mission.orient_path)
+                     orient_path=mission.orient_path, recovery_epoch=mission.recovery_epoch,
+                     recovery_path_is_new=mission.recovery_path_is_new)
             if report.get("motion_outcome") == "OPERATOR_CANCELLED":
                 mission.status("OPERATOR_CANCELLED")
         else:

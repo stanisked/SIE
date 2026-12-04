@@ -113,7 +113,7 @@ def trace_stopped_pose(check, goal_index, goal, state):
                stop_epoch=state.get("epoch"), poses=frames)
 
 
-def settle(owner, pump):
+def settle(owner, pump, *, recovery=False):
     next_check_ns = 0
 
     def ready():
@@ -126,7 +126,9 @@ def settle(owner, pump):
                 and all(mode[f"{side}_{value}"] == 0 for side in ("left", "right")
                         for value in ("target_ticks_s", "requested_pwm", "applied_pwm")),
                 "UNEXPECTED_OUTPUT_WHILE_SETTLING")
-        return mode["mode"] == "STOPPED" and owner.quiet_feedback()
+        return (mode["mode"] == "STOPPED" and owner.quiet_feedback() and
+                (not recovery or mode["arm_ready"] and mode["encoder_sample_valid"] and
+                 all(mode[f"{side}_applied_mode"] == "COAST" for side in ("left", "right"))))
 
     # This is the existing stopping qualification observation budget,
     # independent of the duration of a navigation goal.
@@ -134,10 +136,11 @@ def settle(owner, pump):
     return owner.last_status
 
 
-def execute_follow_path(check, owner, pump, report, action, path, guard):
+def execute_follow_path(check, owner, pump, report, action, path, guard, *, recovery_epoch=None):
     """Keep stepping the existing owner while waiting on Nav2 actions."""
     handle = result = request = None
     worker_stopped = False
+    previous_block = getattr(owner, "motion_blocked", None)
     stop_reason = "FOLLOW_PATH_INTERRUPTED"
     if not pump(planner.ACTION_COMMUNICATION_S, action.server_is_ready):
         return "FOLLOW_PATH_UNAVAILABLE"
@@ -190,10 +193,16 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
                     stop_reason = "ENCODER_QUIET_FEEDBACK_UNAVAILABLE_BEFORE_ARM"
             elif not result.done():
                 guard()
-                ready = owner.rearm()
+                if recovery_epoch is None:
+                    ready = owner.rearm()
+                elif localization(check) is None:
+                    ready = False
+                    stop_reason = "RECOVERY_LOCALIZATION_UNAVAILABLE_BEFORE_ARM"
+                else:
+                    ready = owner.rearm(recovery_epoch=recovery_epoch)
                 if ready:
                     report["armed_epoch"] = owner.epoch
-                else:
+                elif stop_reason == "FOLLOW_PATH_INTERRUPTED":
                     stop_reason = "CONTINUOUS_ARM_NOT_READY"
             while ready and not result.done():
                 guard()
@@ -255,11 +264,18 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
     if owner.claim_attempted:
         require(report.get("priority_stop_verified"), "PRIORITY_STOP_UNVERIFIED")
     require(report.get("follow_path_terminated") is not False, "FOLLOW_PATH_TERMINATION_UNVERIFIED")
+    block = getattr(owner, "motion_blocked", None)
+    if block is not None and block is not previous_block:
+        require(report.get("priority_stop_verified") and report.get("follow_path_terminated") is True,
+                "MOTION_BLOCK_RECOVERY_AUTHORITY_UNVERIFIED")
+        report["motion_block"] = block
+        return "MOTION_BLOCKED"
     require(not worker_stopped or stop_reason in RECOVERABLE_STOPS, f"DRIVE_DISARMED:{stop_reason}")
     return stop_reason
 
 
-def exercise(check, owner, pump, report, *, read_command=None, poll_command=None, journal=None, on_outcome=None, orient_path=None):
+def exercise(check, owner, pump, report, *, read_command=None, poll_command=None, journal=None,
+             on_outcome=None, orient_path=None, recovery_epoch=None, recovery_path_is_new=None):
     """Run an explicitly authorized session using the supplied command source."""
     if read_command is None or poll_command is None:
         commands = LineCommands(sys.stdin.fileno())
@@ -294,10 +310,16 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
             return ready()
         return pump(seconds, poll)
 
+    def idle_pump(seconds, ready):
+        def checked():
+            guard()
+            return ready()
+        return pump(seconds, checked)
+
     goal_index = 0
     try:
         while True:
-            parts = read_command(pump, "Enter GOAL x y yaw (map metres/radians) or CANCEL.").split()
+            parts = read_command(idle_pump, "Enter GOAL x y yaw (map metres/radians) or CANCEL.").split()
             try:
                 if len(parts) != 4 or parts[0] != "GOAL":
                     raise ValueError("INVALID_GOAL")
@@ -317,6 +339,11 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                 continue
             guard()
             start, stamp = current
+            block_pending = getattr(owner, "motion_blocked", None) is not None
+            planned_recovery_epoch = recovery_epoch(stamp) if block_pending and recovery_epoch is not None else None
+            if block_pending and planned_recovery_epoch is None:
+                log({"event": "GOAL_DEFERRED", "goal": goal, "reason": "RECOVERY_PLAN_CONTEXT_UNAVAILABLE"})
+                continue
             paths = []
             if not active_pump(5, plan.server_is_ready) or not active_pump(5, action.server_is_ready):
                 log({"event": "GOAL_DEFERRED", "goal": goal, "reason": "NAV2_ACTION_UNAVAILABLE"})
@@ -337,6 +364,9 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                 continue
             require(paths and paths[0].header.frame_id == "map" and paths[0].poses,
                     "INVALID_NAV2_PATH_PAYLOAD")
+            if recovery_path_is_new is not None and not recovery_path_is_new(paths[0]):
+                log({"event": "GOAL_DEFERRED", "goal": goal, "reason": "RECOVERY_PATH_REPEATS_BLOCKED_ROUTE"})
+                continue
             if orient_path is not None:
                 arrival_yaw = orient_path(paths[0])
                 if arrival_yaw is not None:
@@ -352,7 +382,8 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                            initial_pose_map=start, initial_pose_stamp_ns=stamp,
                            path_stamp_ns=slam.stamp_ns(paths[0].header.stamp))
             try:
-                outcome = execute_follow_path(check, owner, active_pump, attempt, action, paths[0], guard)
+                recovery = {"recovery_epoch": planned_recovery_epoch} if block_pending else {}
+                outcome = execute_follow_path(check, owner, active_pump, attempt, action, paths[0], guard, **recovery)
             except (ValueError, RuntimeError, OSError) as exc:
                 log({"event": "FOLLOW_PATH_INTERRUPTED", "goal": goal, "reason": str(exc),
                                  "stop_reason": attempt.get("stop_request_reason")})
@@ -362,13 +393,20 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                 # evidence comes exclusively from this invocation.
                 if "priority_stop_verified" in attempt:
                     for key in ("post_stop_controller", "follow_path", "follow_path_cancel_acknowledged",
-                                "follow_path_terminated", "armed_epoch", "stop_request_reason"):
+                                "follow_path_terminated", "armed_epoch", "stop_request_reason", "motion_block"):
                         report.pop(key, None)
                 report.update(attempt)
                 if attempt.get("priority_stop_verified"):
-                    stopped = settle(owner, pump)
+                    stopped = settle(owner, pump, recovery=True) if attempt.get("motion_block") else settle(owner, pump)
                     report["post_stop_controller"] = attempt["post_stop_controller"] = stopped
                     trace_stopped_pose(check, goal_index, goal, stopped)
+            if outcome == "MOTION_BLOCKED":
+                # A post-settle ROS time is a lower bound for the next localization
+                # observation, even if no map transform exists at this instant.
+                log({"event": "MOTION_BLOCK_STOPPED", "goal": goal, "start": start,
+                     "block": attempt["motion_block"], "stop": stopped,
+                     "path_xy": [(pose.pose.position.x, pose.pose.position.y) for pose in paths[0].poses],
+                     "pose_after_ns": check.get_clock().now().nanoseconds})
             log({"event": "FOLLOW_PATH_RESULT", "goal": goal, "outcome": outcome,
                              "action": attempt.get("follow_path"), "stop": attempt.get("post_stop_controller")})
             print(f"{outcome}. Choose another goal or CANCEL.", flush=True)

@@ -6,8 +6,9 @@ import math
 
 from action_msgs.msg import GoalStatus
 
-from sie.decision_engine.engine import arrival_heading, exploration_goal
-from sie.task_evaluator.evaluator import evaluate_exploration
+from sie.contracts.motion_recovery import StoppedMotionBlock
+from sie.decision_engine.engine import arrival_heading, exploration_goal, recovery_goal
+from sie.task_evaluator.evaluator import evaluate_exploration, evaluate_recovery, recovery_retreat_cell
 from sie.world_state.updater import WorldStateManager
 
 from .step75_6b.recorded_grid import Grid
@@ -37,6 +38,9 @@ class ExplorationMission:
         self.last_status = None
         self.retry_after_stamp = None
         self.goal_map_stamp = None
+        self.recovery_goal_epoch = None
+        self.blocked_goals = {}
+        self.blocked_routes = set()
 
     def poll(self):
         self.commands.poll()  # STOP, CANCEL and EOF remain available.
@@ -68,7 +72,29 @@ class ExplorationMission:
                               "map_stamp_ns": self.grid.stamp if self.grid else None})
 
 
+    def recovery_epoch(self, pose_stamp_ns):
+        block = self.world.stopped_motion_block
+        if block is not None and pose_stamp_ns >= block.minimum_pose_stamp_ns:
+            return self.recovery_goal_epoch
+        return None
+
+    def recovery_path_is_new(self, path):
+        if self.world.stopped_motion_block is None:
+            return True
+
+        def cells(points):
+            route = []
+            for point in points:
+                cell = self.grid.index(*point)
+                if not route or cell != route[-1]:
+                    route.append(cell)
+            return route
+
+        planned = cells((pose.pose.position.x, pose.pose.position.y) for pose in path.poses)
+        return bool(planned) and all(planned != cells(old) for old in self.blocked_routes)
+
     def next_goal(self):
+        self.recovery_goal_epoch = None
         self.world.observe_map(self.check.live_map)
         source = self.world.map_source
         if source is not None and source is not self.source:
@@ -108,6 +134,26 @@ class ExplorationMission:
             "unknown_cells": progress.unknown_cells,
             "reaches_map_boundary": progress.reaches_map_boundary,
         }
+        block = self.world.stopped_motion_block
+        if block is not None:
+            # During recovery only current observed-free alternatives are
+            # considered. A new map stamp alone does not erase blocked goals.
+            same_map_goals = {point for point, revision in self.blocked_goals.items()
+                              if revision == self.revision}
+            evaluated = evaluate_recovery(observation, block)
+            if evaluated is None:
+                self.status("WAITING_FOR_RECOVERY_LOCALIZATION_OR_OBSERVED_FREE_SPACE")
+                return None
+            candidate = recovery_goal(
+                observation, evaluated, block, self.attempted | same_map_goals,
+                travel_reference=self.travel_reference, lookahead=self.lookahead,
+                retreat_cell=recovery_retreat_cell(observation, block),
+                avoid_failed_goal=block.failed_goal_xy in same_map_goals)
+            if candidate is None:
+                self.status("WAITING_FOR_ADMISSIBLE_RECOVERY_GOAL")
+                return None
+            self.recovery_goal_epoch = block.blocked_epoch
+            return self.select(candidate, observation, recovery=True)
         if not progress.frontiers:
             if progress.start_occupancy != 0:
                 self.status("NO_FRONTIER_CONFIRMED_FROM_NONFREE_START_CELL")
@@ -135,18 +181,28 @@ class ExplorationMission:
                 self.retry_after_stamp = self.grid.stamp
             self.status("FRONTIERS_REMAIN_WAITING_FOR_NEW_MAP_OBSERVATION")
             return None
+        return self.select(candidate, observation)
+
+    def select(self, candidate, observation, *, recovery=False):
         self.goal_map_stamp = self.grid.stamp
         goal, view = candidate
         self.inflight = goal[:2]
         self.inflight_start = observation.pose[:2]
         self.attempted.add(self.inflight)
         if self.journal is not None:
-            self.journal({"event": "EXPLORATION_GOAL_SELECTED", **self.report["exploration_progress"],
-                          "goal": goal, "viewpoint_cell": view.cell, "frontier_cell": view.frontier,
-                          "frontier_information_cells": view.information_cells,
-                          "clearance_cells": view.clearance, "frontier_distance_cells": view.frontier_distance})
-        start_kind = {None: "OUTSIDE_MAP", -1: "UNKNOWN", 0: "FREE"}.get(progress.start_occupancy, "OCCUPIED")
-        self.status("EXPLORING" if start_kind == "FREE" else f"EXPLORING_FROM_{start_kind}_START_USING_NAV2")
+            row = {"event": "RECOVERY_GOAL_SELECTED" if recovery else "EXPLORATION_GOAL_SELECTED",
+                   **self.report["exploration_progress"], "goal": goal,
+                   "recovery_epoch": self.recovery_goal_epoch}
+            if view is not None:
+                row.update(viewpoint_cell=view.cell, frontier_cell=view.frontier,
+                           frontier_information_cells=view.information_cells,
+                           clearance_cells=view.clearance, frontier_distance_cells=view.frontier_distance)
+            else:
+                row["recovery_strategy"] = "RETURN_TO_PREVIOUS_OBSERVED_START"
+            self.journal(row)
+        start_kind = {None: "OUTSIDE_MAP", -1: "UNKNOWN", 0: "FREE"}.get(self.progress.start_occupancy, "OCCUPIED")
+        self.status("RECOVERING_MOTION" if recovery else "EXPLORING" if start_kind == "FREE" else
+                    f"EXPLORING_FROM_{start_kind}_START_USING_NAV2")
         return "GOAL " + " ".join(map(str, goal))
 
     def orient_path(self, path):
@@ -161,8 +217,30 @@ class ExplorationMission:
 
     def observe_outcome(self, row):
         event = row["event"]
+        if event == "MOTION_BLOCK_STOPPED":
+            block, stop = row["block"], row["stop"]
+            observation = StoppedMotionBlock(
+                block["boot_session_id"], block["blocked_epoch"], stop["epoch"],
+                block["blocked_reason"], block["fault_wheel"], int(block["fault_device_ms"]),
+                row["pose_after_ns"], tuple(row["goal"][:2]), tuple(row["start"][:2]))
+            self.world.observe_stopped_motion_block(observation)
+            self.blocked_goals[observation.failed_goal_xy] = self.revision
+            self.blocked_routes.add(tuple(row["path_xy"]))
+            self.status("MOTION_BLOCK_STOPPED")
         if event == "FOLLOW_PATH_RESULT" and row.get("outcome") == "FOLLOW_PATH_SUCCEEDED":
             self.last_successful_start = self.inflight_start
+            self.world.observe_stopped_motion_block(None)
+            self.blocked_goals.clear()
+            self.blocked_routes.clear()
+        if self.world.stopped_motion_block is not None and (
+            event == "GOAL_DEFERRED" and row.get("reason") in {
+                "LOCALIZATION_UNAVAILABLE", "NAV2_ACTION_UNAVAILABLE", "RECOVERY_PLAN_CONTEXT_UNAVAILABLE"
+            } or event == "FOLLOW_PATH_RESULT" and row.get("outcome") in {
+                "RECOVERY_LOCALIZATION_UNAVAILABLE_BEFORE_ARM", "CONTINUOUS_ARM_NOT_READY",
+                "FOLLOW_PATH_UNAVAILABLE"
+            }
+        ):
+            self.attempted.discard(self.inflight)
         if event == "GOAL_DEFERRED" or (
             event == "PLAN_RESULT" and (row.get("status"), row.get("error_code")) != (GoalStatus.STATUS_SUCCEEDED, 0)
         ) or (event == "FOLLOW_PATH_RESULT" and row.get("outcome") != "FOLLOW_PATH_SUCCEEDED"):

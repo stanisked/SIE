@@ -129,7 +129,7 @@ class UartWorker:
         while not self.done.is_set():
             try:
                 try:
-                    method, future = self.calls.get(timeout=.002)
+                    method, kwargs, future = self.calls.get(timeout=.002)
                 except Empty:
                     if self.started and not self.failure:
                         self.core.step()
@@ -146,7 +146,7 @@ class UartWorker:
                     future.set_exception(self.failure)
                     continue
                 try:
-                    result = getattr(self.core, method)()
+                    result = getattr(self.core, method)(**kwargs)
                     if method == "initialize":
                         self.started = True
                     future.set_result(result)
@@ -155,11 +155,11 @@ class UartWorker:
             except Exception as exc:
                 self.failure = exc
 
-    def call(self, method):
+    def call(self, method, **kwargs):
         if self.failure is not None and method != "cleanup":
             raise self.failure
         future = Future()
-        self.calls.put((method, future))
+        self.calls.put((method, kwargs, future))
         while not future.done():
             self.spin()
         return future.result()
@@ -176,8 +176,8 @@ class UartWorker:
     def claim(self):
         return self.call("claim")
 
-    def rearm(self):
-        return self.call("rearm")
+    def rearm(self, **kwargs):
+        return self.call("rearm", **kwargs)
 
     def step(self):
         return self.call("step")

@@ -96,6 +96,7 @@ class UnifiedUart:
         self.claim_attempted = False
         self.armed = False
         self.armed_at = 0
+        self.recovery_armed = False
         self.sequence = 0
         self.device_deadline = 0
         self.last_targets = (0, 0)
@@ -178,6 +179,10 @@ class UnifiedUart:
             if not (self.armed or self.transition) or self.stop_pending or self.fatal:
                 return False
             try:
+                if enforce_arm_stamp and self.armed and self.recovery_armed:
+                    age = command.receipt_ros_ns - command.stamp_ros_ns
+                    if command.stamp_ros_ns > 0 and age >= 0 and command.receipt_monotonic_ns - age < self.armed_at:
+                        return False
                 due = command.deadline()
                 if enforce_arm_stamp and self.armed:
                     issued_ns = command.receipt_monotonic_ns - (command.receipt_ros_ns - command.stamp_ros_ns)
@@ -401,13 +406,17 @@ class UnifiedUart:
         return (self.feedback_ns is not None and 0 <= self.now() - self.feedback_ns < MAX_AGE_NS
                 and self.feedback_stationary)
 
-    def rearm(self, *, transition_state=None, recover_blocked=False):
+    def rearm(self, *, transition_state=None, recover_blocked=False, recovery_epoch=None):
         """Explicit firmware arm, including a planned reversal within a live session."""
         with self.lock:
             if transition_state is not None and not self.transition:
                 return False
             require(not self.fatal and not self.armed and self.stop_pending is None, "REARM_REFUSED_LOCALLY")
-            if self.motion_blocked is not None and (not recover_blocked or transition_state is not None):
+            block = self.motion_blocked
+            if recovery_epoch is not None and (block is None or block["blocked_epoch"] != recovery_epoch):
+                return False
+            if block is not None and (transition_state is not None or not (
+                    recover_blocked or recovery_epoch is not None)):
                 return False
             generation = self.stop_generation
         state = self.status() if transition_state is None else transition_state
@@ -451,6 +460,7 @@ class UnifiedUart:
             self.motion_blocked = None
             self.armed = True  # If STOP arrived during ARM, it remains pending and wins the next slot.
             self.armed_at = self.now()
+            self.recovery_armed = recovery_epoch is not None
             self.sequence = 0
             self.device_deadline = deadline
             self.source_deadline = self.armed_at + MAX_AGE_NS
@@ -643,6 +653,8 @@ class UnifiedUart:
             self.update_odom()
         elif reversal_poll:
             self.progress_reversal()
+        elif self.motion_blocked is not None and now - self.last_audit_ns >= AUDIT_INTERVAL_NS:
+            self.status()
         elif audit:
             state = self.status()
             if self.motion_blocked is not None and not self.armed:

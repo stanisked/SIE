@@ -239,3 +239,135 @@ def test_autonomous_orientation_follows_actual_final_approach_only():
     end = path.poses[-1].pose.orientation
     assert 2 * atan2(end.z, end.w) == pytest.approx(pi / 2)
     assert mission.orient_path(Path()) is None
+
+
+@pytest.mark.parametrize("scenario", ["single", "repeat", "pending_cancel", "no_pose", "no_route",
+                                      "controller_fault", "operator_stop"])
+def test_operational_motion_block_recovery(monkeypatch, scenario):
+    from test_step76_unified_uart import ManualRecoveryDevice
+
+    fx = Fixture(monkeypatch, device=ManualRecoveryDevice(), recovery=True)
+    owner = fx.owner
+    state = {"pose": (.75, 1.25, 0.), "active": None, "block": None, "holds": 0}
+    source = grid(1, "#########", "#....???#", "#....???#", "#....???#", "#########")
+    check = SimpleNamespace(live_map=source, last_disarmed_velocity=None, failure=None,
+                            get_clock=fx.node.get_clock)
+    report = {"submitted_goals": 0}
+    planned, followed, rows, canceled = [], [], [], []
+
+    def locate(_):
+        if scenario == "no_pose" and state["block"] is not None:
+            return None
+        return state["pose"], fx.ros_ns()
+
+    def poll():
+        if state["block"] is not None and state["active"] is None:
+            state["holds"] += 1
+            if scenario == "controller_fault":
+                fx.device.mode = "FAULT"
+            if scenario == "operator_stop" or (scenario in {"no_pose", "no_route"} and state["holds"] > 10):
+                raise motion.OperatorCancel()
+
+    mission = exploration_mission.ExplorationMission(
+        check, report, commands=SimpleNamespace(read=lambda *_: "START", poll=poll), locate=locate)
+    monkeypatch.setattr(motion, "localization", locate)
+    monkeypatch.setattr(motion.planner.rclpy, "spin_until_future_complete", lambda *_, **__: None)
+
+    def plan(node, action, start, goal, kind, *, start_stamp, pump, on_path, live):
+        planned.append(goal)
+        if scenario == "no_route" and state["block"] is not None:
+            return dict(status=GoalStatus.STATUS_ABORTED, error_code=208)
+        path = Path()
+        path.header.frame_id = "map"
+        pose = PoseStamped()
+        pose.pose.position.x, pose.pose.position.y = goal[:2]
+        path.poses.append(pose)
+        on_path(path)
+        return dict(status=GoalStatus.STATUS_SUCCEEDED, error_code=0)
+
+    def send(goal):
+        old = state["active"]
+        assert old is None or old["terminal"]
+        slot = {"terminal": False, "cancel": False, "start_count": fx.device.operations.count("CVEL_V1"),
+                "target": goal.path.poses[-1].pose.position, "index": len(followed)}
+        followed.append(slot)
+        state["active"] = slot
+
+        def done():
+            return slot["terminal"]
+
+        def result():
+            assert slot["terminal"]
+            state["active"] = None
+            if not slot["cancel"]:
+                state["pose"] = (slot["target"].x, slot["target"].y, 0.)
+                state["block"] = None
+                check.live_map = grid(2 + slot["index"], "#########", "#.......#", "#.......#", "#.......#", "#########")
+            return SimpleNamespace(status=GoalStatus.STATUS_CANCELED if slot["cancel"] else GoalStatus.STATUS_SUCCEEDED,
+                                   result=SimpleNamespace(error_code=0))
+
+        def cancel():
+            canceled.append(slot["index"])
+            slot["cancel"] = True
+            slot["terminal"] = scenario != "pending_cancel"
+            return future(SimpleNamespace(goals_canceling=[object()]))
+
+        return future(SimpleNamespace(accepted=True,
+                                      get_result_async=lambda: SimpleNamespace(done=done, result=result),
+                                      cancel_goal_async=cancel))
+
+    def pump(seconds, ready):
+        deadline = fx.device.now + seconds * 1000
+        while fx.device.now < deadline:
+            if ready():
+                return True
+            slot = state["active"]
+            if slot is not None and not slot["terminal"]:
+                old = fx.command()
+                if fx.events[-1]["event"] == "nav2_velocity_not_offered":
+                    check.last_disarmed_velocity = motion_velocity(fx.events[-1]["source"])
+                if fx.device.operations.count("CVEL_V1") > slot["start_count"]:
+                    if slot["index"] < (2 if scenario == "repeat" else 1):
+                        if state["block"] != slot["index"]:
+                            fx.device.block()
+                            state["block"] = slot["index"]
+                            slot["stale"] = old
+                    else:
+                        # Re-inject old DDS data after the new arm.
+                        previous = followed[-2]["stale"]
+                        fx.node.callback(previous, {})
+                        assert owner.stop_pending is None
+                        assert owner.pending is None or owner.pending[0].stamp_ros_ns != (
+                            previous.header.stamp.sec * 10**9 + previous.header.stamp.nanosec)
+                        slot["terminal"] = True
+            fx.step(.02)
+        return ready()
+
+    monkeypatch.setattr(motion, "ActionClient", lambda *_: SimpleNamespace(
+        server_is_ready=lambda: True, send_goal_async=send, destroy=lambda: None))
+    monkeypatch.setattr(motion.planner, "submit", plan)
+
+    def exercise():
+        motion.exercise(check, owner, pump, report, read_command=mission.read, poll_command=mission.poll,
+                        journal=rows.append, on_outcome=mission.observe_outcome,
+                        recovery_epoch=mission.recovery_epoch, recovery_path_is_new=mission.recovery_path_is_new)
+
+    if scenario == "pending_cancel":
+        with pytest.raises(ValueError, match="FOLLOW_PATH_TERMINATION_UNVERIFIED"):
+            exercise()
+    elif scenario == "controller_fault":
+        with pytest.raises(ValueError, match="CONTINUOUS_FAULT_OR_INVALID_MODE|ENCODER_ODOMETRY_FAULT_LATCHED"):
+            exercise()
+    else:
+        exercise()
+    arms = fx.device.operations.count("CARM_V1")
+    if scenario in {"single", "repeat"}:
+        assert report["motion_outcome"] == "EXPLORATION_COMPLETE"
+        assert arms == (3 if scenario == "repeat" else 2)
+        assert len({goal[:2] for goal in planned}) == arms
+        assert mission.world.stopped_motion_block is None
+        assert len([r for r in rows if r["event"] == "MOTION_BLOCK_STOPPED"]) == arms - 1
+    else:
+        assert arms == 1
+        assert len(followed) == (2 if scenario == "controller_fault" else 1)
+    assert canceled == list(range(2 if scenario in {"repeat", "controller_fault"} else 1))

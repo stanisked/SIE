@@ -57,12 +57,22 @@ def arrival_heading(points, distance):
     return math.atan2(end[1] - near[1], end[0] - near[0])
 
 
-def recovery_goal(observation, progress, block, attempted, *, travel_reference, lookahead):
+def recovery_goal(observation, progress, block, attempted, *, travel_reference, lookahead, retreat_cell=None, avoid_failed_goal=True):
     """Offer a different observed frontier approach for fresh native planning."""
     if progress is None:
         return None
-    blocked_cell = observation.grid.index(*block.failed_goal_xy)
-    excluded = {*attempted, observation.grid.center(*blocked_cell)}
-    return exploration_goal(observation, progress, excluded,
+    grid = observation.grid
+    excluded = {grid.center(*grid.index(*point)) for point in attempted}
+    if avoid_failed_goal:
+        excluded.add(grid.center(*grid.index(*block.failed_goal_xy)))
+    candidate = exploration_goal(observation, progress, excluded,
                             travel_reference=travel_reference, lookahead=lookahead,
                             recent_approaches=(block.failed_goal_xy,))
+
+    if candidate is not None or retreat_cell is None:
+        return candidate
+    x, y = observation.grid.center(*retreat_cell)
+    if (x, y) in excluded:
+        return None
+    rx, ry, _ = observation.pose
+    return (x, y, math.atan2(y - ry, x - rx)), None

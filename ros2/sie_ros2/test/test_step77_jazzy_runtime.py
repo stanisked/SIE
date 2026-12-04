@@ -181,3 +181,109 @@ def test_planning_and_follow_path_action_lifecycle(graph):
     finally:
         controller.destroy()
         planner.destroy()
+
+
+def test_motion_block_terminates_follow_path_before_rearm(graph, monkeypatch):
+    from threading import Event, Thread
+
+    from nav_msgs.msg import Path
+
+    from test_step76_unified_uart import ManualRecoveryDevice
+    from test_step77_2_nav2_unified import Fixture
+    from test_step77_4_motion import motion_velocity
+    from tools.diagnostics import step77_4_motion as motion
+
+    node, executor, _ = graph
+    server = node("fixture_recovery_server")
+    client = node("fixture_recovery_client")
+    executor.add_node(server)
+    fx = Fixture(monkeypatch, device=ManualRecoveryDevice(), recovery=True)
+    owner = fx.owner
+    release_goal = Event()
+    terminals = []
+    calls = []
+
+    def follow(handle):
+        number = len(calls)
+        calls.append(handle.request.path.poses[-1].pose.position.x)
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            if handle.is_cancel_requested:
+                handle.canceled()
+                terminals.append(GoalStatus.STATUS_CANCELED)
+                break
+            if number and release_goal.is_set():
+                handle.succeed()
+                terminals.append(GoalStatus.STATUS_SUCCEEDED)
+                break
+            time.sleep(.005)
+        else:
+            handle.abort()
+            terminals.append(GoalStatus.STATUS_ABORTED)
+        return FollowPath.Result()
+
+    controller = ActionServer(server, FollowPath, "/fixture_motion_recovery", follow,
+                              cancel_callback=lambda _: CancelResponse.ACCEPT,
+                              callback_group=rclpy.callback_groups.ReentrantCallbackGroup())
+    action = ActionClient(client, FollowPath, "/fixture_motion_recovery")
+    runner = Thread(target=executor.spin)
+    runner.start()
+    client.last_disarmed_velocity = None
+    monkeypatch.setattr(motion, "localization", lambda _: ((0., 0., 0.), fx.ros_ns()))
+    index = 0
+    arm_write_count = 0
+    injected = False
+    command_enabled = False
+
+    def drive(seconds, ready):
+        nonlocal injected
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if ready():
+                return True
+            rclpy.spin_once(client, timeout_sec=.005)
+            if command_enabled:
+                fx.command()
+                if fx.events[-1]["event"] == "nav2_velocity_not_offered":
+                    client.last_disarmed_velocity = motion_velocity(fx.events[-1]["source"])
+                if fx.device.operations.count("CVEL_V1") > arm_write_count:
+                    if index == 0 and not injected:
+                        fx.device.block()
+                        injected = True
+                    elif index == 1:
+                        release_goal.set()
+            fx.step(.008)
+        return ready()
+
+    def path(x):
+        pose = PoseStamped()
+        pose.pose.position.x = x
+        result = Path(poses=[pose])
+        result.header.frame_id = "map"
+        return result
+
+    try:
+        assert drive(5, action.server_is_ready)
+        command_enabled = True
+        first = {"submitted_goals": 0}
+        assert motion.execute_follow_path(client, owner, drive, first, action, path(1.), lambda: None) == "MOTION_BLOCKED"
+        assert first["follow_path_terminated"] is True
+        assert terminals == [GoalStatus.STATUS_CANCELED]
+        assert fx.device.operations.count("CARM_V1") == 1
+        command_enabled = False
+        assert motion.settle(owner, drive, recovery=True)["arm_ready"]
+        index = 1
+        command_enabled = True
+        arm_write_count = fx.device.operations.count("CVEL_V1")
+        second = {"submitted_goals": 0}
+        assert motion.execute_follow_path(client, owner, drive, second, action, path(-1.), lambda: None,
+                                          recovery_epoch=first["motion_block"]["blocked_epoch"]) == "FOLLOW_PATH_SUCCEEDED"
+        assert terminals == [GoalStatus.STATUS_CANCELED, GoalStatus.STATUS_SUCCEEDED]
+        assert calls == [1., -1.]
+        assert second["armed_epoch"] > first["motion_block"]["blocked_epoch"]
+        assert fx.device.operations.count("CARM_V1") == 2
+    finally:
+        executor.shutdown()
+        runner.join()
+        action.destroy()
+        controller.destroy()

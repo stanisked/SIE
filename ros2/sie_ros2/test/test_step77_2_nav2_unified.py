@@ -59,8 +59,8 @@ class FixtureNode:
 
 
 class Fixture:
-    def __init__(self, monkeypatch, node=None):
-        self.device = MovingDevice()
+    def __init__(self, monkeypatch, node=None, *, device=None, recovery=False):
+        self.device = device if device is not None else MovingDevice()
         self.device.build = wire.uart.V16_SUPERVISED_BUILD
         self.device.mode = "STOPPED"
         self.device.reason = "STOP_REQUESTED"
@@ -74,6 +74,7 @@ class Fixture:
                                   acquisition_hz=10, max_interval_us=350000,
                                   emit=self.emit, now=self.now)
         self.owner = binding.owner
+        self.owner.manual_recovery = recovery
         self.owner.initialize()
         self.owner.step()
         self.device.advance(.10)

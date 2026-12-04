@@ -11,5 +11,6 @@ class StoppedMotionBlock:
     reason: str
     wheel: str
     device_ms: int
-    stopped_pose_stamp_ns: int
+    minimum_pose_stamp_ns: int
     failed_goal_xy: tuple[float, float]
+    prior_start_xy: tuple[float, float] | None = None

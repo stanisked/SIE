@@ -98,10 +98,23 @@ def evaluate_exploration(observation):
 
 def evaluate_recovery(observation, block):
     """Reuse frontier evaluation after STOP. Nav2 still validates the route."""
-    if observation is None or observation.pose_stamp_ns < block.stopped_pose_stamp_ns:
+    if observation is None or observation.pose_stamp_ns < block.minimum_pose_stamp_ns:
         return None
     progress = evaluate_exploration(observation)
     if progress.start_occupancy != 0:
         # Without a known-free start, this map does not prove connected free space.
         return None
     return progress
+
+
+def recovery_retreat_cell(observation, block):
+    """A previous position is a candidate only if connected and still observed free."""
+    if block.prior_start_xy is None:
+        return None
+    grid = observation.grid
+    start = grid.index(*observation.pose[:2])
+    retreat = grid.index(*block.prior_start_xy)
+    if start == retreat or grid.cell(*start) != 0 or grid.cell(*retreat) != 0:
+        return None
+    free = {(i % grid.width, i // grid.width) for i, value in enumerate(grid.data) if value == 0}
+    return retreat if retreat in spread([start], free) else None
