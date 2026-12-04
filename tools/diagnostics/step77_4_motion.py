@@ -71,12 +71,18 @@ class LineCommands:
 def localization(check):
     stamp = check.last_encoder_stamp
     now = check.get_clock().now().nanoseconds
-    if stamp is None or not 0 <= now - stamp <= controller.INPUT_MAX_AGE_S * slam.NS:
+    if stamp is None:
+        check.localization_unavailable_reason = "WAITING_FOR_ENCODER_FEEDBACK"
+        return None
+    if not 0 <= now - stamp <= controller.INPUT_MAX_AGE_S * slam.NS:
+        check.localization_unavailable_reason = "WAITING_FOR_FRESH_ENCODER_FEEDBACK"
         return None
     try:
         pose = check.tf_buffer.lookup_transform("map", "base_link", Time(nanoseconds=stamp)).transform
     except TransformException:
+        check.localization_unavailable_reason = "WAITING_FOR_MAP_POSE_AT_ENCODER_STAMP"
         return None
+    check.localization_unavailable_reason = None
     position = planner.xyz(pose.translation)
     if not all(map(math.isfinite, position)) or abs(position[2]) > 1e-7:
         raise ValueError("LIVE_LOCALIZATION_NONPLANAR_OR_INVALID")

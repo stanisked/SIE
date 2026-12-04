@@ -5,11 +5,23 @@ from dataclasses import dataclass
 
 
 @dataclass(frozen=True)
+class Viewpoint:
+    cell: tuple
+    frontier: tuple
+    information_cells: int
+    frontier_distance: int
+    clearance: int
+
+
+@dataclass(frozen=True)
 class ExplorationProgress:
     frontiers: tuple
     reachable_free_cells: int
     unknown_cells: int
     reaches_map_boundary: bool
+    start_cell: tuple
+    start_occupancy: int | None
+    viewpoints: tuple
 
 
 def neighbors(cell):
@@ -17,28 +29,68 @@ def neighbors(cell):
     return ((x - 1, y), (x + 1, y), (x, y - 1), (x, y + 1))
 
 
+def spread(seeds, free):
+    """Grid distance and nearest seed over observed free space."""
+    distance = {cell: (0, cell) for cell in seeds}
+    queue = deque(distance)
+    while queue:
+        cell = queue.popleft()
+        steps, seed = distance[cell]
+        for neighbor in neighbors(cell):
+            if neighbor in free and neighbor not in distance:
+                distance[neighbor] = steps + 1, seed
+                queue.append(neighbor)
+    return distance
+
+
 def evaluate_exploration(observation):
     """Report topological frontiers. Nav2 decides route feasibility."""
     grid = observation.grid
     start = grid.index(*observation.pose[:2])
-    if grid.cell(*start) != 0:
-        return None
-    queue = deque([start])
-    visited = {start}
-    frontiers = []
+    occupancy = grid.cell(*start)
+    free = {(i % grid.width, i // grid.width)
+            for i, value in enumerate(grid.data) if value == 0}
+    if occupancy == 0:
+        free = spread([start], free)
+    # A nonfree cell does not establish connectivity. Use observed-free
+    # candidates for Nav2 without relabeling the start or inferring completion.
+    frontiers = {}
+    clearance_seeds = []
     reaches_map_boundary = False
-    while queue:
-        cell = queue.popleft()
-        unknown = []
-        for neighbor in neighbors(cell):
-            value = grid.cell(*neighbor)
-            if value is None:
-                reaches_map_boundary = True
-            elif value == -1:
-                unknown.append(neighbor)
-            elif value == 0 and neighbor not in visited:
-                visited.add(neighbor)
-                queue.append(neighbor)
+    for cell in sorted(free):
+        values = [(neighbor, grid.cell(*neighbor)) for neighbor in neighbors(cell)]
+        unknown = tuple(neighbor for neighbor, value in values if value == -1)
         if unknown:
-            frontiers.append((cell, unknown[0]))
-    return ExplorationProgress(tuple(frontiers), len(visited), grid.data.count(-1), reaches_map_boundary)
+            frontiers[cell] = unknown
+        if any(value != 0 for _, value in values):
+            clearance_seeds.append(cell)
+        reaches_map_boundary |= any(value is None for _, value in values)
+
+    # Count distinct unknown neighbors shared by a contiguous frontier.
+    # This is a relative information proxy, not a sensor visibility claim.
+    gain = {}
+    remaining = set(frontiers)
+    for seed in frontiers:
+        if seed not in remaining:
+            continue
+        queue = deque([seed])
+        remaining.remove(seed)
+        cluster = []
+        unknown = set()
+        while queue:
+            x, y = cell = queue.popleft()
+            cluster.append(cell)
+            unknown.update(frontiers[cell])
+            for yy in (y - 1, y, y + 1):
+                for xx in (x - 1, x, x + 1):
+                    if (xx, yy) in remaining:
+                        remaining.remove((xx, yy))
+                        queue.append((xx, yy))
+        gain.update(dict.fromkeys(cluster, len(unknown)))
+
+    standoff = spread(frontiers, free)
+    clearance = spread(clearance_seeds, free)
+    viewpoints = tuple(Viewpoint(cell, frontier, gain[frontier], steps, clearance[cell][0] + 1)
+                       for cell, (steps, frontier) in standoff.items())
+    return ExplorationProgress(tuple(frontiers), len(free) if occupancy == 0 else 0,
+                               grid.data.count(-1), reaches_map_boundary, start, occupancy, viewpoints)

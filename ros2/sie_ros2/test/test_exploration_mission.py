@@ -144,3 +144,50 @@ def test_free_space_at_map_boundary_is_not_completion():
         locate=lambda _: ((.75, .75, 0.), 1))
     assert mission.next_goal() is None
     assert mission.report["exploration_status"] == "WAITING_FOR_MAP_COVERAGE_AT_OPEN_BOUNDARY"
+
+
+def test_unknown_start_uses_nav2_without_modifying_grid_or_declaring_completion():
+    source = grid(1, "#######", "#?...?#", "#######")
+    state = SimpleNamespace(live_map=source)
+    journal = []
+    mission = exploration_mission.ExplorationMission(
+        state, {}, commands=object(), journal=journal.append,
+        locate=lambda _: ((.75, .75, 0.), 1))
+    command = mission.next_goal()
+    assert command.startswith("GOAL")
+    assert mission.report["exploration_progress"]["robot_cell_occupancy"] == -1
+    assert mission.grid.cell(*mission.grid.index(*map(float, command.split()[1:3]))) == 0
+    assert state.live_map == source
+    assert any(row["event"] == "EXPLORATION_GOAL_SELECTED" for row in journal)
+
+
+def test_physical_trial_map_replay():
+    import math
+    import os
+    from pathlib import Path
+
+    evidence = os.environ.get("SIE_EXPLORATION_REPLAY_EVIDENCE")
+    if evidence is None:
+        pytest.skip("set SIE_EXPLORATION_REPLAY_EVIDENCE to verified cWagux evidence")
+    directory = Path(evidence)
+    first = json.loads((directory / "first_occupancy_grid.json").read_text())
+    source = json.loads((directory / "unified_occupancy_grid.json").read_text())
+    assert first["data"] == source["data"]
+    with (directory / "navigation_goals.jsonl").open() as stream:
+        plans = [row for line in stream if (row := json.loads(line))["event"] == "PLAN_RESULT"]
+    check = SimpleNamespace(live_map=source)
+    mission = exploration_mission.ExplorationMission(
+        check, {}, commands=object(), locate=lambda _: ((0., 0., 0.), 1))
+    goal = tuple(map(float, mission.next_goal().split()[1:]))
+    assert math.hypot(*goal[:2]) > max(math.dist(row["start"][:2], row["goal"][:2]) for row in plans)
+    assert goal[2] == pytest.approx(math.atan2(goal[1], goal[0]))
+    with (directory / "navigation_command_trace.jsonl").open() as stream:
+        settled = [row for line in stream if (row := json.loads(line))["event"] == "post_stop_pose"][-1]
+    final = settled["poses"]["map"]
+    mission = exploration_mission.ExplorationMission(
+        check, {}, commands=object(),
+        locate=lambda _: ((*final["position_m"][:2], -1.4237454617144372), final["stamp_ns"]))
+    assert mission.next_goal().startswith("GOAL")
+    assert mission.report["exploration_progress"]["robot_map_cell"] == (25, 54)
+    assert mission.report["exploration_progress"]["robot_cell_occupancy"] == -1
+    assert mission.grid.data == first["data"]

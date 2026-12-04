@@ -362,10 +362,6 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
                 raise
             report["evidence_status"][name] = str(exc)
 
-    if explore:
-        from .exploration_mission import ExplorationMission
-        check.exploration = ExplorationMission(check, report)
-
     wheel_path = source / ODOMETRY_CONFIG
     params = yaml.safe_load(wheel_path.read_text())["sie_wheel_odometry"]["ros__parameters"]
     require(params["uart_timeout_s"] == 0.25, "UART_TIMEOUT_CONFIG_MISMATCH")
@@ -412,6 +408,14 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         attempts = stack.enter_context((evidence / "uart_attempts.jsonl").open("x"))
         events = stack.enter_context((evidence / "unified_uart.jsonl").open("x"))
         write_event = lambda row: record(events, row)
+
+    mapper_parameters = yaml.safe_load(mapper_yaml.read_text())["slam_toolbox"]["ros__parameters"]
+    if explore:
+        from .exploration_mission import ExplorationMission
+        lookahead = controller_config[controller.OWNER]["ros__parameters"]["FollowPath"]["lookahead_dist"]
+        check.exploration = ExplorationMission(
+            check, report, travel_reference=mapper_parameters["minimum_travel_distance"],
+            lookahead=lookahead, journal=write_goal)
 
     live_tf = None
     if supervised:
@@ -558,7 +562,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     activate(check, processes, started, lifecycle, pump, "mapper", slam.MAPPER,
              [executable("slam_toolbox", "async_slam_toolbox_node"), "--ros-args", "-r", "__node:=slam_toolbox",
               "--params-file", str(mapper_yaml), "-p", "use_lifecycle_manager:=false"])
-    interval = yaml.safe_load(mapper_yaml.read_text())["slam_toolbox"]["ros__parameters"]["map_update_interval"]
+    interval = mapper_parameters["map_update_interval"]
     require(pump(interval + 10, lambda: bool(check.map_summaries)), "LIVE_SLAM_MAP_NOT_OBSERVED")
     _, planner_yaml = planner.effective_config(evidence,
                                                SimpleNamespace(resolution=check.map_summaries[-1]["resolution_m"]),
