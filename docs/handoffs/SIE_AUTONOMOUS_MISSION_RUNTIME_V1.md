@@ -293,12 +293,19 @@ encoder measurement issue is not isolated by the available data.
 
 The firmware requires 15 signed ticks of startup proof and has a
 450 ms breakaway deadline. Left accumulated only +2 ticks in the
-recorded command interval. Left `BREAKAWAY_NOT_FOUND` is the strongest
-hypothesis, but the original post-fault `CSTATUS_V1.reason` and
-`fault_wheel` were never recorded. The encoder response contains only
-the generic fault bit. The last on-wire packet is the faulted encoder
-response. Unattended Pi SSH was refused, so the latched snapshot was
-not independently recovered in this turn.
+recorded command interval. The operator then read `CSTATUS_V1` from
+the still-latched controller. Response code 200, boot
+`16E7E972659F2182`, epoch 80, reason `BREAKAWAY_NOT_FOUND`, wheel
+`LEFT`, fault time 3,909,149 ms. The timestamp is between the last
+active status and sample 4787. The snapshot reports left STARTING,
+PWM +235 and 460 ms without startup proof. Right was RUNNING at
+PWM −235. Both applied modes were BRAKE in the readback. This is
+controller-reported output state. The original journal has no
+post-fault CSTATUS. The supplementary readback is operator-provided,
+saved on Pi at
+`/home/elwis/.local/state/sie/evidence/xkavDq_fault_readonly.vuD9v9`.
+Unattended Pi SSH was refused, so the pasted readback was matched to
+the verified original journal by boot, epoch and device time.
 
 There was a separate execution-policy defect. If the worker STOP RPC
 raised, the goal attempt did not explicitly clear the previous STOP
