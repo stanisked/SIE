@@ -1,5 +1,8 @@
 # SIE Autonomous Mission Runtime v1
 
+**Step 77.7.1.** Autonomous exploration uses a geometry-consistent SLAM-only scan and a three-entry TF queue. The Step 77.7 A application image is built and its rollback verified. The Pi Jazzy runtime and fifth supervised mission remain open. [Evidence, deployment and rollback](SIE_STEP77_7_STABILITY_HANDOFF.md#step-7771--slam-observation-reliability-and-firmware-preparation)
+
+
 **DECISION — OWNER_APPROVED, 2026-12-04.** Deliver an integrated mobile
 MVP that explores accessible apartment space under one operator session
 authorization and saves a unified spatial map. Precision Approach,

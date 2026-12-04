@@ -145,3 +145,93 @@ Rebuilt code-only without clustering from the exact integration archive
 Files changed since the baseline matched Git byte for byte. Local
 export `../graphify-step77-stability-f6d2b5bd6e20`. Extraction reported
 21 partially parsed files and 62 files without symbols.
+
+## Step 77.7.1 — SLAM observation reliability and firmware preparation
+
+Source `a294645d9be232ae217010aa7b0b3d814ebe0130` updates the
+`explore-apartment` mapper input. LD19 SDK 3.0.3 sets beam count from
+the number of points in that revolution and divides 2π by count minus one.
+SLAM Toolbox 2.8.5 caches laser geometry by frame on first use and
+Karto validates subsequent lengths against it.
+[LD19 SDK ROS conversion](https://github.com/ldrobotSensorTeam/ldlidar_stl_ros2/blob/v3.0.3/src/demo.cpp),
+[SLAM Toolbox mapper input](https://github.com/SteveMacenski/slam_toolbox/blob/2.8.5/src/slam_toolbox_common.cpp),
+[Karto range and raster handling](https://github.com/SteveMacenski/slam_toolbox/blob/2.8.5/lib/karto_sdk/include/karto_sdk/Karto.h).
+
+The driver stays on `/sie/lidar/scan_raw`, which also remains the
+costmap input. The integrated node publishes a SLAM-only observation on
+`/sie/lidar/scan_slam`. It projects each valid input bin by its declared
+angle to the nearest bin of a fixed 501-sample grid (0 to 2π inclusive).
+The added angular quantization is at most 0.36° and applies only to
+the already quantized driver output. It does not recover pre-binning
+device angles. If two returns map to the same bin, the nearer measured
+return and its associated intensity are retained. Empty and invalid
+bins remain NaN. Karto skips these for occupancy ray tracing. The
+original header, frame, range limits and scan period are carried
+through. The derived scan has no per-ray timing estimate.
+Raw observations retain their original conversion-time stamp
+provenance. Costs, collision checks and motion authority are unaffected.
+
+The exploration mapper queue now holds three scans. The 200 ms TF wait
+is retained. At the observed ~97–100 ms scan period, two further scans
+can arrive during that wait. In dTHePf, 15 of 16 queue-full cases later
+had input TF in 100.4–151.9 ms. The queue replay model retains a scan
+across those waits and excludes scans without TF or with TF after the
+existing wait. This does not predict the executor timing or mapper poses
+on Pi. The six native RPP collision refusals remain open evidence.
+
+Verification passed 145 targeted tests, including the BPuxDN and dTHePf
+traction replays, the six recorded scan sizes with synthetic ranges,
+including obstacle collision in a bin, and delayed/missing TF.
+Lyrical LaserScan serialization passed for all six sizes. A raster test
+compiled against Karto 2.8.5 preserved UNKNOWN along a NaN direction and
+observed FREE along a measured ray. Pi Jazzy runtime verification
+remains OPEN. `piecake.local` resolved and SSH refused noninteractive
+authentication. The dTHePf mission and CTRACE manifests passed 36/36
+and 3/3 respectively. No new sensor capture was needed for the
+source-derived input geometry. The original dTHePf ranges remain
+unavailable for a measured-range replay.
+
+The Step 77.7 A image was built from exact Git source
+`625304d5d2e6cfc758329cea6d399bdb2dfee102`, Arduino CLI 1.6.0,
+ESP32 Core 3.3.12, FQBN `esp32:esp32:esp32`, with
+`SIE_STEP76_4_POWERED=1` and `SIE_STEP77_6_TRACTION_TRACE=1`.
+The application SHA-256 is
+`1e6087e5b9444c9388422761e82195ba1393d1fc7f7629a8eb16d486b20b84d8`.
+Image provenance, compiler log, disassembly, protocol string check and
+uploader are in the laptop deployment package
+`$HOME/Documents/Codex/2026-11-26/implement-siee-live-temporal-association-shadow-2/velocity_smooth_step77_7_625304d`.
+The package manifest SHA-256 is
+`8b951cc7190b995a03e8bbad0006db4552fdffb1e417e062b9b3b2ae50c32a54`.
+Image inspection verified the same firmware identity and CVEL, CSTATUS,
+CARM, encoder and CTRACE operations. The linked 112-byte profile matched
+both rollback binaries. The existing UART and physical guards are retained.
+Software checks establish compatibility at source and binary level.
+
+Operator upload, only after separate authorization and with traction
+power physically disconnected:
+
+```bash
+pkg="$HOME/Documents/Codex/2026-11-26/implement-siee-live-temporal-association-shadow-2/velocity_smooth_step77_7_625304d"
+(cd "$pkg" && sha256sum -c --strict SHA256SUMS.txt) &&
+  bash "$pkg/upload.sh" step77-7-recovery "$pkg/application.bin"
+```
+
+Rollback images verified against both existing upload manifests (8/8 each).
+Use the same traction power disconnection and uploader for either image.
+
+```bash
+bash "$pkg/upload.sh" load-recovery-rollback "$HOME/.local/state/sie/evidence/step77_6_load-recovery_upload.3wnWv5/application.bin"
+bash "$pkg/upload.sh" speed-hysteresis "$HOME/.local/state/sie/evidence/step77_6_speed-hysteresis_upload.GOW0Mp/application.bin"
+```
+
+For the fifth supervised exploration, after separate physical authorization:
+
+```bash
+SIE_PI_SSH_TARGET=elwis@piecake.local bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh explore-apartment
+```
+
+No image was uploaded and no physical motion was initiated.
+Graphify was rebuilt from the exact executable archive `a294645d9be2`.
+The 9,518-node, 25,571-edge snapshot has SHA-256
+`5276c494a6b8caf84eeebed5da151c90c903e28bbfdb6319bc4b233f5a8d1f1b`.
+Local export `../graphify-step77-observations-a294645d9be2`.

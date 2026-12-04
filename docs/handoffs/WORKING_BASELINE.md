@@ -1,5 +1,8 @@
 # SIE cart + Shadow: verified working baseline
 
+**Step 77.7.1.** Autonomous exploration uses a geometry-consistent SLAM-only scan and a three-entry TF queue. The Step 77.7 A application image is built and its rollback verified. The Pi Jazzy runtime and fifth supervised mission remain open. [Evidence, deployment and rollback](SIE_STEP77_7_STABILITY_HANDOFF.md#step-7771--slam-observation-reliability-and-firmware-preparation)
+
+
 **Step 77.7 integrated stability.** Separate candidates address traction after COAST, autonomous planned arrival heading and optional collision evidence. Software verification is complete and the fifth supervised exploration remains open. [Evidence, commits and rollback](SIE_STEP77_7_STABILITY_HANDOFF.md)
 
 **Velocity Smooth load recovery.** Candidate `d13e2b4` uses current encoder speed and signed recovery progress to allocate the existing PWM ramp. BPuxDN fixed-input replay and native protections passed. Physical validation remains part of autonomous apartment exploration. [Evidence, tests and rollback](../diagnostics/esp32_traction_trace_deployment_step77_6.md#velocity-smooth-load-recovery-candidate)
