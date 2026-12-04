@@ -1,0 +1,144 @@
+# Step 78 Phase A — Manual motion recovery
+
+**Software candidate.** Source `06a1229b639ac1da686243a189c9c9ec50e2deec`.
+Baseline `19ca48288efef1398a6641d7b4f063ac026cb33b`. Keep the original autonomous
+failure packages and v13 braking fault. Physical validation remains open.
+
+## Fault lifecycle
+
+Previously the loaded/direct startup and running progress protections called
+`beginStop(..., true)`, which applied BRAKE and left the continuous
+controller in FAULT. Encoder telemetry exposed the latch and UnifiedUart's
+odometry validation terminated the session. STOP could not clear that latch.
+
+The keyboard negotiates `manual_recovery_v1` from CSTATUS and opts in on
+CARM. For this loaded manual path, `BREAKAWAY_NOT_FOUND` and
+`WHEEL_PROGRESS_MISSING` invalidate the command epoch and run the existing
+BRAKE and powered settle sequence. CSTATUS retains the reason, event epoch,
+device time, wheel identity, last effort and speed/progress snapshot during
+the blocked stop, including an intervening operator STOP. The UART journal
+records the event and the subsequent confirmed settle. CTRACE remains available
+for read-only extraction after UART release. Its finite ring can overwrite
+earlier records, so capture it promptly after exiting the session.
+
+UnifiedUart reconciles only this known event at the expected boot and epoch.
+It clears the mailbox, reversal state and cached feedback. A new keyboard
+maneuver requires STOPPED with zero effort and COAST on both wheels, current
+controller arm readiness, valid stationary encoder feedback and an explicit
+new arm. The operator releases the direction key and presses Space to
+acknowledge the stopped event, then chooses a new direction. This separates
+a deliberate request from key repeats. No automatic replay or retry
+counter exists. A repeated blockage still stops under the same protections.
+Encoder timing/sample integrity, wrong direction, overspeed, interlocks,
+failed stop/settle, watchdog and UART authority checks keep their existing
+behavior. Insufficient encoder progress alone cannot determine whether
+the cause is an obstacle, floor resistance, a disconnected motor or a
+mechanical defect. If the behavior persists after an independently checked
+change in conditions, stop the experiment and inspect the hardware.
+
+The capability is opt-in. Existing keyboard clients can use an older image
+without recovery, and autonomy keeps its previous firmware fault behavior.
+No change to the traction profile, calibration, reversal handling or
+Data Contracts. Software does not establish physical braking or cutoff
+effectiveness.
+
+## Verification and packages
+
+24/24 native tests passed with BPuxDN and dTHePf replay enabled.
+129/129 host regressions passed, including block detection through encoder
+read, target refusal, status and STOP interleaving, alternative signed
+commands, rejection of stale requests, unknown epoch, critical latch, UART
+disconnect and keyboard buffering. The ESP32 build passed with Arduino CLI
+1.6.0 and ESP32 Core 3.3.12 using FQBN `esp32:esp32:esp32` and
+`SIE_STEP76_4_POWERED=1`, `SIE_STEP77_6_TRACTION_TRACE=1`. Build inputs
+were compared byte for byte with the executable commit.
+
+Laptop package
+`$HOME/Documents/Codex/2026-11-26/implement-siee-live-temporal-association-shadow-2/step78_manual_recovery_06a1229`.
+Manifest SHA-256 `8f0406c24ed3a4e130738c2bd827bd8a10a24e3be9ff84744b20364ae43dec42`.
+Application SHA-256 `e313ee020e1cabd8502e94b1fde5415e23b7b1bbd6dcfc622e8ea0e1f8a80d4d`.
+
+## Operator procedure after separate authorization
+
+1. Preserve the currently deployed image and its digest. Verify the package
+   manifest. With traction physically disconnected, upload the candidate
+   with the existing app-only programming procedure. The ESP32 programming
+   USB device must be free.
+2. Stage the archive on Pi and verify it before extraction. Run the keyboard
+   session in an interactive Jazzy shell using the commands below. The
+   Arduino programming device and ESP32 UART have separate owners. Stop any
+   simultaneous odometry/navigation owner first.
+3. Keep independent traction cutoff within reach and use a supervised clear
+   area. Connect traction only after the manual preflight and operator
+   authorization. Verify normal drive and STOP first. Arrange a controlled
+   supervised case of inadequate wheel progress without hands near the
+   drivetrain or an immovable collision target. Verify BRAKE, settling and
+   the blocked event with no resumed drive from a held direction key.
+   Release the key and press Space, then issue a different maneuver only
+   along a visibly unobstructed direction. If braking or controller health
+   cannot be confirmed, use the cutoff and end the trial. A repeat event
+   should stop again without an automatic retry.
+4. Exit with Q, disconnect traction and verify device release. On the same
+   boot, use the read-only trace command below before further trials. Verify
+   both evidence manifests and correlate event epoch/time, blocked wheel,
+   measured rates, applied modes, new arm and actual movement. Keep the
+   physical cutoff result separate from the software STOP evidence.
+
+Upload after separate approval and physical traction disconnect:
+
+```bash
+pkg="$HOME/Documents/Codex/2026-11-26/implement-siee-live-temporal-association-shadow-2/step78_manual_recovery_06a1229"
+(cd "$pkg" && sha256sum -c --strict SHA256SUMS.txt) &&
+  bash "$pkg/upload.sh" step78-manual-recovery "$pkg/application.bin"
+```
+
+Transfer the reviewed runtime archive, then in the Pi shell:
+
+```bash
+# Laptop
+scp "$pkg/keyboard-runtime.tar.gz" elwis@piecake.local:~/
+```
+
+```bash
+# Pi
+printf '%s  %s\n' 5319472e68a93fdc4f7e8118a2f00f091fc91e0c9e80a7472cbf732587dd53bf \
+  "$HOME/keyboard-runtime.tar.gz" | sha256sum -c --strict &&
+  stage=$(mktemp -d "$HOME/step78-manual.XXXXXX") &&
+  tar -xzf "$HOME/keyboard-runtime.tar.gz" -C "$stage" &&
+  cd "$stage" &&
+  source /opt/ros/jazzy/setup.bash &&
+  export PYTHONPATH="$PWD:$PWD/ros2/sie_ros2${PYTHONPATH:+:$PYTHONPATH}" &&
+  export SIE_STEP76_SOURCE_COMMIT=06a1229b639ac1da686243a189c9c9ec50e2deec &&
+  export SIE_STEP76_ARCHIVE_SHA256=5319472e68a93fdc4f7e8118a2f00f091fc91e0c9e80a7472cbf732587dd53bf &&
+  /usr/bin/python3 -m tools.diagnostics.step76.keyboard_drive --supervised-powered-test
+
+# Read-only after UART release, with traction disconnected
+/usr/bin/python3 -m tools.diagnostics.step76.read_traction_trace
+```
+
+Rollback with traction disconnected using the verified image that was installed
+before the trial. The uploader accepts the Step 77.7 A image
+(`step77-7-recovery`, SHA-256 `1e6087e5b9444c9388422761e82195ba1393d1fc7f7629a8eb16d486b20b84d8`)
+and the d13e2b4 load-recovery image
+(`load-recovery-rollback`, SHA-256 `6593b478eac4b6e38d533a26365a939ed7260cbdf417ad037e95b09aa4645c17`).
+Use `bash "$pkg/upload.sh" <profile> <verified-application.bin>`.
+Baseline images and original failure evidence remain available.
+
+## Phase B boundary
+
+Phase B remains open. Carry the motion event with provenance through the
+Data Contracts after Phase A physical review. World State Manager remains the
+sole writer of accepted facts. Task Evaluator assesses feasibility against
+current spatial and actuator evidence. Decision Engine can select retreat,
+alternative approach, arc or replanning based on that assessment. Nav2 plans
+and checks collisions, and UnifiedUart retains sole execution authority.
+UNKNOWN remains unknown. Reject reuse of a failed trajectory under the same
+conditions by reasoning over new evidence, rather than a fixed attempt count.
+ARCH-014 compliance remains OPEN.
+
+## Graphify provenance
+
+Rebuilt code-only from exact executable source `06a1229b639a`.
+Local export `../graphify-step78-06a1229b639a`, 9,542 nodes and 25,641
+edges. SHA-256 `4e0826a1752e820f8f69eea04d95709812e8acc1cee86cb33fbd69d526032fec`.
+Extraction reported 21 partially parsed files and 62 files without symbols.
