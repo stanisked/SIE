@@ -207,6 +207,13 @@ def execute_follow_path(check, owner, pump, report, action, path, guard):
                 response = result.result()
                 report["follow_path"] = {"status": response.status, "error_code": response.result.error_code,
                                          "error_msg": getattr(response.result, "error_msg", "")}
+                if response.result.error_code == FollowPath.Result.NO_VALID_CONTROL:
+                    capture = getattr(check, "record_collision_context", None)
+                    if capture is not None:
+                        try:
+                            capture(path, response.result.error_code)
+                        except (OSError, ValueError, TypeError, KeyError) as exc:
+                            report["collision_context_error"] = str(exc)
                 if stop_reason == "FOLLOW_PATH_INTERRUPTED":
                     if response.result.error_code == FollowPath.Result.CONTROLLER_TIMED_OUT:
                         stop_reason = "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT"

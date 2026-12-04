@@ -334,3 +334,34 @@ def test_operational_attribution_rechecks_discovery_without_another_receipt():
     live.poll_operational_tf(check, None, status)
     assert stopped == [f"UNEXPECTED_TF_AUTHORITY:{pair}:/foreign"]
     assert status["delayed_attributions"] == 1
+
+
+def test_collision_context_preserves_stamps_unknown_and_raw_ranges():
+    from nav_msgs.msg import Path
+    from sensor_msgs.msg import LaserScan
+
+    scan = LaserScan()
+    scan.header.frame_id = "ld19_sensor"
+    scan.header.stamp.sec = 1
+    scan.ranges = [1., float("inf"), float("nan")]
+    arc = Path()
+    arc.header.frame_id = "odom"
+    arc.header.stamp.sec = 2
+    received = []
+    check = SimpleNamespace(
+        collision_journal=received.append, latest_scan=(scan, 10**9),
+        latest_collision_arc=(arc, 7), scans={10**9: {"receipt_ros_ns": 10**9 + 1,
+                                                      "receipt_monotonic_ns": 5}},
+        grids={live.costmap.TOPIC: {"data": [255, 254, 0], "stamp_ns": 10**9 + 2}},
+        grid_receipt_s={live.costmap.TOPIC: 6.})
+    path = Path()
+    path.header.stamp.sec = 3
+    live.Observer.record_collision_context(check, path, 106)
+    row, = received
+    assert row["path_stamp_ns"] == 3 * 10**9 and row["published_arc"]["receipt_monotonic_ns"] == 7
+    assert row["scan"]["ranges"] == [1., "+Inf", "NaN"]
+    assert row["local_costmap"]["data"] == [255, 254, 0]
+    assert row["provenance"] == "LATEST_OBSERVER_SAMPLES_NOT_INTERNAL_DECISION_SNAPSHOT"
+    check.collision_journal = None
+    live.Observer.record_collision_context(check, path, 106)
+    assert len(received) == 1

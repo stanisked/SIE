@@ -24,6 +24,7 @@ if [[ "$mode" == nav2-unified-motor-off || "$mode" == nav2-supervised-motion || 
             tools/diagnostics/step76/{execution,fixture,motor_off_v16,nav2,read_traction_trace,tf_authority,unified_uart}.py
             tools/diagnostics/step75_6b tools/diagnostics/step75_6d tools/diagnostics/step75_6e
             tools/diagnostics/step75_4v2/qualification.py
+            tools/diagnostics/step75_6c/self_body_scan.py
             ros2/sie_ros2/config/wheel_odometry_v1.yaml
             ros2/sie_ros2/config/diagnostics/robot_geometry_footprint_v{1,2}.json
             firmware/esp32/tools/wheel_encoder_telemetry_v1.py

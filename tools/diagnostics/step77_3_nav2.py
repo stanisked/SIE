@@ -18,6 +18,7 @@ from types import SimpleNamespace
 from ament_index_python.packages import get_package_prefix
 from lifecycle_msgs.msg import State, Transition
 from nav2_msgs.msg import Costmap
+from nav_msgs.msg import Path as RosPath
 import rclpy
 from rclpy.action.graph import get_action_names_and_types
 from rclpy.qos import DurabilityPolicy, QoSCompatibility, QoSProfile, qos_check_compatible
@@ -31,6 +32,7 @@ from sie_ros2.wheel_odometry import WheelGeometry
 from sie_ros2.wheel_odometry_node import Covariance, ReceiptClock
 from . import step75_5a_slam as slam
 from .step75_6b import diagnostic as planner
+from .step75_6c.self_body_scan import json_number, scan_record
 from .step75_6d import local_costmap as costmap
 from .step75_6e import controller
 from .step76.fixture import ODOMETRY_CONFIG
@@ -132,6 +134,9 @@ class Observer(slam.Check):
         self.last_encoder_stamp = None
         self.motion_trace = None
         self.observation_journals = None
+        self.latest_scan = None
+        self.latest_collision_arc = None
+        self.collision_journal = None
         qos = QoSProfile(depth=10, durability=DurabilityPolicy.TRANSIENT_LOCAL)
         for topic in (costmap.TOPIC, planner.COSTMAP):
             self.create_subscription(Costmap, topic, partial(self.grid, topic), qos)
@@ -159,6 +164,43 @@ class Observer(slam.Check):
     def on_scan(self, message):
         self.verify_input_publishers(slam.SCAN, slam.LD19, slam.SCAN_TYPE)
         super().on_scan(message)
+        stamp = slam.stamp_ns(message.header.stamp)
+        observation = self.scans.get(stamp)
+        if self.collision_journal is not None and observation is not None:
+            observation["scan_geometry"] = {
+                name: json_number(getattr(message, name))
+                for name in ("angle_min", "angle_max", "angle_increment", "time_increment",
+                             "scan_time", "range_min", "range_max")
+            }
+            self.latest_scan = message, stamp
+
+    def observe_collision_arc(self, message):
+        self.latest_collision_arc = message, time.monotonic_ns()
+
+    def record_collision_context(self, path, error_code):
+        if self.collision_journal is None:
+            return
+        scan = timing = arc = None
+        if self.latest_scan is not None:
+            message, stamp = self.latest_scan
+            timing = dict(self.scans[stamp])
+            scan = scan_record(message, timing["receipt_ros_ns"], timing["receipt_monotonic_ns"])
+        if self.latest_collision_arc is not None:
+            message, receipt_ns = self.latest_collision_arc
+            arc = {"stamp_ns": slam.stamp_ns(message.header.stamp), "frame": message.header.frame_id,
+                   "receipt_monotonic_ns": receipt_ns,
+                   "positions_m": [planner.xyz(p.pose.position) for p in message.poses]}
+        self.collision_journal({
+            "event": "NO_VALID_CONTROL_CONTEXT", "error_code": error_code,
+            "receipt_monotonic_ns": time.monotonic_ns(),
+            "path_stamp_ns": slam.stamp_ns(path.header.stamp), "path_frame": path.header.frame_id,
+            "path_endpoint_m": planner.xyz(path.poses[-1].pose.position) if path.poses else None,
+            "provenance": "LATEST_OBSERVER_SAMPLES_NOT_INTERNAL_DECISION_SNAPSHOT",
+            "scan": scan, "scan_timing": timing, "published_arc": arc,
+            "local_costmap": self.grids.get(costmap.TOPIC),
+            "local_costmap_receipt_monotonic_s": self.grid_receipt_s.get(costmap.TOPIC),
+        })
+
 
     def current_tf_owners(self, topic):
         return {bytes(ep.endpoint_gid).hex(): slam.full_name(ep) if slam.resolved_owner(ep) else None
@@ -400,6 +442,8 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         attempts = journal("uart_attempts")
         write_event = journal("unified_uart")
         write_goal = journal("navigation_goals")
+        check.collision_journal = journal("nav2_collision_context")
+        check.create_subscription(RosPath, "/lookahead_collision_arc", check.observe_collision_arc, 1)
         check.observation_journals = {
             "first_occupancy_grid": journal("first_occupancy_grid", "json"),
             "tf_endpoint_transitions": journal("tf_endpoint_transitions"),
