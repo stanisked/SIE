@@ -1,5 +1,7 @@
 # AI_CONTEXT.md
 
+**ARCH-014 goal recovery.** Candidate `a142c57` passed 147 local software tests. Recoverable Nav2 failures can return to goal selection after verified action termination and, where execution was acquired, verified STOP and settle. Live Jazzy and physical validation remain open. [Handoff](docs/handoffs/SIEE_ARCH014_HANDOFF_20261203.md#goal-recovery-and-completion)
+
 **Current continuation — 2026-12-03.** ARCH-014 audit completed, remediation partial, compliance open. Executable revision `9df383751ea2cc8e06eee274b28ba8a2239b09bc` passed 130/130 software tests, including the m2Z9MY mock regression. This revision has no Pi deployment or physical validation. Firmware and Precision Approach are unchanged. [Current handoff](docs/handoffs/SIEE_ARCH014_HANDOFF_20261203.md)
 
 **ARCH-014 R28/R29 follow-up.** Pi Jazzy synthetic DDS verification at `7a176de4` passed with a known one-shot discovery gap. STOP used mock UART. Candidate `515e11d` handles retained one-shot receipts after discovery and passed local verification. Full coverage and live verification of that correction remain open. [Evidence, measured latency and open boundaries](docs/handoffs/SIEE_ARCH014_HANDOFF_20261203.md#pi-jazzy-runtime-verification-and-delayed-attribution)

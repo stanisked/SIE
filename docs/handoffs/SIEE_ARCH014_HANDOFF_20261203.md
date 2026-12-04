@@ -183,7 +183,7 @@ Extractor warnings: 21 partially parsed files and 65 code files
 without symbols. The two changed operational modules were byte-compared
 with Git and found in the index.
 
-## Next session
+## Previous continuation checkpoint
 
 The next actionable remediation group is goal recovery and completion
 (R41, R45, R120), with R44 as the retained STOP/settle boundary. Use saved
@@ -202,3 +202,39 @@ Suggested new-chat prompt:
 > Verify local and GitHub HEAD. Continue from PARTIAL remediation and OPEN
 > compliance. Review R41/R45/R120 with R44 preserved. Do not deploy
 > to the Pi or start physical movement without separate operator authorization.
+
+## Goal recovery and completion
+
+Executable `a142c57b4f5605b6d8fe4a7586c68cf8fccaf970` passed 147 tests on
+local ROS 2 Lyrical, including all 138 baseline cases and nine additional
+cases. The existing mock session regression exercises the m2Z9MY
+incomplete-attribution case, server recovery and consecutive goals.
+Pi deployment, live Jazzy recovery and physical validation remain open.
+
+R41 and R45 distinguish recoverable goal outcomes from unresolved action
+ownership, unconfirmed STOP and physical faults. A late accepted action
+is cancelled and must reach a terminal state before a new goal can run.
+A cancellation reply alone does not establish termination. When ownership
+cannot be resolved, the session exits through existing cleanup. A delayed
+response callback can request cancellation while the client remains alive.
+The R38 command source continues to accept fresh goals. Previous goals,
+paths and velocity commands are not replayed.
+
+R120 removes the absolute deadline on live planning while the action
+server remains available. Communication and action-cleanup budgets are
+retained. R44 STOP and quiet encoder settle are retained. The final pose
+trace attempts both frames at the settled timestamp and explicitly
+records missing transforms. Diagnostic journals are optional.
+
+ARCH-014 remediation remains PARTIAL and compliance remains OPEN.
+R28/R29 residual observability limitations remain OPEN.
+
+Current Graphify snapshot comes from a fresh Git archive of the executable
+commit above. The code-only extraction without clustering contains
+9,375 nodes and 25,183 edges. SHA-256
+`0952fc40908b3c8cb2f208724cae74bf356e4a02bcce08d45d79ea90eb36d290`.
+Local snapshot is at
+`../graphify-goal-recovery-a142c57b4f56/source/graphify-out/graph.json`
+relative to the repo, with `freshness.json` in the same workspace export.
+All three changed files matched the executable commit byte for byte.
+Graphify reported 21 partially parsed files and 65 files without symbols.
