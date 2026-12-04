@@ -119,6 +119,8 @@ class ContinuousWheelControl {
   const char *reason() const { return reason_; }
   const char *targetRefusal() const { return target_refusal_; }
   const char *faultWheel() const { return fault_wheel_; }
+  const char *blockedReason() const { return blocked_reason_; }
+  uint32_t blockedEpoch() const { return blocked_epoch_; }
   const FaultSnapshot &faultSnapshot() const { return fault_snapshot_; }
   int32_t rightTarget() const { return direct_pwm_ ? 0 : right_.target; }
   int32_t leftTarget() const { return direct_pwm_ ? 0 : left_.target; }
@@ -157,14 +159,19 @@ class ContinuousWheelControl {
     return true;
   }
 
-  bool arm(uint64_t now, uint32_t epoch, uint64_t deadline) {
-    if (!armReady(now) || !validEpoch(epoch) || !fresh(now, deadline)) return false;
+  bool arm(uint64_t now, uint32_t epoch, uint64_t deadline, bool manual_recovery = false) {
+    if (!armReady(now) || !validEpoch(epoch) || !fresh(now, deadline) ||
+        (blocked_reason_ && !manual_recovery)) return false;
     // Keep a fresh, settled anchor but discard controller history.
     if (!advanceEpoch()) {
       beginStop(now, "EPOCH_EXHAUSTED", true);
       return false;
     }
     resetRateWindow();
+    manual_recovery_ = manual_recovery && loaded_;
+    blocked_reason_ = nullptr;
+    blocked_epoch_ = 0;
+    fault_wheel_ = "NONE";
     mode_ = Mode::ARMED;
     deadline_ = deadline;
     steady_ = 0;
@@ -768,7 +775,7 @@ class ContinuousWheelControl {
     if (right_fault || left_fault) {
       fault_wheel_ = right_fault && left_fault
           ? "BOTH" : right_fault ? "RIGHT" : "LEFT";
-      beginStop(now, right_fault ? right_fault : left_fault, true);
+      stopForProgress(now, right_fault ? right_fault : left_fault);
     }
   }
 
@@ -800,7 +807,21 @@ class ContinuousWheelControl {
                                        -correction, path_error_m_ < 0.f ? boost : 0, left_fault);
     if ((right_fault || left_fault) && drive_was_applied_) {
       fault_wheel_ = right_fault && left_fault ? "BOTH" : right_fault ? "RIGHT" : "LEFT";
-      beginStop(now, right_fault ? right_fault : left_fault, true);
+      stopForProgress(now, right_fault ? right_fault : left_fault);
+    }
+  }
+
+  // Only loaded manual control opts in. These two callers report signed
+  // progress failures after their existing start/run protection expires.
+  void stopForProgress(uint64_t now, const char *reason) {
+    if (!manual_recovery_) {
+      beginStop(now, reason, true);
+      return;
+    }
+    fault_snapshot_ = {now, right_.snapshot(now), left_.snapshot(now)};
+    if (beginStop(now, reason, false)) {
+      blocked_reason_ = reason;
+      blocked_epoch_ = epoch_;
     }
   }
 
@@ -913,6 +934,9 @@ class ContinuousWheelControl {
   Mode mode_ = Mode::LEGACY;
   const LoadedProfile *loaded_;
   bool direct_pwm_ = false;
+  bool manual_recovery_ = false;
+  const char *blocked_reason_ = nullptr;
+  uint32_t blocked_epoch_ = 0;
   RateWindowEntry rate_window_[RATE_WINDOW_SAMPLES]{};
   unsigned rate_cursor_ = 0;
   unsigned rate_count_ = 0;

@@ -5540,7 +5540,7 @@ void sendContinuousStatus()
   const uint64_t now = continuousNowMs();
   xSemaphoreGive(continuousMutex);
 
-  char body[1152];
+  char body[1280];
   int length = snprintf(
       body, sizeof(body),
       "{\"version\":1,\"boot_session_id\":\"%.16s\",\"mode\":\"%s\","
@@ -5583,8 +5583,30 @@ void sendContinuousStatus()
     }
     length += extra - 1;
   }
-  if (controller.mode() == ContinuousWheelControl::Mode::FAULT) {
-    // Fault-only details: do not enlarge routine active status transactions.
+  if (CONTINUOUS_DRIVE_OUTPUT_ENABLED && controller.mode() != ContinuousWheelControl::Mode::ARMED) {
+    const size_t remaining = sizeof(body) - static_cast<size_t>(length - 1);
+    const int extra = snprintf(body + length - 1, remaining, ",\"manual_recovery_v1\":true}");
+    if (extra < 0 || static_cast<size_t>(extra) >= remaining) {
+      sendJson(500, "{\"reason\":\"CONTINUOUS_STATUS_FORMAT_ERROR\"}");
+      return;
+    }
+    length += extra - 1;
+  }
+  const bool blocked = controller.blockedReason() &&
+      controller.mode() != ContinuousWheelControl::Mode::FAULT;
+  if (blocked) {
+    const size_t remaining = sizeof(body) - static_cast<size_t>(length - 1);
+    const int extra = snprintf(body + length - 1, remaining,
+        ",\"blocked_reason\":\"%s\",\"blocked_epoch\":%" PRIu32 "}",
+        controller.blockedReason(), controller.blockedEpoch());
+    if (extra < 0 || static_cast<size_t>(extra) >= remaining) {
+      sendJson(500, "{\"reason\":\"CONTINUOUS_STATUS_FORMAT_ERROR\"}");
+      return;
+    }
+    length += extra - 1;
+  }
+  if (blocked || controller.mode() == ContinuousWheelControl::Mode::FAULT) {
+    // Preserve the measurements captured before clearing the wheel targets.
     const auto &fault = controller.faultSnapshot();
     const auto &r = fault.right;
     const auto &l = fault.left;
@@ -5632,11 +5654,12 @@ void handleContinuousRequest(const String (&fields)[9], uint8_t count)
 {
   const bool enter = fields[2] == "CENTRY_V1";
   const bool arm = fields[2] == "CARM_V1";
+  const bool manualRecovery = arm && count == 7 && fields[6] == "MANUAL_RECOVERY";
   const bool direct = fields[2] == "CPWM_DRIVE_V1";
   uint32_t epoch = 0, seq = 0;
   uint64_t deadline = 0;
   int32_t right = 0, left = 0;
-  if (count != (enter || arm ? 6 : 9)) {
+  if (count != (enter || arm ? 6 : 9) && !manualRecovery) {
     sendJson(400, "{\"accepted\":false,\"reason\":\"INVALID_CONTINUOUS_ARGUMENTS\"}");
     return;
   }
@@ -5665,7 +5688,7 @@ void handleContinuousRequest(const String (&fields)[9], uint8_t count)
       if (accepted) continuousOwnsMotors.store(true);
     }
   } else if (continuousOwnsMotors.load() && continuousIndependentGuardsClear()) {
-    if (arm) accepted = continuous.arm(now, epoch, deadline);
+    if (arm) accepted = continuous.arm(now, epoch, deadline, manualRecovery);
     else {
       accepted = continuous.target(
           now, epoch, seq, deadline, right, left, direct);

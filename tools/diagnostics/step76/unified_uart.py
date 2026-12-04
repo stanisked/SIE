@@ -124,6 +124,9 @@ class UnifiedUart:
         self.transition_deadline = 0
         self.transition_ready_ns = None
         self.transition_poll_ns = 0
+        self.manual_recovery = False
+        self.motion_blocked = None
+        self.blocked_settle_recorded = False
 
     def request(self, operation, *args):
         require(get_ident() == self.owner, "UART_OWNER_THREAD_REQUIRED")
@@ -240,7 +243,7 @@ class UnifiedUart:
         self.clock = bracket
         return attempt
 
-    def status(self, *, enforce_epoch=True, allow_fault=False):
+    def status(self, *, enforce_epoch=True, allow_fault=False, stop_sent=False):
         code, result = self.request("CSTATUS_V1")
         state = validate_v16_state(code, result, self.boot, self.last_device_ms,
                                    drive_enabled=self.supervised_drive, allow_fault=allow_fault)
@@ -249,8 +252,6 @@ class UnifiedUart:
                 "ARM_READINESS_INVALID")
         self.last_device_ms = decimal(state, "device_ms")
         attempt = self.anchor(self.last_device_ms * MS, MS - 1)
-        if enforce_epoch and self.epoch is not None:
-            require(state["epoch"] == self.epoch, "CONTINUOUS_EPOCH_CHANGED")
         direct_fields = (
             "direct_pwm_mode",
             "right_direct_pwm",
@@ -275,16 +276,64 @@ class UnifiedUart:
                     "DIRECT_PWM_STATE_INVALID")
         else:
             require(direct_targets == (0, 0), "STALE_DIRECT_PWM")
+        if enforce_epoch and self.epoch is not None and state["epoch"] != self.epoch:
+            require(self.observe_motion_blocked(state, stop_sent=stop_sent),
+                    "CONTINUOUS_EPOCH_CHANGED")
         self.last_status = state
         self.last_status_ns = self.now()
         self.mode = state["mode"]
+        if (self.motion_blocked is not None and not self.blocked_settle_recorded
+                and state["arm_ready"] and self.quiet_feedback()
+                and all(state[f"{side}_applied_mode"] == "COAST"
+                        and state[f"{side}_target_ticks_s"] == state[f"{side}_requested_pwm"] == 0
+                        for side in ("left", "right"))):
+            self.blocked_settle_recorded = True
+            self.emit("motion_blocked_settled", state=state)
         self.last_audit_ns = attempt.received_ns
         return state
+
+    def observe_motion_blocked(self, state, *, stop_sent=False):
+        reason = state.get("blocked_reason")
+        epoch = state.get("blocked_epoch")
+        if not (self.manual_recovery and (self.armed or stop_sent)
+                and reason in {"BREAKAWAY_NOT_FOUND", "WHEEL_PROGRESS_MISSING"}
+                and type(epoch) is int and epoch == self.epoch + (0 if stop_sent else 1)
+                and state["epoch"] == epoch + int(stop_sent)
+                and state["mode"] in {"BRAKING", "COAST_SETTLING", "STOPPED"}
+                and state["last_sequence"] == 0 and decimal(state, "deadline_ms") == 0
+                and all(state[f"{side}_{key}"] == 0 for side in ("left", "right")
+                        for key in ("target_ticks_s", "requested_pwm", "applied_pwm"))
+                and state.get("fault_wheel") in {"LEFT", "RIGHT", "BOTH"}
+                and isinstance(state.get("fault_right"), dict)
+                and isinstance(state.get("fault_left"), dict)
+                and decimal(state, "fault_device_ms") <= decimal(state, "device_ms")):
+            return False
+        with self.lock:
+            self.epoch = state["epoch"]
+            self.stop_generation += 1
+            self.armed = False
+            self.pending = None
+            self.transition = False
+            self.transition_ready_ns = None
+            self.stop_reason = reason
+            self.motion_blocked = state
+            self.blocked_settle_recorded = False
+        self.feedback_ns = None
+        self.feedback_stationary = False
+        self.totals = None
+        self.emit("motion_blocked", reason=reason, state=state)
+        return True
 
     def accepted(self, operation, *args):
         code, body = self.request(operation, *args)
         if code != 202 or body.get("accepted") is not True:
             self.emit("command_refused", attempt=self.session.last_attempt, reply_code=code, reply=body)
+            if (self.manual_recovery and self.armed and operation in {"CVEL_V1", "CPWM_DRIVE_V1"}
+                    and code == 409 and body.get("reason") == "CONTINUOUS_NOT_ARMED"
+                    and body.get("controller_reason") in {"BREAKAWAY_NOT_FOUND", "WHEEL_PROGRESS_MISSING"}):
+                self.status()
+                if self.motion_blocked is not None:
+                    return None
             explanation = [body[key] for key in ("reason", "controller_reason") if isinstance(body.get(key), str)]
             raise ValueError(":".join([f"{operation}_REFUSED", *explanation]))
         return body
@@ -293,6 +342,7 @@ class UnifiedUart:
         code, result = self.request("STATUS")
         self.boot = validate_v16_status(code, result, build=self.build)
         state = self.status()
+        self.manual_recovery = self.manual_recovery and state.get("manual_recovery_v1") is True
         self.epoch = state["epoch"]
         require(self.mode in {"LEGACY", "BRAKING", "COAST_SETTLING", "STOPPED"},
                 "CONTROLLER_NOT_DISARMED_AT_START")
@@ -325,7 +375,11 @@ class UnifiedUart:
         transient = {"SAMPLE_GAP", "DEVICE_SAMPLE_INTERVAL_EXCEEDED", "HOST_TELEMETRY_STALE"}
         require(update.reason in transient | {"BASELINE", "RECOVERY_BASELINE", "VALID"},
                 f"ENCODER_ODOMETRY_{update.reason}")
-        require(not self.armed or sample.controller_state == "DRIVING", "CONTROLLER_ARM_STATE_LOST")
+        if self.armed and sample.controller_state != "DRIVING":
+            if self.manual_recovery:
+                self.status()
+            require(not self.armed and self.motion_blocked is not None, "CONTROLLER_ARM_STATE_LOST")
+            return  # Fresh post-event feedback must come from a subsequent poll.
         if update.reason in transient:
             # Drop the interval and invalidate all cached feedback. A live
             # goal must stop; subsequent valid samples never rearm it.
@@ -347,17 +401,25 @@ class UnifiedUart:
         return (self.feedback_ns is not None and 0 <= self.now() - self.feedback_ns < MAX_AGE_NS
                 and self.feedback_stationary)
 
-    def rearm(self, *, transition_state=None):
+    def rearm(self, *, transition_state=None, recover_blocked=False):
         """Explicit firmware arm, including a planned reversal within a live session."""
         with self.lock:
             if transition_state is not None and not self.transition:
                 return False
             require(not self.fatal and not self.armed and self.stop_pending is None, "REARM_REFUSED_LOCALLY")
+            if self.motion_blocked is not None and (not recover_blocked or transition_state is not None):
+                return False
             generation = self.stop_generation
         state = self.status() if transition_state is None else transition_state
+        if self.motion_blocked is not None and state["mode"] in {"BRAKING", "COAST_SETTLING"}:
+            return False
         require(state["mode"] == "STOPPED"
                 and state["right_target_ticks_s"] == state["left_target_ticks_s"] == 0,
                 "REARM_REQUIRES_DISARMED_COAST")
+        if self.motion_blocked is not None:
+            require(state["right_applied_mode"] == state["left_applied_mode"] == "COAST"
+                    and state["right_requested_pwm"] == state["left_requested_pwm"] == 0,
+                    "BLOCKED_MOTION_SETTLE_INVALID")
         now = self.now()
         if not state["arm_ready"] or not self.quiet_feedback():
             return False
@@ -371,7 +433,8 @@ class UnifiedUart:
                     return False
                 valid_until = min(valid_until, self.pending[1])
             deadline, _, _ = self.clock.deadline(now, valid_until)
-        code, reply = self.request("CARM_V1", self.boot, self.epoch, deadline)
+        args = ("MANUAL_RECOVERY",) if self.manual_recovery else ()
+        code, reply = self.request("CARM_V1", self.boot, self.epoch, deadline, *args)
         if code == 409 and reply.get("reason") == "CONTINUOUS_GUARD_REFUSED":
             # A wheel can begin rolling between CSTATUS and CARM. Only a
             # same-epoch disarmed readiness change permits another explicit attempt.
@@ -385,6 +448,7 @@ class UnifiedUart:
         with self.lock:
             self.epoch += 1
             self.stop_reason = None
+            self.motion_blocked = None
             self.armed = True  # If STOP arrived during ARM, it remains pending and wins the next slot.
             self.armed_at = self.now()
             self.sequence = 0
@@ -430,7 +494,7 @@ class UnifiedUart:
             self.pending = None
         if validate_epoch:
             self.epoch += 1
-        state = self.status(enforce_epoch=validate_epoch, allow_fault=not validate_epoch)
+        state = self.status(enforce_epoch=validate_epoch, allow_fault=not validate_epoch, stop_sent=validate_epoch)
         braking = state["mode"] == "BRAKING" and state["reason"] == "STOP_REQUESTED"
         latched = not validate_epoch and state["mode"] == "FAULT"
         require((braking or latched)
@@ -557,7 +621,8 @@ class UnifiedUart:
                 self.trace("uart_dispatch", source_stamp_ns=velocity.stamp_ros_ns,
                            boot=self.boot, epoch=self.epoch, sequence=seq, device_deadline_ms=deadline,
                            device_lower_ms=lower, device_upper_ms=upper, source_deadline_ns=valid_until)
-            self.accepted(operation, self.boot, self.epoch, deadline, seq, *targets)
+            if self.accepted(operation, self.boot, self.epoch, deadline, seq, *targets) is None:
+                return
             if self.trace:
                 attempt = self.session.last_attempt
                 self.trace("esp32_ack", source_stamp_ns=velocity.stamp_ros_ns, boot=self.boot,
@@ -580,6 +645,8 @@ class UnifiedUart:
             self.progress_reversal()
         elif audit:
             state = self.status()
+            if self.motion_blocked is not None and not self.armed:
+                return
             require(state["mode"] == "ARMED" and state["last_sequence"] == self.sequence
                     and decimal(state, "deadline_ms") == self.device_deadline
                     and state["encoder_sample_valid"]

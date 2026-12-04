@@ -309,6 +309,62 @@ void loaded_breakaway_and_run() {
   rig.checkBrake("STOP_REQUESTED");
 }
 
+void manual_motion_blocked() {
+  Rig rig(&loaded);
+  rig.powered_output = true;
+  rig.enter();
+  auto arm = [&] { assert(rig.drive.arm(rig.now, rig.drive.epoch(), rig.now + 250, true)); };
+  arm();
+  const auto failed_epoch = rig.drive.epoch();
+  for (int i = 0; i < 24; ++i) {
+    rig.targets(81, 80);
+    rig.tick();
+  }
+  rig.checkBrake("BREAKAWAY_NOT_FOUND");
+  assert(rig.drive.mode() == Mode::BRAKING);
+  assert(rig.drive.blockedEpoch() == failed_epoch + 1);
+  assert(rig.drive.faultSnapshot().right.last_drive_pwm == 235);
+  assert(!rig.drive.arm(rig.now, rig.drive.epoch(), rig.now + 250, true));
+  rig.drive.priorityStop(rig.now);
+  assert(std::strcmp(rig.drive.blockedReason(), "BREAKAWAY_NOT_FOUND") == 0);
+  rig.settle();
+  assert(!rig.drive.arm(rig.now, rig.drive.epoch(), rig.now + 250));
+  arm();
+  assert(rig.drive.blockedReason() == nullptr);
+  assert(!rig.drive.target(rig.now, failed_epoch, 1, rig.now + 250, 81, 80));
+  for (int i = 0; i <= 15; ++i) {
+    rig.targets(-81, -80);
+    rig.tick(20, i ? -2 : 0, i ? -2 : 0);
+    assert(rig.drive.mode() == Mode::ARMED);
+    assert(rig.drive.output().right.pwm < 0);
+  }
+  for (int i = 0; i < 15; ++i) {
+    rig.targets(-81, -80);
+    rig.tick();
+  }
+  rig.checkBrake("WHEEL_PROGRESS_MISSING");
+  assert(rig.drive.mode() == Mode::BRAKING);
+  rig.sample.right.overflow = true;
+  rig.tick();
+  rig.checkBrake("ENCODER_SAMPLE_INVALID");
+  assert(rig.drive.mode() == Mode::FAULT);
+  rig.drive.priorityStop(rig.now);
+  assert(!rig.drive.arm(rig.now, rig.drive.epoch(), rig.now + 250, true));
+
+  Rig unverified(&loaded);
+  unverified.powered_output = true;
+  unverified.enter();
+  assert(unverified.drive.arm(unverified.now, unverified.drive.epoch(), unverified.now + 250, true));
+  for (int i = 0; i < 24; ++i) {
+    unverified.targets(81, 80);
+    unverified.tick();
+  }
+  for (int i = 0; i < 60 && unverified.drive.mode() != Mode::FAULT; ++i)
+    unverified.tick(20, 1, 0);
+  unverified.checkBrake("STOP_SETTLE_TIMEOUT");
+  assert(unverified.drive.mode() == Mode::FAULT);
+}
+
 void loaded_stall_and_turn() {
   {
     Rig rig(&loaded);
@@ -1217,6 +1273,7 @@ int main(int argc, char **argv) {
   else if (std::strcmp(test, "low_speed_stall") == 0) low_speed_stall();
   else if (std::strcmp(test, "speed_hysteresis_replay") == 0) speed_hysteresis_replay();
   else if (std::strcmp(test, "traction_trace") == 0) traction_trace();
+  else if (std::strcmp(test, "manual_motion_blocked") == 0) manual_motion_blocked();
   else if (std::strcmp(test, "load_recovery") == 0) load_recovery();
   else if (std::strcmp(test, "coast_recovery_replay") == 0) coast_recovery_replay();
   else if (std::strcmp(test, "recorded_recovery_effort") == 0) recorded_recovery_effort();

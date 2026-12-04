@@ -45,6 +45,8 @@ def keyboard(screen, owner, spin, ros_now):
     last_offer = 0.0
     last_display = 0.0
     message = "Ready"
+    blocked_event = None
+    recovery_acknowledged = False
 
     half_track = owner.engine.geometry.track_width_m / 2
 
@@ -152,7 +154,14 @@ def keyboard(screen, owner, spin, ros_now):
             return
 
         if key == ord(" "):
-            stop()
+            if owner.motion_blocked is not None:
+                # The device already initiated STOP. A separate key event
+                # distinguishes a new request from repeats of the old key.
+                recovery_acknowledged = True
+                curses.flushinp()
+                message = "Recovery requested. Wait for settle, then choose a direction."
+            else:
+                stop()
 
         elif key in (ord("m"), ord("M")):
             if direction is not None or owner.armed or owner.transition:
@@ -214,7 +223,9 @@ def keyboard(screen, owner, spin, ros_now):
         elif key in DIRECTIONS:
             requested = DIRECTIONS[key]
 
-            if direction is not None and requested != direction:
+            if owner.motion_blocked is not None and not recovery_acknowledged:
+                message = f"{owner.stop_reason}. Release the key and press Space."
+            elif direction is not None and requested != direction:
                 forward_group = {"FORWARD", "ARC_LEFT", "ARC_RIGHT"}
 
                 if direction in forward_group and requested in forward_group:
@@ -234,7 +245,9 @@ def keyboard(screen, owner, spin, ros_now):
             elif (pwm > 0 if direct_mode else speed > 0) and owner.quiet_feedback():
                 owner.phase = "keyboard_arm"
 
-                if owner.rearm():
+                if owner.rearm(recover_blocked=recovery_acknowledged):
+                    blocked_event = None
+                    recovery_acknowledged = False
                     direction = requested
                     last_key = now
                     last_offer = 0.0
@@ -282,6 +295,14 @@ def keyboard(screen, owner, spin, ros_now):
 
         spin()
         owner.step()
+
+        if owner.motion_blocked is not None and owner.motion_blocked is not blocked_event:
+            blocked_event = owner.motion_blocked
+            direction = None
+            recovery_acknowledged = False
+            owner.phase = "keyboard_blocked"
+            curses.flushinp()
+            message = f"{owner.stop_reason}. Release the key and press Space."
 
         if direction is None and not owner.armed and now - last_idle_status >= 0.5:
             owner.status()
@@ -356,7 +377,7 @@ def keyboard(screen, owner, spin, ros_now):
                 "M            Switch control mode",
                 "W/S          Forward start PWM",
                 "E/D          Turn start PWM",
-                "SPACE        STOP",
+                "SPACE        STOP / acknowledge blocked motion",
                 "Q / Ctrl+C   Exit",
             ]
 
@@ -373,6 +394,7 @@ def keyboard(screen, owner, spin, ros_now):
 
 
 def manual(owner, spin, ros_now):
+    owner.manual_recovery = True
     boot = owner.initialize()
 
     if owner.mode == "LEGACY":
@@ -401,11 +423,9 @@ def terminate(*_):
     raise KeyboardInterrupt("TERMINATED")
 
 
-signal.signal(signal.SIGHUP, terminate)
-
-q.REQUEST_SOURCE = "OPERATOR_KEYBOARD_ARC"
-q.exercise_supervised = manual
-q.summarize_supervised = lambda events: {}
-
 if __name__ == "__main__":
+    signal.signal(signal.SIGHUP, terminate)
+    q.REQUEST_SOURCE = "OPERATOR_KEYBOARD_ARC"
+    q.exercise_supervised = manual
+    q.summarize_supervised = lambda events: {}
     raise SystemExit(q.main())

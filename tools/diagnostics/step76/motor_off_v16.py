@@ -67,7 +67,9 @@ class Session:
         self.last_attempt = None
 
     def request(self, phase, operation, *args):
-        require(operation in ARG_COUNTS and len(args) == ARG_COUNTS[operation], "INVALID_OPERATION")
+        manual_arm = operation == "CARM_V1" and len(args) == 4 and args[-1] == "MANUAL_RECOVERY"
+        require(manual_arm or operation in ARG_COUNTS and len(args) == ARG_COUNTS[operation],
+                "INVALID_OPERATION")
         # These deliberately malformed bounded requests can only test dispatch refusal.
         require(operation not in {"MOVE", "STEER"} or args[-1] == "invalid", "LEGACY_PROBE_NOT_SAFE")
         self.index += 1

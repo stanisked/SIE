@@ -428,3 +428,139 @@ def test_nswwdh_recorded_idle_interval_replay(monkeypatch):
     assert len(fx.published) == 146
     assert fx.owner.engine.anchor.sample_sequence == 148
     assert fx.owner.feedback_ns is None and fx.owner.stop_pending is None and not fx.owner.fatal
+
+
+class ManualRecoveryDevice(Device):
+    blocked = None
+
+    def block(self):
+        self.brake("BREAKAWAY_NOT_FOUND")
+        self.blocked = dict(blocked_reason=self.reason, blocked_epoch=self.epoch,
+                            fault_device_ms=str(int(self.now)), fault_wheel="LEFT",
+                            fault_left={"last_drive_pwm": 235}, fault_right={"last_drive_pwm": 215})
+
+    def replies(self, op, args):
+        code, reply = super().replies(op, args)
+        if op == "CSTATUS_V1":
+            reply.update(manual_recovery_v1=True, **(self.blocked or {}))
+        elif op == "CARM_V1" and code == 202:
+            assert args[-1] == "MANUAL_RECOVERY"
+            self.blocked = None
+        elif op == "CVEL_V1" and code == 409 and self.blocked:
+            reply.update(reason="CONTINUOUS_NOT_ARMED", controller_reason=self.blocked["blocked_reason"])
+        return code, reply
+
+
+@pytest.mark.parametrize("detected_by", ["encoder", "target", "status", "stop"])
+def test_manual_blocked_motion_reconciles_epoch_and_requires_new_maneuver(monkeypatch, detected_by):
+    fx = Fixture(monkeypatch, device=ManualRecoveryDevice(), supervised=True)
+    fx.owner.manual_recovery = True
+    fx.warm()
+    assert fx.owner.rearm()
+    old = fx.velocity(v=0.1, w=0)
+    assert fx.owner.offer(old)
+    fx.device.block()
+    if detected_by == "encoder":
+        fx.owner.update_odom()
+    elif detected_by == "target":
+        fx.owner.next_sample_ns = fx.now() + 100 * MS
+        fx.owner.step()
+    elif detected_by == "stop":
+        fx.owner.request_stop()
+        fx.owner.step()
+    else:
+        fx.owner.status()
+    assert not fx.owner.armed and not fx.owner.fatal
+    assert fx.owner.pending is None and fx.owner.feedback_ns is None
+    assert fx.owner.epoch == fx.device.epoch
+    assert fx.owner.motion_blocked["fault_left"]["last_drive_pwm"] == 235
+    assert not fx.owner.rearm(recover_blocked=True)
+    while fx.device.mode != "STOPPED" or not fx.owner.quiet_feedback():
+        fx.device.advance(.10)
+        fx.owner.step()
+    assert not fx.owner.rearm()
+    assert fx.owner.rearm(recover_blocked=True)
+    assert not fx.owner.offer(old)
+    fx.owner.step()
+    for _ in range(10):
+        fx.device.advance(.10)
+        fx.owner.step()
+    assert fx.owner.quiet_feedback()
+    assert fx.owner.rearm()
+    assert fx.owner.offer(fx.velocity(v=-0.1, w=0))
+    fx.send()
+    assert all(value < 0 for value in fx.device.targets)
+    assert sum(row["event"] == "motion_blocked" for row in fx.events) == 1
+    assert sum(row["event"] == "motion_blocked_settled" for row in fx.events) == 1
+
+
+@pytest.mark.parametrize("failure", ["invalid_epoch", "latched", "link_loss"])
+def test_manual_recovery_does_not_accept_critical_failure(monkeypatch, failure):
+    fx = Fixture(monkeypatch, device=ManualRecoveryDevice(), supervised=True)
+    fx.owner.manual_recovery = True
+    fx.warm()
+    assert fx.owner.rearm()
+    fx.device.block()
+    if failure == "invalid_epoch":
+        fx.device.epoch += 2
+    elif failure == "latched":
+        fx.device.mode = "FAULT"
+    else:
+        def drop(*args, **kwargs):
+            raise OSError("test UART disconnect")
+        monkeypatch.setattr(wire.uart, "exchange_frame", drop)
+    fx.owner.next_sample_ns = fx.now()
+    with pytest.raises((ValueError, OSError)):
+        fx.owner.step()
+    assert fx.owner.fatal and fx.owner.motion_blocked is None
+    assert not fx.owner.offer(fx.velocity())
+
+
+def test_keyboard_discards_repeats_until_explicit_recovery(monkeypatch):
+    from tools.diagnostics.step76 import keyboard_drive
+
+    fx = Fixture(monkeypatch, device=ManualRecoveryDevice(), supervised=True)
+    fx.owner.manual_recovery = True
+    fx.warm()
+    clock = SimpleNamespace(monotonic=lambda: fx.device.now / 1000, sleep=fx.device.advance)
+    monkeypatch.setattr(keyboard_drive, "time", clock)
+    monkeypatch.setattr(keyboard_drive, "q", SimpleNamespace(
+        require=wire.require, wait_for_quiet=lambda *_: None, settled=lambda *_: None,
+        velocity=lambda _, v, w: fx.velocity(v=v, w=w)))
+    for function in ("noecho", "set_escdelay", "flushinp"):
+        monkeypatch.setattr(keyboard_drive.curses, function, lambda *_: None)
+    request = fx.owner.request
+
+    def request_with_profile(operation, *args):
+        if operation == "CPWM_GET_V1":
+            return 200, dict(accepted=True, start_pwm=210, turn_start_pwm=205, maximum_pwm=235)
+        return request(operation, *args)
+
+    monkeypatch.setattr(fx.owner, "request", request_with_profile)
+    up, down = keyboard_drive.curses.KEY_UP, keyboard_drive.curses.KEY_DOWN
+    keys = iter([up, up, up, ord(" "), -1, -1, -1, -1, -1, down, down, ord("q")])
+
+    class Screen:
+        def getch(self):
+            return next(keys)
+
+        def getmaxyx(self):
+            return 35, 100
+
+        def __getattr__(self, _):
+            return lambda *_: None
+
+    injected = False
+
+    def spin():
+        nonlocal injected
+        if fx.owner.armed and not injected:
+            injected = True
+            fx.device.block()
+        fx.device.advance(.10)
+
+    keyboard_drive.keyboard(Screen(), fx.owner, spin, fx.ros)
+    maneuvers = [row["direction"] for row in fx.events if row["event"] == "keyboard_motion_requested"]
+    assert maneuvers == ["FORWARD", "BACKWARD"]
+    assert sum(row["event"] == "motion_blocked" for row in fx.events) == 1
+    assert not fx.owner.fatal
