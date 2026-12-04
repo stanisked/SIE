@@ -273,3 +273,54 @@ Code-only extraction without clustering produced 9,397 nodes and
 The four changed files matched Git byte for byte. The extractor reported
 21 partially parsed files and 65 files without symbols. The local export
 is `../graphify-jazzy-goals-234a5f037781` relative to the repository.
+
+## R122 — Transient encoder odometry recovery
+
+Original Precision Approach session `step77_4_nav2.NswWDh` remains FAIL.
+The laptop copy verified 32/32 manifest entries, with manifest SHA-256
+`4b4ad787a1615483968ee7ef1edb3ccf2ba9c5a4588022c078ffdda020c49598`.
+Run source was `234a5f0377812496fb67780482ecc2928b63d26d`.
+
+ESP32 samples 147–148 were consecutive, READY and fault-free with unchanged
+zero totals. The interval was 368.996 ms against the existing 350 ms limit.
+Request start-to-start was 367.387 ms, or 267.387 ms past the nominal next
+100 ms poll. UART was idle for 330.163 ms after the preceding reply. The
+last exchange took 38.975 ms and returned status 200. No intervening UART
+transaction was recorded. The outage overlapped startup around Controller
+Server configuration. Available evidence does not establish why the worker
+did not dispatch on time. No goals or motion commands were sent. Both
+serial devices were released and child processes exited cleanly.
+
+Executable `58b9a39eef053fc90fd525a885ef0d8e24181c61` discards deltas across
+transient sequence gaps, overlong device intervals and stale host receipts,
+invalidates cached feedback and localization stamps, and resumes idle
+acquisition with fresh valid estimates. A receipt rejected for age requires
+a new recovery baseline before the next valid estimate. During motion or
+a direction transition these events request priority STOP and discard
+pending commands. Goal recovery follows the existing terminal action, STOP,
+settle and fresh-input path. The correction does not reconstruct movement
+during a rejected interval.
+
+Boot mismatch, controller fault or safety flags, lost armed state,
+invalid device ordering, counter overflow, exhausted sequence, invalid
+host timestamps and ROS clock discontinuities remain terminal. UART
+communication and framing failures retain existing handling. The terminal
+summary prints the refusal, subsystem, applicable encoder measurements and
+cleanup status alongside the evidence path.
+
+Replay decoded all 148 recorded UART frames and reproduced 146 valid
+estimates plus the original interval refusal without making the owner
+fatal. Additional tests verified recovery with later samples and priority
+STOP without replay while active. The 147 baseline tests and four added
+cases passed. Pi runtime and physical Precision Approach remain open.
+The 350 ms interval limit, UART settings, firmware, traction and calibration
+remain unchanged. ARCH-014 remediation remains PARTIAL and compliance OPEN.
+[Operator procedure](../diagnostics/step77_jazzy_precision_readiness.md#subsequent-supervised-precision-approach)
+
+Also passed 27 odometry-core tests and two existing DDS fixtures on local
+ROS 2 Lyrical. Graphify was refreshed from a Git archive of the executable
+commit above. The code-only graph has 9,406 nodes and 25,269 edges.
+SHA-256 `18778e97a519569219ba47240dc0fa50ff58115ba3884abe044f6ba6cce09c2d`.
+The three changed files matched Git byte for byte. The extractor reported
+21 partially parsed files and 65 files without symbols. The local export
+is `../graphify-odom-recovery-58b9a39eef05` relative to the repository.
