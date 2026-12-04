@@ -176,3 +176,26 @@ def test_actual_v16_framed_uart_dispatch(tmp_path, powered):
     assert sample.sample_sequence == 1
     assert sample.controller_state == "BRAKING"
     assert sample.right_total_signed_ticks == sample.left_total_signed_ticks == 0
+
+def test_dthepf_coast_recovery_replay(core):
+    root = os.environ.get("SIE_BPUXDN_EVIDENCE_ROOT")
+    if root is None:
+        pytest.skip("set SIE_BPUXDN_EVIDENCE_ROOT to verified physical evidence")
+    directory = Path(root) / "dTHePf_traction_trace.ak9G4j"
+    manifest = (directory / "SHA256SUMS.txt").read_bytes()
+    assert hashlib.sha256(manifest).hexdigest() == "04df208d71e028d9035a93fecec73edad9afb5cae229370883b7aeef7886b14a"
+    for line in manifest.decode().splitlines():
+        expected, path = line.split(maxsplit=1)
+        assert hashlib.sha256((directory / path).read_bytes()).hexdigest() == expected
+    rows = {r["cursor"]: r for line in (directory / "traction_trace.jsonl").read_text().splitlines()
+            if (r := json.loads(line))["epoch"] in (37, 38)}
+    before, coast, resume, deficit, last = (rows[n] for n in (466, 467, 471, 476, 478))
+    assert [r["right"][7] for r in (before, coast, resume, deficit, last)] == [-225, 0, -170, -175, -185]
+    metres_per_tick = math.pi * .0646 / 205
+    target = abs(deficit["right"][5]) * metres_per_tick + 1.5 * deficit["path_error_m"]
+    quantum = metres_per_tick / .1
+    answer = subprocess.check_output(
+        [core, "coast_recovery_replay"],
+        input=f"{target} {deficit['right'][4]} {quantum} {metres_per_tick} 225 50",
+        text=True, timeout=5)
+    assert int(answer) == 214

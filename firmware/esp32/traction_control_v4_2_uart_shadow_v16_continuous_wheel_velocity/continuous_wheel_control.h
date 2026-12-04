@@ -14,6 +14,15 @@ inline bool velocitySmoothRecoveryNeedsEffort(float target_mps, float measured_m
        measured_mps * (remaining_ms * 0.001f) < remaining_proof_m);
 }
 
+// Reuse only the fraction of previously needed effort supported by
+// the fresh deficit, after reserving one encoder count for quantization.
+inline int velocitySmoothRememberedEffort(int rolling_pwm, int saved_pwm,
+                                         float target, float measured, float quantum) {
+  if (saved_pwm <= rolling_pwm || target - measured <= quantum) return rolling_pwm;
+  const float fraction = (target - measured - quantum) / (target - quantum);
+  return rolling_pwm + static_cast<int>((saved_pwm - rolling_pwm) * fminf(1.f, fraction));
+}
+
 // The adapter serializes access with one mutex. The scheduler calls tick()
 // independently of the UART writer and encoder telemetry sequence.
 class ContinuousWheelControl {
@@ -393,6 +402,7 @@ class ContinuousWheelControl {
     uint64_t recovery_ms = 0;
     int32_t recovery_progress = 0;
     int recovery_pwm = 0;
+    int recovery_saved_pwm = 0;
     uint64_t recovery_ramp_ms = 0;
     float recovery_speed_quantum = 0.f;
 
@@ -448,7 +458,7 @@ class ContinuousWheelControl {
       adaptive_step_ms = 0;
       last_drive_pwm = 0;
       recovering = false;
-      recovery_progress = recovery_pwm = 0;
+      recovery_progress = recovery_pwm = recovery_saved_pwm = 0;
       recovery_speed_quantum = 0.f;
     }
 
@@ -619,6 +629,7 @@ class ContinuousWheelControl {
       if (target_mps == 0.f || loaded_rate_mps > coast_limit) {
         if (speed_update) integral *= 0.8f;
         adaptive_effort_pwm = 0;
+        if (recovering && recovery_pwm > recovery_saved_pwm) recovery_saved_pwm = recovery_pwm;
         traction = Traction::COASTING;
         recovery_speed_quantum = 0.f;
         return {};
@@ -659,6 +670,7 @@ class ContinuousWheelControl {
         recovery_ms = recovery_ramp_ms = now;
         recovery_progress = 0;
         recovery_speed_quantum = 0.f;
+        recovery_saved_pwm = 0;
         const int start = turn ? profile.turn_start_pwm : profile.start_pwm;
         recovery_pwm = last_drive_pwm > start ? last_drive_pwm : start;
       }
@@ -672,6 +684,11 @@ class ContinuousWheelControl {
                 (profile.movement_proof_ticks - recovery_progress) * cal.meters_per_tick,
                 profile.start_timeout_ms - (now - recovery_ms))
             : now - last_progress_ms >= profile.rate_window_ms;
+        if (profile.smooth_velocity && speed_update && ramp_needed && recovery_saved_pwm > 0) {
+          const int remembered = velocitySmoothRememberedEffort(
+              rolling_pwm, recovery_saved_pwm, target_mps, loaded_rate_mps, recovery_speed_quantum);
+          if (remembered > recovery_pwm) recovery_pwm = remembered;
+        }
         if (ramp_needed && now - recovery_ramp_ms >= profile.ramp_step_ms) {
           const int next = recovery_pwm + profile.ramp_step_pwm;
           recovery_pwm = next < profile.maximum_pwm ? next : profile.maximum_pwm;

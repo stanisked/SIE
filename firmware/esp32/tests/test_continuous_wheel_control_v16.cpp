@@ -1185,6 +1185,19 @@ void recorded_recovery_effort() {
   assert(first_max_early == 120 && first_max_late == 120);
 }
 
+void coast_recovery_replay() {
+  float target, speed, quantum, missing_m;
+  int saved, remaining;
+  assert(std::cin >> target >> speed >> quantum >> missing_m >> saved >> remaining);
+  assert(velocitySmoothRecoveryNeedsEffort(target, speed, quantum, missing_m, remaining));
+  const int remembered = velocitySmoothRememberedEffort(170, saved, target, speed, quantum);
+  assert(remembered > 170 && remembered < saved);
+  assert(velocitySmoothRememberedEffort(170, saved, target, target, quantum) == 170);
+  assert(!velocitySmoothRecoveryNeedsEffort(target, target + .025f, quantum, missing_m, remaining));
+  assert(!velocitySmoothRecoveryNeedsEffort(target, .04f, quantum, .001f, 100));
+  std::cout << remembered << '\n';
+}
+
 int main(int argc, char **argv) {
   assert(argc == 2);
   const char *test = argv[1];
@@ -1205,6 +1218,7 @@ int main(int argc, char **argv) {
   else if (std::strcmp(test, "speed_hysteresis_replay") == 0) speed_hysteresis_replay();
   else if (std::strcmp(test, "traction_trace") == 0) traction_trace();
   else if (std::strcmp(test, "load_recovery") == 0) load_recovery();
+  else if (std::strcmp(test, "coast_recovery_replay") == 0) coast_recovery_replay();
   else if (std::strcmp(test, "recorded_recovery_effort") == 0) recorded_recovery_effort();
   else return 2;
 }
