@@ -380,3 +380,10 @@ deadlines and is verified in software. Physical follow-up remains
 supervised autonomous apartment exploration, including normal
 household surfaces and in-place turns.
 [Evidence, replay and rollback](../diagnostics/esp32_traction_trace_deployment_step77_6.md#velocity-smooth-load-recovery-candidate)
+
+## Fifth exploration preparation
+
+Step 77.7 follows the four-mission end-to-end audit. Separately reviewable
+changes preserve the COAST recovery budget, align autonomous terminal yaw
+with the actual planner approach, and record optional collision context.
+[Step 77.7 verification and rollout](SIE_STEP77_7_STABILITY_HANDOFF.md)
