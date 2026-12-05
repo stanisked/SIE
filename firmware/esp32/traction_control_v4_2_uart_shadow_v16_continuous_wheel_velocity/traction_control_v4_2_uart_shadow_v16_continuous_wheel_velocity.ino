@@ -733,13 +733,14 @@ void writeContinuousWheel(uint8_t reversePin, uint8_t forwardPin,
 
 // Called with continuousMutex held. Neither task nor UART waits for I/O
 // while holding it. GPIO writes share the legacy motor-output mutex.
-void applyContinuousOutputs()
+void applyContinuousOutputs(bool sampleBoundary)
 {
   if (!continuousOwnsMotors.load()) return;
   const auto &output = continuous.output();
   lockMotorOutputs();
   writeContinuousWheel(ZK_D0, ZK_D1, output.right, continuousApplied.right);
   writeContinuousWheel(ZK_D2, ZK_D3, output.left, continuousApplied.left);
+  continuous.noteAppliedOutputs(continuousApplied, sampleBoundary);
   using PinMode = ContinuousWheelControl::PinMode;
   if (continuousApplied.right.mode == PinMode::DRIVE || continuousApplied.left.mode == PinMode::DRIVE) {
     continuous.noteDriveApplied();
@@ -776,7 +777,7 @@ void continuousWheelTask(void*)
     const auto priorMode = continuous.mode();
 #endif
     continuous.tick(continuousNowMs(), valid ? &totals : nullptr, continuousIndependentGuardsClear());
-    applyContinuousOutputs();
+    applyContinuousOutputs(true);
 #if defined(SIE_STEP77_6_TRACTION_TRACE) && SIE_STEP77_6_TRACTION_TRACE
     if (priorMode == ContinuousWheelControl::Mode::ARMED || priorMode != continuous.mode()) {
       tractionTrace.captureTick(esp_timer_get_time(), continuous, continuousApplied);
@@ -4987,7 +4988,7 @@ void handleStop()
   xSemaphoreTake(continuousMutex, portMAX_DELAY);
   continuous.priorityStop(continuousNowMs());
   const bool continuousStop = continuousOwnsMotors.load();
-  if (continuousStop) applyContinuousOutputs();
+  if (continuousStop) applyContinuousOutputs(false);
 #if defined(SIE_STEP77_6_TRACTION_TRACE) && SIE_STEP77_6_TRACTION_TRACE
   if (continuousStop) tractionTrace.capture(esp_timer_get_time(), continuous, continuousApplied);
 #endif
@@ -5540,7 +5541,7 @@ void sendContinuousStatus()
   const uint64_t now = continuousNowMs();
   xSemaphoreGive(continuousMutex);
 
-  char body[1280];
+  char body[1536];
   int length = snprintf(
       body, sizeof(body),
       "{\"version\":1,\"boot_session_id\":\"%.16s\",\"mode\":\"%s\","
@@ -5624,6 +5625,22 @@ void sendContinuousStatus()
       return;
     }
   }
+  if (controller.mode() == ContinuousWheelControl::Mode::FAULT &&
+      strcmp(controller.reason(), "WHEEL_WRONG_DIRECTION") == 0) {
+    const auto &r = controller.rightDirectionEvidence();
+    const auto &l = controller.leftDirectionEvidence();
+    const size_t used = strlen(body) - 1;
+    const size_t remaining = sizeof(body) - used;
+    const int extra = snprintf(body + used, remaining,
+        ",\"direction_right\":[\"%s\",%d,%s,%" PRId32 "],"
+        "\"direction_left\":[\"%s\",%d,%s,%" PRId32 "]}",
+        continuousPinModeName(r.applied.mode), r.applied.pwm, r.mixed ? "true" : "false", r.ticks,
+        continuousPinModeName(l.applied.mode), l.applied.pwm, l.mixed ? "true" : "false", l.ticks);
+    if (extra < 0 || static_cast<size_t>(extra) >= remaining) {
+      sendJson(500, "{\"reason\":\"CONTINUOUS_STATUS_FORMAT_ERROR\"}");
+      return;
+    }
+  }
   sendJson(200, String(body));
 }
 
@@ -5698,7 +5715,7 @@ void handleContinuousRequest(const String (&fields)[9], uint8_t count)
   const char *controllerReason = continuous.reason();
   const char *mode = continuous.modeName();
   const uint32_t controllerEpoch = continuous.epoch();
-  if (continuousOwnsMotors.load()) applyContinuousOutputs();
+  if (continuousOwnsMotors.load()) applyContinuousOutputs(false);
   xSemaphoreGive(continuousMutex);
   if (accepted) sendJson(202, "{\"accepted\":true}");
   else if (CONTINUOUS_DRIVE_OUTPUT_ENABLED && !enter && !arm) {

@@ -441,6 +441,30 @@ void telemetry_sequence() {
 }
 
 
+void recorded_opposite_direction() {
+  for (const auto output : {Pins::COAST, Pins::DRIVE, Pins::BRAKE}) {
+    Rig rig(&loaded);
+    rig.enter();
+    rig.arm();
+    rig.targets(68, -68);
+    rig.drive.noteAppliedOutputs({{output, output == Pins::DRIVE ? 175 : 0}, {Pins::DRIVE, -220}}, true);
+    if (output == Pins::BRAKE) {
+      // A target can replace a drive output between encoder samples.
+      rig.drive.noteAppliedOutputs({{Pins::DRIVE, 175}, {Pins::DRIVE, -220}});
+      rig.drive.noteAppliedOutputs({{Pins::BRAKE, 0}, {Pins::DRIVE, -220}});
+    }
+    rig.tick(20, -2, -2);
+    rig.checkBrake("WHEEL_WRONG_DIRECTION");
+    assert(rig.drive.mode() == Mode::FAULT);
+    const auto &right = rig.drive.rightDirectionEvidence();
+    assert(right.applied.mode == output && right.ticks == -2);
+    assert(right.mixed == (output == Pins::BRAKE));
+    assert(rig.drive.leftDirectionEvidence().ticks == -2);
+    rig.drive.priorityStop(rig.now);
+    assert(!rig.drive.arm(rig.now, rig.drive.epoch(), rig.now + 250, true));
+  }
+}
+
 void rate_guard() {
   // Repeated direct commands must not reset the protection window.
   auto step = [](Rig &rig, uint32_t us, int32_t r, int32_t l) {
@@ -1265,6 +1289,7 @@ int main(int argc, char **argv) {
   else if (std::strcmp(test, "loaded") == 0) loaded_breakaway_and_run();
   else if (std::strcmp(test, "loaded_protection") == 0) loaded_stall_and_turn();
   else if (std::strcmp(test, "telemetry") == 0) telemetry_sequence();
+  else if (std::strcmp(test, "recorded_opposite_direction") == 0) recorded_opposite_direction();
   else if (std::strcmp(test, "rate_guard") == 0) rate_guard();
   else if (std::strcmp(test, "stop_settle_retry") == 0) stop_settle_retry();
   else if (std::strcmp(test, "adaptive_velocity") == 0) adaptive_velocity();

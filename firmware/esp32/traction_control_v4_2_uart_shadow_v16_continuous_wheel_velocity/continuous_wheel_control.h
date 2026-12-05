@@ -122,6 +122,21 @@ class ContinuousWheelControl {
   const char *blockedReason() const { return blocked_reason_; }
   uint32_t blockedEpoch() const { return blocked_epoch_; }
   const FaultSnapshot &faultSnapshot() const { return fault_snapshot_; }
+  struct DirectionEvidence {
+    WheelOutput applied;
+    bool mixed = false;
+    int32_t ticks = 0;
+  };
+  const DirectionEvidence &rightDirectionEvidence() const { return right_direction_fault_; }
+  const DirectionEvidence &leftDirectionEvidence() const { return left_direction_fault_; }
+
+  // Called after actual pin writes, including asynchronous target/STOP writes.
+  void noteAppliedOutputs(const Output &applied, bool sample_boundary = false) {
+    observeOutput(right_interval_, applied.right);
+    observeOutput(left_interval_, applied.left);
+    if (sample_boundary) right_interval_.mixed = left_interval_.mixed = false;
+  }
+
   int32_t rightTarget() const { return direct_pwm_ ? 0 : right_.target; }
   int32_t leftTarget() const { return direct_pwm_ ? 0 : left_.target; }
   bool directPwm() const { return direct_pwm_; }
@@ -282,12 +297,18 @@ class ContinuousWheelControl {
     right_.rate = dr / dt;
     left_.rate = dl / dt;
     const bool stationary = dr == 0 && dl == 0;
+    right_interval_.ticks = dr;
+    left_interval_.ticks = dl;
+    const auto right_interval = right_interval_;
+    const auto left_interval = left_interval_;
 
     if (mode_ == Mode::ARMED) {
       const bool wrong_r = right_.wrongDirection(dr);
       const bool wrong_l = left_.wrongDirection(dl);
       if (wrong_r || wrong_l) {
         fault_wheel_ = unsafeWheel(wrong_r, wrong_l);
+        right_direction_fault_ = right_interval;
+        left_direction_fault_ = left_interval;
         beginStop(now, "WHEEL_WRONG_DIRECTION", true);
         return;
       }
@@ -824,6 +845,15 @@ class ContinuousWheelControl {
       blocked_epoch_ = epoch_;
     }
   }
+
+  static void observeOutput(DirectionEvidence &interval, const WheelOutput &next) {
+    interval.mixed |= interval.applied.mode != next.mode ||
+        (next.mode == PinMode::DRIVE && (interval.applied.pwm < 0) != (next.pwm < 0));
+    interval.applied = next;
+  }
+
+  DirectionEvidence right_interval_, left_interval_;
+  DirectionEvidence right_direction_fault_, left_direction_fault_;
 
   struct RateWindowEntry {
     uint32_t elapsed_us = 0;
