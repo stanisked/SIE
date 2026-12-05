@@ -1,5 +1,9 @@
 # Step 79 — Adaptive Autonomous Navigation
 
+## Step 80 spatial experience checkpoint · 2026-12-05
+
+Seventh mission `r4F1gY` remains `PASS / OPERATOR_CANCELLED`, `EXPLORATION_INCOMPLETE`. Step 80 adds an opt-in maneuver experience and departure strategy candidate. The existing NavFn + RPP runtime profile remains the default. State Lattice + reverse-capable RPP is an isolated verification profile. Pi Jazzy plugin results and physical acceptance remain open. ARCH-014 and all existing physical protections apply. [Evidence and Jazzy procedure](SIE_STEP80_SPATIAL_EXPERIENCE.md)
+
 ## Sixth mission disposition
 
 Overall `wnvYTq` result remains **FAIL** due to `WHEEL_WRONG_DIRECTION / RIGHT`.
