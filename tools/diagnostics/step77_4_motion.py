@@ -4,6 +4,7 @@ import math
 import os
 import select
 import sys
+import time
 
 from action_msgs.msg import GoalStatus
 from nav2_msgs.action import ComputePathToPose, FollowPath, Spin
@@ -70,6 +71,47 @@ class LineCommands:
 
 
 def localization(check):
+    spatial = getattr(check, "coherent_spatial", None)
+    if spatial is not None:
+        now = check.get_clock().now().nanoseconds
+
+        def lookup(stamp):
+            poses = []
+            at = Time(nanoseconds=stamp)
+            for frame in ("map", "odom"):
+                try:
+                    pose = check.tf_buffer.lookup_transform(frame, "base_link", at).transform
+                except TransformException:
+                    return None, None, f"{frame.upper()}_TF_UNAVAILABLE"
+                position = planner.xyz(pose.translation)
+                if not all(map(math.isfinite, position)) or abs(position[2]) > 1e-7:
+                    raise ValueError("LIVE_LOCALIZATION_NONPLANAR_OR_INVALID")
+                poses.append((*position[:2], planner.planar_yaw(planner.xyzw(pose.rotation))))
+            return *poses, None
+
+        worker = check.uart_worker
+        selected = spatial.select(now, time.monotonic_ns(), lookup,
+                                  authority_valid=not (getattr(check, "failure", None)
+                                                       or worker.failure or worker.fatal))
+        receipt = getattr(check, "spatial_status_journal", None)
+        if selected.predicate is not None and receipt is not None:
+            key = selected.predicate, selected.latest.stamp_ns if selected.latest else None
+            if key != getattr(check, "last_spatial_status", None):
+                receipt({"event": "COHERENT_SPATIAL_SELECTION", **selected.evidence(), "ros_now_ns": now})
+                check.last_spatial_status = key
+        if selected.pair is None:
+            check.localization_unavailable_reason = selected.predicate
+            return None
+        if (not worker.armed and not worker.transition
+                and (selected.distance_m > 0. or selected.heading_rad > 0.)):
+            if receipt is not None:
+                receipt({"event": "COHERENT_SPATIAL_SELECTION", **selected.evidence(),
+                         "predicate": "STOPPED_POSE_PENDING_AT_LATEST_POSITION", "ros_now_ns": now})
+            check.localization_unavailable_reason = "STOPPED_POSE_PENDING_AT_LATEST_POSITION"
+            return None
+        check.localization_unavailable_reason = None
+        return selected.pair.mapped, selected.pair.encoder.stamp_ns
+
     stamp = check.last_encoder_stamp
     now = check.get_clock().now().nanoseconds
     if stamp is None:

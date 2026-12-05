@@ -18,9 +18,12 @@ def test_controlled_paths_contain_real_cusp_and_rotation():
     assert path_intent(paths["embedded_rotation"]) == ["FORWARD", "ROTATION", "FORWARD"]
 
 
-@pytest.mark.parametrize(("cusp", "segmented", "step82"), [(False, False, False), (True, False, False), (True, True, False), (False, True, True)])
+@pytest.mark.parametrize(("cusp", "segmented", "step82", "step84"), [
+    (False, False, False, False), (True, False, False, False), (True, True, False, False),
+    (False, True, True, False), (False, True, False, True),
+])
 @pytest.mark.skipif(not os.environ.get("SIE_STEP80_DDS"), reason="isolated DDS fixture opt-in")
-def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path, cusp, segmented, step82):
+def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path, cusp, segmented, step82, step84):
     import rclpy
     from geometry_msgs.msg import TwistStamped
     from nav2_msgs.action import FollowPath
@@ -55,6 +58,14 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
 
     try:
         with ExitStack() as stack:
+            strategy = None
+            if step84:
+                from tools.diagnostics.step84_space import CoherentSpatialState
+                from tools.diagnostics.step84_strategy import StrategyProcess
+
+                mock_node.coherent_spatial = CoherentSpatialState(350_000_000)
+                strategy = StrategyProcess()
+                stack.callback(strategy.close)
             binding = MockNavigation(mock_node, recorder, mount, WheelGeometry(), stack)
 
             def follow(handle):
@@ -65,19 +76,23 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
                     if handle.is_cancel_requested:
                         handle.canceled()
                         return FollowPath.Result()
+                    speed = .20
                     if binding.odom is not None:
                         x = binding.odom[0][0]
                         if not segmented and x > .03:
                             reverse = True
                         if segmented:
                             reverse = target < 0.
-                        if (segmented and abs(x-target) < .012) or (not segmented and reverse and x < -.025):
+                        if step84:
+                            speed = min(.12, abs(x-target) / .4)
+                        if (segmented and abs(x-target) < (.008 if step84 else .012)
+                                or not segmented and reverse and x < -.025):
                             handle.succeed()
                             return FollowPath.Result()
                     command = TwistStamped()
                     command.header.frame_id = "base_link"
                     command.header.stamp = controller.get_clock().now().to_msg()
-                    command.twist.linear.x = -.20 if reverse else .20
+                    command.twist.linear.x = -speed if reverse else speed
                     pub.publish(command)
                     time.sleep(.045)
                 handle.abort()
@@ -96,7 +111,7 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
                 poses.insert(1, (.20 if segmented else .03, 0., 0.))
             path.poses = [pose_message(path.header.stamp, p) for p in poses]
             departure = None
-            if step82:
+            if step82 or step84:
                 from tools.diagnostics.exploration_mission import ExplorationMission, LOCAL_COSTMAP
                 from tools.diagnostics.step75_6b.recorded_grid import Footprint
 
@@ -104,7 +119,7 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
                 layout = dict(width=40, height=40, resolution_m=.05)
                 orientation = (0., 0., 0., 1.)
                 global_data = [0] * 1600
-                global_data[20 * 40 + 22] = -1
+                global_data[20 * 40 + 22 if step82 else 1599] = -1
                 mock_node.live_map = dict(**layout, frame="map", header_stamp_ns=1,
                                           origin=dict(position_m=origin, orientation_xyzw=orientation),
                                           data=global_data)
@@ -112,9 +127,10 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
                 departure_report = {"boot_session_id": binding.boot}
                 body = Footprint([(-.2, -.15), (.2, -.15), (.2, .15), (-.2, .15)])
                 mission = ExplorationMission(mock_node, departure_report, footprint=body,
-                                             capability="lattice", pose_margin=.003)
+                                             capability="lattice", pose_margin=.003, strategy_process=strategy,
+                                             verified_strategies=frozenset({"REVERSE"}) if step84 else None)
 
-                def departure(part, expected, stamp, tolerances):
+                def refresh_inputs():
                     now = mock_node.get_clock().now().nanoseconds
                     raw = dict(**layout, frame="odom", stamp_ns=now, origin_m=origin,
                                orientation_xyzw=orientation, data=[0] * 1600)
@@ -122,14 +138,34 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
                     mock_node.scans = {binding.last_scan_stamp: {
                         "input_tf": "AVAILABLE", "receipt_monotonic_ns": time.monotonic_ns()}}
                     mock_node.grid_receipt_s = {LOCAL_COSTMAP: time.monotonic()}
+
+                def departure(part, expected, stamp, tolerances):
+                    refresh_inputs()
                     return mission.maneuver_departure(part, expected, stamp, tolerances)
+
+                if step84:
+                    command = None
+
+                    def choose():
+                        nonlocal command
+                        if command is None:
+                            refresh_inputs()
+                            command = mission.next_goal()
+                        return command is not None
+
+                    began = time.monotonic_ns()
+                    assert pump(10., choose)
+                    took_ms = (time.monotonic_ns() - began) / 1e6
+                    goal = tuple(map(float, command.split()[1:]))
+                    assert goal[0] < 0 and departure_report["strategy_evaluation"]["generation"] > 0
+                    path.poses = [pose_message(path.header.stamp, p) for p in (poses[0], goal)]
 
             case = binding.follow(client, path, pump, start=(0., 0., 0.) if segmented else None,
                                   maneuver_config=(.02, .15) if segmented else None, departure=departure)
             if step82:
                 assert departure_report["maneuver_departure"]["initial_unknown"] == [(22, 20)]
                 assert global_data[20 * 40 + 22] == -1
-            assert case["outcome"] == "FOLLOW_PATH_SUCCEEDED"
+            assert case["outcome"] == "FOLLOW_PATH_SUCCEEDED", case
             assert case["follow_path_terminated"] is True
             assert any(r < 0 and l < 0 for r, l in case["accepted_targets"])
             assert any(r > 0 and l > 0 for r, l in case["accepted_targets"]) == cusp
@@ -147,6 +183,16 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
             assert case["post_stop_controller"]["mode"] == "STOPPED"
             assert case["post_stop_controller"]["epoch"] > case["armed_epoch"]
             assert case["settled_pose"][0][0] < -.025
+            if step84:
+                import json
+                selection = departure_report["strategy_evaluation"]
+                authorization = selection["authorization_ros_ns"]
+                print(json.dumps({"case": "async_strategy_to_dds_followpath", "selection_ms": took_ms,
+                                  "authorized_snapshot_age_ms": (authorization-selection["authorized_pose_stamp_ns"])/1e6,
+                                  "authorized_costmap_age_ms": (authorization-selection["authorized_costmap_stamp_ns"])/1e6,
+                                  "goal": goal, "stopped_pose": case["settled_pose"][0],
+                                  "targets": len(case["accepted_targets"]), "stop_epoch": case["post_stop_controller"]["epoch"]},
+                                 sort_keys=True))
     finally:
         executor.shutdown()
         if thread.is_alive():

@@ -132,6 +132,7 @@ class Observer(slam.Check):
         self.live_map = None
         self.last_disarmed_velocity = None
         self.last_encoder_stamp = None
+        self.coherent_spatial = None
         self.motion_trace = None
         self.observation_journals = None
         self.slam_scan_publisher = None
@@ -221,8 +222,13 @@ class Observer(slam.Check):
         refusal = self.operational_tf.inspect(topic, pair, gid, owners)
         if refusal:
             self.refuse_tf_conflict(refusal)
+        elif (getattr(self, "coherent_spatial", None) is not None and pair in {slam.MAP_EDGE, slam.ODOM_EDGE}
+              and gid in owners and owners[gid] is not None):
+            self.coherent_spatial.observe_writer(pair, gid)
 
     def refuse_tf_conflict(self, reason):
+        if getattr(self, "coherent_spatial", None) is not None:
+            self.coherent_spatial.invalidate()
         worker = getattr(self, "uart_worker", None)
         if worker is not None and (worker.armed or worker.transition):
             worker.request_stop(reason)
@@ -487,6 +493,15 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     if explore:
         from .exploration_mission import ExplorationMission
         from .step80_experience import encoder_pose_margin
+        from .step84_space import CoherentSpatialState
+        from .step84_strategy import StrategyProcess
+
+        footprint_strategy = maneuver_profile or os.environ.get("SIE_SPATIAL_EXPERIENCE") == "1"
+        strategy_process = StrategyProcess() if footprint_strategy else None
+        if strategy_process is not None:
+            stack.callback(strategy_process.close)
+        check.coherent_spatial = CoherentSpatialState(round(controller.INPUT_MAX_AGE_S * 1e9))
+        check.spatial_status_journal = write_goal
         rpp = controller_config[controller.OWNER]["ros__parameters"]["FollowPath"]
         local_parameters = controller_config[costmap.OWNER]["ros__parameters"]
         independent_ld19 = (local_parameters.get("track_unknown_space") is True
@@ -500,7 +515,8 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
             check, report, travel_reference=mapper_parameters["minimum_travel_distance"],
             lookahead=rpp["lookahead_dist"], approach_distance=rpp["approach_velocity_scaling_dist"],
             journal=write_goal,
-            footprint=footprint if maneuver_profile or os.environ.get("SIE_SPATIAL_EXPERIENCE") == "1" else None,
+            footprint=footprint if footprint_strategy else None,
+            strategy_process=strategy_process,
             capability="lattice" if maneuver_profile else "navfn",
             pose_margin=(encoder_pose_margin(geometry_from_checkout(source), footprint)
                          if maneuver_profile and independent_ld19 else None),
@@ -585,6 +601,8 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         else:
             write_event({"event": event, **fields})
         if event == "sample":
+            if check.coherent_spatial is not None:
+                check.coherent_spatial.feedback(details["attempt"], details["update"])
             if not supervised:
                 require(details["sample"].controller_state in {"READY", "BRAKING", "COASTING"},
                         "ENCODER_CONTINUOUS_STATE_NOT_DISARMED")

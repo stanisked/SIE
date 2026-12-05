@@ -10,10 +10,9 @@ from action_msgs.msg import GoalStatus
 
 from sie.contracts.maneuver import ManeuverOutcome, Outcome, StampedPose
 from sie.contracts.motion_recovery import StoppedMotionBlock
-from sie.decision_engine.engine import departure_strategy
 from sie.decision_engine.engine import approach_signature, arrival_heading, exploration_goal, recovery_goal
 from sie.task_evaluator.evaluator import (
-    DepartureValue, evaluate_departures, failed_departure,
+    failed_departure,
     evaluate_exploration, evaluate_recovery, observed_return_cell, recovery_retreat_cell,
 )
 from nav2_msgs.action import FollowPath
@@ -22,17 +21,18 @@ from .step75_6d.local_costmap import TOPIC as LOCAL_COSTMAP
 from sie.world_state.updater import WorldStateManager
 
 from .step75_6b.recorded_grid import Grid, planar_yaw
-from .step80_experience import (cost_grid, departure_context, departure_model, pose_of, prefix, probe,
+from .step80_experience import (cost_grid, departure_context, departure_model, pose_of, prefix,
                                 relative, spatial_departure, swept_region, transform)
 from rclpy.time import Time
 from tf2_ros import TransformException
 from .step77_4_motion import LineCommands, MissionComplete, localization
+from .step84_strategy import FrozenGrid, StrategyInput, compute_strategy, deferred, departure_support
 
 
 class ExplorationMission:
     def __init__(self, check, report, *, commands=None, locate=localization, travel_reference=.5,
                  lookahead=.3, approach_distance=.15, journal=None, footprint=None, capability="navfn",
-                 verified_strategies=None, pose_margin=None):
+                 verified_strategies=None, pose_margin=None, strategy_process=None):
         self.check = check
         self.commands = commands if commands is not None else LineCommands(0)
         self.locate = locate
@@ -44,6 +44,10 @@ class ExplorationMission:
         self.verified_strategies = verified_strategies
         self.pose_margin = pose_margin
         self.rotation_exit = None
+        self.strategy_process = strategy_process
+        self.strategy_generation = 0
+        self.strategy_inflight = None
+        self.exhausted_strategy = None
         self.attempt_index = 0
         self.selected = None
         self.plan = ()
@@ -176,7 +180,7 @@ class ExplorationMission:
                 self.retry_after_stamp = None
                 self.last_successful_start = None
                 self.deferred.clear()
-            self.grid = grid
+            self.grid = FrozenGrid.from_grid(grid) if self.strategy_process is not None else grid
         self.world.observe_navigation(self.grid, self.locate(self.check))
         observation = self.world.navigation
         if observation is None:
@@ -347,40 +351,118 @@ class ExplorationMission:
         return f'{self.report.get("boot_session_id")}:{self.report.get("odometry_continuity_epoch", 0)}'
 
     def strategic_observation(self, observed):
+        self.observation_predicate = None
         raw = getattr(self.check, "grids", {}).get(LOCAL_COSTMAP)
-        if (observed is None or raw is None or raw["frame"] != "odom"
-                or not self.report.get("boot_session_id")):
+        if observed is None or raw is None or raw["frame"] != "odom" or not self.report.get("boot_session_id"):
+            self.observation_predicate = (
+                "MAP_POSE_UNAVAILABLE" if observed is None else "LOCAL_COSTMAP_UNAVAILABLE" if raw is None
+                else "LOCAL_COSTMAP_FRAME_MISMATCH" if raw["frame"] != "odom" else "BOOT_UNAVAILABLE")
             return None
+        spatial = getattr(self.check, "coherent_spatial", None)
+        if spatial is not None:
+            pair = spatial.last.pair
+            if pair is None or pair.encoder.stamp_ns != observed.stamp_ns:
+                self.observation_predicate = "COHERENT_POSE_TIMESTAMP_MISMATCH"
+                return None
+            try:
+                local = cost_grid(raw)
+            except ValueError:
+                self.observation_predicate = "LOCAL_COSTMAP_GEOMETRY_INVALID"
+                return None
+            return local, StampedPose("odom", observed.stamp_ns, pair.odom)
         try:
             row = self.check.tf_buffer.lookup_transform(
                 "odom", "base_link", Time(nanoseconds=observed.stamp_ns))
             vector, q = row.transform.translation, row.transform.rotation
             pose = (vector.x, vector.y, planar_yaw((q.x, q.y, q.z, q.w)))
             return cost_grid(raw), StampedPose("odom", observed.stamp_ns, pose)
-        except (TransformException, ValueError):
-            return None
+        except TransformException:
+            self.observation_predicate = "ODOM_TF_UNAVAILABLE"
+        except ValueError:
+            self.observation_predicate = "LOCAL_COSTMAP_GEOMETRY_INVALID"
+        return None
 
     def global_support(self, route):
         return tuple(sorted((tuple(round(value, 6) for value in self.grid.center(*cell)), self.grid.cell(*cell))
                             for cell in swept_region(self.grid, route, self.footprint)))
 
-    def current_obstacle_stamp(self, local):
-        from .step75_6e.controller import COSTMAP_MAX_AGE_S, INPUT_MAX_AGE_S, input_is_fresh
+    def local_costmap_fresh(self, local):
+        from .step75_6e.controller import COSTMAP_MAX_AGE_S
 
+        self.obstacle_predicate = None
+        receipt = getattr(self.check, "grid_receipt_s", {}).get(LOCAL_COSTMAP)
+        now = self.check.get_clock().now().nanoseconds
+        if not 0 <= now - local.stamp <= COSTMAP_MAX_AGE_S * 1e9:
+            self.obstacle_predicate = "LOCAL_COSTMAP_STAMP_EXPIRED"
+        elif receipt is None or not 0 <= time.monotonic() - receipt <= COSTMAP_MAX_AGE_S:
+            self.obstacle_predicate = "LOCAL_COSTMAP_RECEIPT_EXPIRED"
+        return self.obstacle_predicate is None
+
+    def current_obstacle_stamp(self, local):
+        from .step75_6e.controller import INPUT_MAX_AGE_S
+
+        self.checked_scan_stamp = None
+        if not self.local_costmap_fresh(local):
+            return None
         now = self.check.get_clock().now().nanoseconds
         monotonic = time.monotonic_ns()
-        receipt = self.check.grid_receipt_s.get(LOCAL_COSTMAP)
-        if receipt is None or not input_is_fresh(receipt, local.stamp, monotonic / 1e9, now, COSTMAP_MAX_AGE_S):
-            return None
+        receipt = self.check.grid_receipt_s[LOCAL_COSTMAP]
+        direct = getattr(self.check, "coherent_spatial", None) is not None
+        self.obstacle_predicate = "SCAN_UNAVAILABLE"
         for stamp, scan in reversed(self.check.scans.items()):
-            if now - stamp > INPUT_MAX_AGE_S * 1e9:
-                break
-            arrival = scan["receipt_monotonic_ns"]
-            if (stamp <= min(now, local.stamp) and scan["input_tf"] == "AVAILABLE"
-                    and 0 <= monotonic - arrival <= INPUT_MAX_AGE_S * 1e9
-                    and arrival / 1e9 <= receipt):
+            if self.checked_scan_stamp is None:
+                self.checked_scan_stamp = stamp
+            if not (0 <= now - stamp <= INPUT_MAX_AGE_S * 1e9
+                    and 0 <= monotonic - scan["receipt_monotonic_ns"] <= INPUT_MAX_AGE_S * 1e9):
+                if self.obstacle_predicate == "SCAN_UNAVAILABLE":
+                    self.obstacle_predicate = "SCAN_EXPIRED"
+                if now - stamp > INPUT_MAX_AGE_S * 1e9:
+                    break
+                continue
+            if stamp > local.stamp:
+                self.obstacle_predicate = "SCAN_NEWER_THAN_COSTMAP"
+                continue
+            # The live exact lookup preserves the independent obstacle check.
+            # An optional diagnostic timeout or callback receipt ordering cannot
+            # establish whether Nav2 processed this raw scan.
+            if direct:
+                available = self.check.tf_buffer.can_transform("odom", "ld19_sensor", Time(nanoseconds=stamp))
+            else:
+                available = scan["input_tf"] == "AVAILABLE" and scan["receipt_monotonic_ns"] / 1e9 <= receipt
+            if available:
+                self.obstacle_predicate = None
                 return stamp
+            self.obstacle_predicate = "SCAN_TIME_ODOM_TF_UNAVAILABLE"
         return None
+
+    def record_spatial_refusal(self, reason, predicate, *, local=None, stamped=None, phase="maneuver"):
+        spatial = getattr(self.check, "coherent_spatial", None)
+        if spatial is None:
+            return None
+        raw = getattr(self.check, "grids", {}).get(LOCAL_COSTMAP) or {}
+        fields = spatial.last.evidence()
+        fields["localization_predicate"] = fields.pop("predicate")
+        scan_stamp = getattr(self, "checked_scan_stamp", None)
+        scan = self.check.scans.get(scan_stamp, {})
+        fields.update(
+            predicate=predicate, stamp_ns=stamped.stamp_ns if stamped else None,
+            local_stamp_ns=local.stamp if local else raw.get("stamp_ns"),
+            local_receipt_monotonic_s=self.check.grid_receipt_s.get(LOCAL_COSTMAP),
+            scan_stamp_ns=scan_stamp, scan_receipt_monotonic_ns=scan.get("receipt_monotonic_ns"),
+            map_stamp_ns=(self.check.live_map or {}).get("header_stamp_ns"))
+        key = phase, reason, predicate, fields["encoder_stamp_ns"], fields["local_stamp_ns"], scan_stamp
+        if key != getattr(self, "last_spatial_refusal", None) and self.journal is not None:
+            try:
+                self.journal({"event": "SPATIAL_SUPPORT_UNAVAILABLE", "phase": phase, "reason": reason, **fields})
+            except (OSError, ValueError, TypeError) as exc:
+                self.report["spatial_experience_evidence_error"] = str(exc)
+            self.last_spatial_refusal = key
+        return fields
+
+    def departure_failure(self, reason, predicate, *, local=None, stamped=None):
+        self.report["maneuver_departure"] = self.record_spatial_refusal(
+            reason, predicate, local=local, stamped=stamped)
+        return reason
 
     def stopped_departure_supported(self):
         owner = getattr(self.check, "uart_worker", None)
@@ -388,40 +470,46 @@ class ExplorationMission:
                 and not owner.armed and not owner.transition and owner.quiet_feedback())
 
     def evaluate_departure(self, grid, local, start, anchor, route, scan_stamp, *,
-                           initial_unknown=None, initial_origin=None):
+                           initial_unknown=None, initial_origin=None, motion_margin=0.):
         odom = [transform(anchor.se2, relative(start.se2, point)) for point in route]
         return spatial_departure(self.footprint, grid, local, route, odom,
-                                 margin=self.pose_margin or 0.,
+                                 margin=self.pose_margin or 0., carried_motion=motion_margin,
                                  initial_unknown=initial_unknown if scan_stamp is not None else None,
                                  initial_origin=initial_origin)
 
     def maneuver_departure(self, part, expected, stopped_stamp, tolerances):
         from .step75_6e.controller import COSTMAP_MAX_AGE_S
         from .step81_route import rotation_target
+        from .step84_space import motion_envelope
 
         # A previous goal's departure record cannot describe a refusal before
         # this invocation assembled its observation.
         self.report["maneuver_departure"] = None
+        self.checked_scan_stamp = None
         localized = self.locate(self.check)
         if localized is None:
             self.rotation_exit = None
-            return "MANEUVER_LOCALIZATION_UNAVAILABLE"
+            return self.departure_failure("MANEUVER_LOCALIZATION_UNAVAILABLE",
+                                          getattr(self.check, "localization_unavailable_reason", None))
         stamped = StampedPose("map", localized[1], localized[0])
         if expected is not None and (math.dist(stamped.se2[:2], expected[:2]) > tolerances[0]
                 or abs(math.remainder(stamped.se2[2] - expected[2], math.tau)) > tolerances[1]):
-            return "MANEUVER_LOCALIZATION_CHANGED"
+            return self.departure_failure("MANEUVER_LOCALIZATION_CHANGED", "PLANNED_POSE_CHANGED", stamped=stamped)
         current = self.strategic_observation(stamped)
         if current is None:
             self.rotation_exit = None
-            return "MANEUVER_OBSERVATION_UNAVAILABLE"
+            return self.departure_failure("MANEUVER_OBSERVATION_UNAVAILABLE",
+                                          self.observation_predicate, stamped=stamped)
         local, anchor = current
         now = self.check.get_clock().now().nanoseconds
         if (not 0 <= now - local.stamp <= COSTMAP_MAX_AGE_S * 1e9
                 or stopped_stamp is not None and local.stamp <= stopped_stamp):
             self.rotation_exit = None
-            return "MANEUVER_OBSERVATION_UNAVAILABLE"
+            predicate = ("LOCAL_COSTMAP_PRECEDES_STOP" if stopped_stamp is not None and local.stamp <= stopped_stamp
+                         else "LOCAL_COSTMAP_STAMP_EXPIRED")
+            return self.departure_failure("MANEUVER_OBSERVATION_UNAVAILABLE", predicate, local=local, stamped=stamped)
         if self.check.live_map is None:
-            return "MANEUVER_OBSERVATION_UNAVAILABLE"
+            return self.departure_failure("MANEUVER_OBSERVATION_UNAVAILABLE", "MAP_UNAVAILABLE", local=local, stamped=stamped)
         live = Grid(self.check.live_map)
         live.require_axis_aligned_costmap()
         points = [pose_of(p.pose) for p in part.path.poses]
@@ -429,8 +517,16 @@ class ExplorationMission:
         scan_stamp = self.current_obstacle_stamp(local) if rotating or self.pose_margin is not None else None
         if rotating and scan_stamp is None:
             self.rotation_exit = None
-            return "MANEUVER_OBSERVATION_UNAVAILABLE"
+            return self.departure_failure("MANEUVER_OBSERVATION_UNAVAILABLE",
+                                          self.obstacle_predicate, local=local, stamped=stamped)
         initial = self.stopped_departure_supported()
+        spatial = getattr(self.check, "coherent_spatial", None)
+        motion_margin = 0.
+        if spatial is not None and rotating and expected is None:
+            worker = self.check.uart_worker
+            selection = spatial.last
+            if (worker.armed or worker.transition) and selection.pair.encoder != selection.latest:
+                motion_margin = motion_envelope(selection, self.footprint, worker.engine.geometry, time.monotonic_ns())
         origin = None
         if rotating:
             frame = (live.origin, live.orientation, live.resolution, self.continuity())
@@ -458,7 +554,7 @@ class ExplorationMission:
             route = prefix([stamped.se2, *points], self.lookahead, self.footprint.radius)
 
         verdict = self.evaluate_departure(live, local, stamped, anchor, route, scan_stamp,
-                                          initial_unknown=initial, initial_origin=origin)
+                                          initial_unknown=initial, initial_origin=origin, motion_margin=motion_margin)
         hits = {key: verdict[key] for key in ("global", "local")}
         if rotating and not any(hits.values()):
             # Only actual movement may retire an eligible cell. Do not retire
@@ -470,133 +566,116 @@ class ExplorationMission:
         self.report["maneuver_departure"] = dict(
             stamp_ns=stamped.stamp_ns, map_pose=stamped.se2, odom_pose=anchor.se2,
             map_stamp_ns=live.stamp, local_stamp_ns=local.stamp, scan_stamp_ns=scan_stamp,
-            footprint_margin_m=self.pose_margin, initial_unknown=verdict.get("initial_unknown", []), hits=hits)
+            footprint_margin_m=self.pose_margin, motion_margin_m=motion_margin,
+            initial_unknown=verdict.get("initial_unknown", []), hits=hits)
         local_hit = hits["local"] or {}
         if ((hits["global"] and hits["global"]["reason"] == "INITIAL_FOOTPRINT_SUPPORT")
                 or local_hit.get("reason") == "INITIAL_FOOTPRINT_SUPPORT"):
             if scan_stamp is None and self.pose_margin is not None:
+                details = self.record_spatial_refusal(
+                    "MANEUVER_OBSERVATION_UNAVAILABLE", self.obstacle_predicate, local=local, stamped=stamped)
+                if details is not None:
+                    self.report["maneuver_departure"].update(details)
                 return "MANEUVER_OBSERVATION_UNAVAILABLE"
             return "MANEUVER_INITIAL_FOOTPRINT_SUPPORT_UNVERIFIED"
         return "MANEUVER_DEPARTURE_BLOCKED" if any(hits.values()) else None
 
-    def choose_strategy(self, observation, progress, *, recovery=False, blocked_goals=()):
+    def strategy_authority(self):
+        owner = getattr(self.check, "uart_worker", None)
+        if self.strategy_process is not None:
+            with owner.lock:
+                if (owner.failure or owner.fatal or owner.armed or owner.transition
+                        or owner.stop_pending is not None or owner.stopping_reason is not None):
+                    return None
+                return (owner.boot, owner.epoch, owner.stop_generation, owner.mode, self.recovery_goal_epoch,
+                        self.check.coherent_spatial.generation)
+        return ()
+
+    def strategy_input(self, observation, recovery, blocked_goals):
         start = StampedPose("map", observation.pose_stamp_ns, observation.pose)
         current = self.strategic_observation(start)
-        if current is None:
-            self.status("WAITING_FOR_DEPARTURE_OBSERVATION")
+        authority = self.strategy_authority()
+        if current is None or authority is None or getattr(self.check, "failure", None):
+            self.record_spatial_refusal(
+                "WAITING_FOR_DEPARTURE_OBSERVATION",
+                self.observation_predicate or "STRATEGY_AUTHORITY_UNAVAILABLE", stamped=start, phase="strategy")
             return None
         local, anchor = current
-        proposals = []
-        continuity = self.continuity()
-        available = {view.cell: view for view in progress.viewpoints}
         scan_stamp = self.current_obstacle_stamp(local) if self.pose_margin is not None else None
-        initial_unknown = self.stopped_departure_supported()
-        refused_goals = self.plan_refusals()
-        visited = [p for fact in self.world.maneuvers if fact.outcome == Outcome.SUCCEEDED and fact.continuity == continuity
-                   for p in fact.stopped if p.frame == "odom"]
+        if self.strategy_process is not None and not self.local_costmap_fresh(local):
+            self.record_spatial_refusal(
+                "WAITING_FOR_DEPARTURE_OBSERVATION", self.obstacle_predicate,
+                local=local, stamped=start, phase="strategy")
+            return None
+        return StrategyInput(
+            self.strategy_generation, self.revision, FrozenGrid.from_grid(observation.grid),
+            FrozenGrid.from_grid(local), start, anchor, self.continuity(), authority,
+            self.world.maneuvers, frozenset(self.deferred), frozenset(self.route_deferrals),
+            frozenset(self.plan_refusals()), frozenset(blocked_goals), recovery, scan_stamp,
+            self.stopped_departure_supported(), tuple(map(tuple, self.footprint.polygon)),
+            self.capability, None if self.verified_strategies is None else frozenset(self.verified_strategies),
+            self.pose_margin or 0., self.lookahead, self.travel_reference)
 
-        def option(kind, pose, proxy, usefulness, reverse=False):
-            if self.verified_strategies is not None and kind not in self.verified_strategies:
-                return
-            odom_route = [transform(anchor.se2, point) for point in proxy]
-            support = departure_context(local, anchor, odom_route, self.footprint, continuity)
-            if pose in refused_goals or pose[:2] in blocked_goals:
-                return
-            route = [transform(start.se2, point) for point in proxy]
-            if self.capability == "lattice":
-                support = replace(support, global_support=self.global_support(route))
-                if (pose, support.support_key) in self.route_deferrals:
-                    return
-            verdict = self.evaluate_departure(observation.grid, local, start, anchor, route, scan_stamp,
-                                              initial_unknown=initial_unknown)
-            if verdict["global"] is not None or verdict["local"] is not None:
-                return
-            # A planner refusal is goal-specific. An unchanged map publication
-            # timestamp alone cannot revive it. Controller refusals use local support.
-            if (pose, support.support_key, self.revision) in self.deferred:
-                return
-            yaw = proxy[-1][2]
-            arrival = transform(anchor.se2, relative(start.se2, pose))
-            revisits = any(math.dist(arrival[:2], p.se2[:2]) < local.resolution for p in visited)
-            # Return is deliberately a revisit. Frontier/departure scoring
-            # discounts repeated observations at a previously reached position.
-            if revisits and kind != "RETURN":
-                usefulness /= 2
-            proposals.append(DepartureValue(kind, pose, support, usefulness, abs(yaw), reverse))
-
-        # Expensive swept models operate on distinct grid-scale departure
-        # directions. Remote viewpoints behind the same exit compete by
-        # expected usefulness before the occupied support is sampled.
-        exits = {}
-        for view in progress.viewpoints:
-            if view.cell == progress.start_cell:
-                continue
-            x, y = observation.grid.center(*view.cell)
-            dx, dy = x - start.se2[0], y - start.se2[1]
-            yaw = math.atan2(dy, dx)
-            d = math.hypot(dx, dy)
-            end = min(self.lookahead, d)
-            angle = math.remainder(yaw - start.se2[2], math.tau)
-            key = tuple(round(v / observation.grid.resolution) for v in
-                        (end * math.cos(angle), end * math.sin(angle)))
-            value = (math.sqrt(view.information_cells) * view.clearance /
-                     ((1 + view.frontier_distance) * (1 + d / self.travel_reference)))
-            if d < observation.grid.resolution:
-                continue
-            goal = (x, y, yaw)
-            if goal not in refused_goals and (key not in exits or value > exits[key][0]):
-                exits[key] = value, goal, angle, end
-        for value, goal, angle, length in exits.values():
-            proxy = ((0., 0., 0.), (0., 0., angle),
-                     (length * math.cos(angle), length * math.sin(angle), angle))
-            option("FRONTIER_DEPARTURE", goal, proxy, value)
-
-        for kind, angle, reverse in (("FORWARD", 0., False), ("ARC_LEFT", math.pi / 4, False),
-                                      ("ARC_RIGHT", -math.pi / 4, False), ("REVERSE", 0., True),
-                                      ("ROTATE_LEFT_AND_DEPART", math.pi / 2, False),
-                                      ("ROTATE_RIGHT_AND_DEPART", -math.pi / 2, False)):
-            # XY planning cannot promise reverse or rotation primitives.
-            if self.capability == "navfn" and reverse:
-                continue
-            if kind.startswith("ROTATE"):
-                proxy = ((0., 0., 0.), (0., 0., angle),
-                         (self.lookahead * math.cos(angle), self.lookahead * math.sin(angle), angle))
-            else:
-                proxy = probe(self.lookahead, angle, reverse)
-            goal = transform(start.se2, proxy[-1])
-            view = available.get(observation.grid.index(*goal[:2]))
-            if view is not None:
-                option(kind, goal, proxy, math.sqrt(view.information_cells) / (1 + view.frontier_distance),
-                       reverse)
-
-        for fact in self.world.maneuvers:
-            if fact.outcome != Outcome.SUCCEEDED or fact.continuity != continuity:
-                continue
-            stopped = next((p for p in fact.stopped if p.frame == "odom"), None)
-            if stopped is None:
-                continue
-            offset = relative(anchor.se2, stopped.se2)
-            length = math.hypot(*offset[:2])
-            if length < observation.grid.resolution:
-                continue
-            # This is a new projection of the retained waypoint from continuous
-            # odometry. Its present usefulness depends on current map support.
-            yaw = math.atan2(offset[1], offset[0])
-            next_pose = (offset[0], offset[1], yaw)
-            route = prefix(((0., 0., 0.), (0., 0., yaw), next_pose),
-                           self.lookahead, self.footprint.radius)
-            goal = transform(start.se2, next_pose)
-            if observed_return_cell(observation, goal[:2]) is not None:
-                option("RETURN", goal, route, min(1., length / self.lookahead))
-
-        selected = departure_strategy(evaluate_departures(proposals, self.world.maneuvers))
-        if selected is None:
+    def choose_strategy(self, observation, progress, *, recovery=False, blocked_goals=()):
+        snapshot = self.strategy_input(observation, recovery, blocked_goals)
+        if snapshot is None:
+            self.status("WAITING_FOR_DEPARTURE_OBSERVATION")
+            return None
+        if self.strategy_process is None:
+            result = compute_strategy(snapshot, progress)
+        else:
+            result = self.strategy_process.poll()
+            if result is None:
+                if (self.strategy_inflight is None
+                        and snapshot.relevant_state() != self.exhausted_strategy):
+                    self.strategy_generation += 1
+                    snapshot = replace(snapshot, generation=self.strategy_generation)
+                    self.strategy_process.submit(snapshot)
+                    self.strategy_inflight = snapshot
+                return None
+            submitted, self.strategy_inflight = self.strategy_inflight, None
+            self.report["strategy_evaluation"] = dict(
+                generation=result.generation, duration_ns=result.duration_ns,
+                pose_stamp_ns=submitted.start.stamp_ns, scan_stamp_ns=submitted.scan_stamp,
+                local_stamp_ns=submitted.local.stamp)
+            result = self.reconcile_strategy(submitted, snapshot, result)
+            if result is None:
+                return None
+        if result.selected is None:
+            self.exhausted_strategy = snapshot.relevant_state()
             self.status("WAITING_FOR_RELEVANT_SPATIAL_EVIDENCE")
             return None
-        self.selected = selected
-        self.report["departure_strategy"] = selected.kind
-        return self.select((selected.goal, available.get(observation.grid.index(*selected.goal[:2]))),
-                           observation, recovery=recovery)
+        if self.strategy_process is not None:
+            if self.strategy_authority() != snapshot.authority or not self.local_costmap_fresh(snapshot.local):
+                return None
+            self.report["strategy_evaluation"]["authorized_pose_stamp_ns"] = snapshot.start.stamp_ns
+            self.report["strategy_evaluation"]["authorized_costmap_stamp_ns"] = snapshot.local.stamp
+            self.report["strategy_evaluation"]["authorized_scan_stamp_ns"] = snapshot.scan_stamp
+            self.report["strategy_evaluation"]["authorization_ros_ns"] = self.check.get_clock().now().nanoseconds
+        self.selected = result.selected
+        self.report["departure_strategy"] = self.selected.kind
+        return self.select((self.selected.goal, result.viewpoint), observation, recovery=recovery)
+
+    def reconcile_strategy(self, submitted, current, result):
+        if (result.generation != submitted.generation or submitted.continuity != current.continuity
+                or submitted.authority != current.authority or submitted.recovery != current.recovery
+                or submitted.history != current.history):
+            return None
+        if result.selected is None:
+            return result if submitted.relevant_state() == current.relevant_state() else None
+        selected = result.selected
+        goal = selected.goal
+        if (goal in current.refused_goals or goal[:2] in current.blocked_goals
+                or current.grid.cell(*current.grid.index(*goal[:2])) != 0):
+            return None
+        # The worker result is advisory. Recheck the selected physical exit
+        # from current evidence, without republishing old stamps or requiring an
+        # unrelated map cell to stay unchanged while the calculation runs.
+        route = [current.start.se2, *(transform(submitted.start.se2, point) for point in result.proxy[1:])]
+        support = departure_support(current, self.footprint, result.proxy, route=route)
+        if support is None or deferred(current, goal, support) or failed_departure(support, current.history):
+            return None
+        return replace(result, selected=replace(selected, support=support))
 
     def plan_refusals(self):
         return {fact.goal for fact in self.world.maneuvers

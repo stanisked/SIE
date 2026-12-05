@@ -77,7 +77,7 @@ def swept_region(grid, path, body):
 def departure_context(grid, anchor, path, body, continuity):
     """Sample swept support on a fixed odom raster independent of rolling origin."""
     pitch = grid.resolution
-    lattice = type(grid).__new__(type(grid))
+    lattice = Grid.__new__(Grid)
     lattice.resolution, lattice.origin = pitch, (0., 0.)
     lattice.cell = lambda *_: 0
     touched = swept_region(lattice, path, body)
@@ -165,7 +165,8 @@ def _loss_only(grid, cell, body, mid, translation, yaw, margin):
     return True
 
 
-def spatial_departure(body, global_grid, local, route_map, route_odom, *, margin=0., initial_unknown=None, initial_origin=None):
+def spatial_departure(body, global_grid, local, route_map, route_odom, *, margin=0., initial_unknown=None, initial_origin=None,
+                      carried_motion=0.):
     """Check current local evidence and a single continuous exit from global UNKNOWN.
 
     None grants no exception. An explicit set carries an already verified
@@ -175,6 +176,10 @@ def spatial_departure(body, global_grid, local, route_map, route_odom, *, margin
         return {"local": None, "global": {"reason": "OBSERVATION_UNAVAILABLE"}, "remaining": set()}
     if not math.isfinite(margin) or not 0 <= margin < min(body.xmax-body.xmin, body.ymax-body.ymin) / 2:
         raise ValueError("INVALID_SPATIAL_POSE_MARGIN")
+    if not math.isfinite(carried_motion) or carried_motion < 0 or carried_motion and initial_unknown is True:
+        raise ValueError("INVALID_SPATIAL_MOTION_MARGIN")
+    erosion = margin
+    margin += carried_motion
     local_body = (Footprint([(x + math.copysign(margin, x), y + math.copysign(margin, y))
                              for x, y in body.polygon]) if margin else body)
     local_hit = local_body.sweep(local, route_odom)
@@ -188,12 +193,14 @@ def spatial_departure(body, global_grid, local, route_map, route_odom, *, margin
         return {"local": {**local_hit, "reason": reason}, "global": None, "remaining": set()}
 
     def cells(pose, padding):
+        if padding <= -min(body.xmax - body.xmin, body.ymax - body.ymin) / 2:
+            return {}
         return {tuple(row["cell"]): row["occupancy"] for row in body.covered_cells(global_grid, pose, padding)}
 
     start = route_map[0]
     initial_cells = cells(start, margin)
     if initial_unknown is True:
-        eligible = {cell for cell, value in cells(start, -margin).items() if value == -1}
+        eligible = {cell for cell, value in cells(start, -erosion).items() if value == -1}
     else:
         eligible = initial_cells.keys() & (initial_unknown or set())
     origin = frozenset(eligible if initial_origin is None else initial_origin)

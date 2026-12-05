@@ -270,6 +270,9 @@ class MockNavigation:
 
     def on_event(self, event, **items):
         if event == "sample":
+            spatial = getattr(self.node, "coherent_spatial", None)
+            if spatial is not None:
+                spatial.feedback(items["attempt"], items["update"])
             estimate = items["update"].estimate
             attempt = items["attempt"]
             if estimate is None:

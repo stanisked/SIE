@@ -6,7 +6,7 @@ if [[ "${1:-}" == --laptop ]]; then
     domain="${2:?Specify an unused ROS domain on the Pi}"
     [[ "$domain" =~ ^[0-9]+$ ]]
     suite="${3:-recovery}"
-    [[ "$suite" == recovery || "$suite" == step80 || "$suite" == step80-integrated || "$suite" == step81 || "$suite" == step81-spin || "$suite" == step82 ]]
+    [[ "$suite" == recovery || "$suite" == step80 || "$suite" == step80-integrated || "$suite" == step81 || "$suite" == step81-spin || "$suite" == step82 || "$suite" == step84 ]]
     commit=$(git rev-parse HEAD)
     stage=$(mktemp -d)
     trap 'rm -rf -- "$stage"' EXIT
@@ -72,7 +72,18 @@ export SIE_TF_RECEIVER="$out/build/sie_tf_receipts"
     printf 'ROS_DISTRO=%s ROS_DOMAIN_ID=%s\n' "$ROS_DISTRO" "$ROS_DOMAIN_ID"
     dpkg-query -W ros-jazzy-rclcpp ros-jazzy-rclpy ros-jazzy-nav2-msgs
 } > "$out/source-and-environment.txt"
-if [[ "${SIE_JAZZY_SUITE:-recovery}" == step82 ]]; then
+if [[ "${SIE_JAZZY_SUITE:-recovery}" == step82 || "${SIE_JAZZY_SUITE:-recovery}" == step84 ]]; then
+    suite="$SIE_JAZZY_SUITE"
+    probe=--step82-departure
+    if [[ "$suite" == step84 ]]; then
+        probe=--step84-runtime
+        export SIE_STEP80_DDS=1
+        recorded_mission="$HOME/.local/state/sie/evidence/sie_exploration.VKT8WG"
+        if [[ -d "$recorded_mission" ]]; then
+            export SIE_STEP84_EVIDENCE="$recorded_mission"
+        fi
+        /usr/bin/python3 -m pytest -q -s ros2/sie_ros2/test/test_step84_runtime.py 2>&1 | tee "$out/test.log"
+    fi
     dpkg-query -W ros-jazzy-nav2-{smac-planner,planner,controller,regulated-pure-pursuit-controller} \
         >> "$out/source-and-environment.txt"
     primitive="$(ros2 pkg prefix --share nav2_smac_planner)/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
@@ -80,8 +91,8 @@ if [[ "${SIE_JAZZY_SUITE:-recovery}" == step82 ]]; then
         | sha256sum -c --strict | tee "$out/primitive-checksum.txt"
     rc=0
     /usr/bin/python3 -m tools.diagnostics.step80_native_probe "$out/rpp" \
-        --mock-uart --primitives "$primitive" --step82-departure > "$out/rpp.log" 2>&1 || rc=$?
-    printf '%s\n' "$rc" > "$out/step82-native-exit.txt"
+        --mock-uart --primitives "$primitive" "$probe" > "$out/rpp.log" 2>&1 || rc=$?
+    printf '%s\n' "$rc" > "$out/$suite-native-exit.txt"
     /usr/bin/python3 -m tools.diagnostics.step75_5b_graph_probe \
         > "$out/graph_after_probe_exit.json" 2> "$out/graph_after_probe_exit.log" || rc=3
     /usr/bin/python3 -c 'import json, sys; record = json.load(open(sys.argv[1])); sys.exit(record.get("servers_exited_cleanly") is not True or record["lifecycle_error"] is not None)' \

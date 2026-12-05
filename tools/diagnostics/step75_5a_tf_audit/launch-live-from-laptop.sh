@@ -33,7 +33,7 @@ if [[ "$mode" == nav2-unified-motor-off || "$mode" == nav2-supervised-motion || 
     planning+=(tools/diagnostics/step77_4_motion.py "$audit/nav2_publication_trace.cpp")
   fi
   if [[ "$mode" == explore-apartment ]]; then
-    planning+=(tools/diagnostics/{exploration_mission,step80_experience,step80_lattice,step80_maneuvers,step81_route,step81_spin}.py sie/__init__.py sie/contracts/{motion_recovery,maneuver}.py sie/world_state/updater.py
+    planning+=(tools/diagnostics/{exploration_mission,step80_experience,step80_lattice,step80_maneuvers,step81_route,step81_spin,step84_space,step84_strategy}.py sie/__init__.py sie/contracts/{motion_recovery,maneuver}.py sie/world_state/updater.py
               sie/task_evaluator/evaluator.py sie/decision_engine/engine.py)
   fi
 elif [[ "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ]]; then
