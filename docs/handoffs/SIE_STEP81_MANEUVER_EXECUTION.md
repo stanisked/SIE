@@ -204,3 +204,78 @@ The AST snapshot has 9,862 nodes and 25,882 edges. SHA-256
 Local path `../graphify-step81-spin-e4edc182874d/source/graphify-out/graph.json`.
 Extraction reported 21 files with partial syntax extraction. The existing
 supervisor, UnifiedUart owner and mission paths were checked directly.
+
+## Step 81.1a temporal consistency in the Jazzy fixture
+
+Preserve `sie-jazzy-goal-recovery.f4z8eD` as the Step 81.1 native
+result. All 44 manifest entries verified. Manifest SHA-256
+`1997f091e637d9af9fc313fe5d5a7443ffa8eddc6d97d881e293a50cc0d0b0ac`.
+The deployed source was `28560df9b9c1f8de54a52f9c868831ce80e3f910`.
+101 tests passed and 4 were skipped. The cusp was accepted. State 303
+failed with `MANEUVER_LOCALIZATION_UNAVAILABLE` and probe exit 3.
+All three servers stopped cleanly and the final DDS graph was empty.
+
+The mock accepted two Spin CVEL commands in epoch 7 and STOP in epoch 8.
+Encoder sample 164 was valid and showed 1.568 degrees of positive progress.
+The supervisor requested STOP 12.32 ms after receipt of that sample.
+The settled heading was +2.548 degrees for a +5.930-degree request.
+Spin was cancelled and the reverse and forward segments were never submitted.
+
+The legacy callback was replayed with the two recorded encoder timestamps
+`1796475297520476202` and `1796475297630275273`. Both deterministic
+interleavings reproduced the same refusal. One exposed the new encoder
+stamp before TF was available and the other exposed a resolvable TF at the
+new stamp while `map_sample` still referred to the preceding stamp. The
+original journal does not distinguish which subcondition fired.
+
+The fixture now certifies map and odom poses against TF at one encoder
+timestamp. Active Spin may use the last certified pair while the next
+pair is assembled, within the original 350 ms lifetime. It keeps the
+original timestamps and discards the pair on invalid or expired feedback,
+changed fixture placement, a discontinuity or loss of authority. After
+authority loss a new pair is required. The fixture still checks current
+obstacle evidence and sweeps the remaining turn in both grids. Its
+footprint envelope accounts for the supported mock wheel-rate ceiling
+from the encoder request start and encoder quantization. It can stop on
+new obstacles while the next snapshot is incomplete.
+
+`rpp/spatial_snapshot.jsonl` records state changes and whether each check
+allowed execution. It distinguishes missing TF, timestamp mismatch,
+expiration, invalid feedback and blocked space. An allowed mismatch
+records the older coherent stamp and the calculated motion margin.
+The envelope is based on the mock plant and is not a physical braking
+distance. Production uses an exact encoder-time map pose plus an odom
+lookup at the same stamp. It does not depend on the fixture's
+`map_sample` and retains its existing fail-closed behavior. A similar
+TF delivery window is possible in production, but this run contains no
+production evidence for changing it.
+
+From the laptop checkout on the published branch, with a free ROS domain
+198 on the Pi:
+
+```bash
+SIE_PI_SSH_TARGET=elwis@piecake.local bash tools/diagnostics/step75_5a_tf_audit/verify-goal-recovery-jazzy.sh --laptop 198 step81-spin
+```
+
+This reuses the custody-checked original State 303 extract and the accepted
+cusp. It uses mock UART without physical serial devices. Pi rejected
+unattended SSH, so acceptance of the corrected native Spin run remains
+OPEN. No motion profile, tolerance, firmware, traction or calibration
+was changed.
+
+Executable commit `b39fdc1cafc0847c028cbf504fd73043b4396b16`.
+The Graphify AST snapshot was generated from its clean Git archive.
+It contains 9,892 nodes and 25,931 edges, SHA-256
+`b3e3905e650843901c294fae65654a010662177c8fd0b349e1cf70d02b4f66c0`.
+Local graph `../graphify-step81-temporal-b39fdc1cafc0/source/graphify-out/graph.json`.
+
+Final isolated Lyrical regression run: 130 PASS, 4 SKIP in 22.83 s.
+The four skips are the optional historical mission and odometry replays.
+The DDS test withheld the next map snapshot after a real mock CVEL ACK
+and verified both continued Spin with clear current evidence and STOP on
+a newly occupied cell. Two earlier runs concurrent with graph extraction
+failed the scripted cusp endpoint check. One stopped 23.73 mm from the
+cusp target against the unchanged 20 mm tolerance. Five isolated runs
+of that case on the baseline and the final isolated candidate suite
+passed. The evidence does not establish a new regression in the native
+cusp. The scripted controller and its acceptance criteria were preserved.
