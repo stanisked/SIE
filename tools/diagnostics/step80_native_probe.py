@@ -32,15 +32,18 @@ from .step80_lattice import configure, controller_candidate
 from .step80_maneuvers import explicit_maneuvers, path_intent, wheel_sign_changes
 
 
-def start_server(node, processes, name, package, executable, params, evidence, transitions, remaps=()):
+def start_server(node, processes, name, package, executable, params, evidence, transitions, remaps=(),
+                 *, pump, before_activate=None):
     path = evidence / f"{name}.yaml"
     path.write_text(yaml.safe_dump(params))
     binary = Path(get_package_prefix(package)) / "lib" / package / executable
     processes.start(name, [str(binary), "--ros-args", *remaps, "--params-file", str(path)])
     diagnostic.transition(node, Transition.TRANSITION_CONFIGURE, State.PRIMARY_STATE_INACTIVE,
-                          transitions, owner=f"/{executable}")
+                          transitions, owner=f"/{executable}", pump=pump)
+    if before_activate is not None:
+        before_activate()
     diagnostic.transition(node, Transition.TRANSITION_ACTIVATE, State.PRIMARY_STATE_ACTIVE,
-                          transitions, owner=f"/{executable}")
+                          transitions, owner=f"/{executable}", pump=pump)
 
 
 def costs(processes):
@@ -118,27 +121,31 @@ def run(args):
 
         def pump(seconds, ready):
             end = time.monotonic() + seconds
-            while time.monotonic() < end:
-                if ready():
-                    return True
+            while True:
                 processes.check()
                 if mock is not None:
                     mock.check()
-                rclpy.spin_once(node, timeout_sec=.02)
-            return ready()
+                if ready():
+                    return True
+                remaining = end - time.monotonic()
+                if remaining <= 0:
+                    return False
+                rclpy.spin_once(node, timeout_sec=min(.02, remaining))
 
+        prepare_planner = None
+        if mock is not None:
+            timeout = pc["global_costmap"]["global_costmap"]["ros__parameters"]["initial_transform_timeout"]
+            prepare_planner = lambda: mock.prepare_startup(pump, timeout)
         start_server(node, processes, "planner", "nav2_planner", "planner_server", pc, args.output,
-                     transitions.setdefault("planner_server", []))
+                     transitions.setdefault("planner_server", []), pump=pump, before_activate=prepare_planner)
         plan = ActionClient(node, ComputePathToPose, "/compute_path_to_pose")
         if not pump(10, plan.server_is_ready):
             raise RuntimeError("PROBE_PLANNER_UNAVAILABLE")
         follow = None
-        if mock is not None:
-            mock.place((0., 0., 0.), pump)
         if not args.recorded:
             start_server(node, processes, "controller", "nav2_controller", "controller_server",
                          cc, args.output, transitions.setdefault("controller_server", []),
-                         ("-r", f"cmd_vel:={controller.VELOCITY}"))
+                         ("-r", f"cmd_vel:={controller.VELOCITY}"), pump=pump)
             follow = ActionClient(node, FollowPath, controller.ACTION)
             if not pump(10, lambda: follow.server_is_ready() and not recorder.stale()):
                 raise RuntimeError("PROBE_CONTROLLER_INPUT_UNAVAILABLE")

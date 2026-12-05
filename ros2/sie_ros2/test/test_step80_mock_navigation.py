@@ -4,6 +4,7 @@ from contextlib import ExitStack
 import os
 import time
 from threading import Thread
+from types import SimpleNamespace
 
 import pytest
 
@@ -114,4 +115,95 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
             server.destroy()
         controller.destroy_node()
         mock_node.destroy_node()
+        rclpy.try_shutdown()
+
+
+@pytest.mark.skipif(not os.environ.get("SIE_STEP80_DDS"), reason="isolated DDS fixture opt-in")
+def test_planner_activation_waits_for_mock_tf_and_pumps_feedback(tmp_path, monkeypatch):
+    import rclpy
+    from lifecycle_msgs.msg import State, Transition
+    from lifecycle_msgs.srv import ChangeState, GetState
+    from rclpy.callback_groups import ReentrantCallbackGroup
+    from rclpy.duration import Duration
+    from rclpy.executors import MultiThreadedExecutor
+    from rclpy.time import Time
+    from sie_ros2.wheel_odometry import WheelGeometry
+    from tf2_ros import Buffer, TransformListener
+
+    from tools.diagnostics import step80_native_probe as probe
+    from tools.diagnostics.step75_6e.controller import Recorder, VELOCITY
+    from tools.diagnostics.step80_mock_navigation import MockNavigation
+
+    rclpy.init()
+    node = rclpy.create_node("step80_startup_fixture")
+    planner = rclpy.create_node("planner_server")
+    executor = MultiThreadedExecutor(num_threads=2)
+    executor.add_node(planner)
+    thread = Thread(target=executor.spin)
+    recorder = Recorder(node, tmp_path)
+    recorder.velocity_topic = VELOCITY
+    tf = Buffer()
+    listener = TransformListener(tf, planner)
+    callbacks = ReentrantCallbackGroup()
+    state = State.PRIMARY_STATE_UNCONFIGURED
+    observations = []
+    mount = dict(translation_xyz_m=(-.225, 0., .43), rpy_rad=(0., 0., 0.))
+
+    def pump(seconds, ready):
+        deadline = time.monotonic() + seconds
+        while not ready():
+            mock.check()
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            rclpy.spin_once(node, timeout_sec=min(.01, remaining))
+        return True
+
+    def change(request, response):
+        nonlocal state
+        transition = request.transition.id
+        # The lifecycle RPC remains outstanding until a new scan has been
+        # produced by the caller's ROS pump on the fixture process.
+        previous = mock.last_scan_stamp or 0
+        deadline = time.monotonic() + 2.
+        while (mock.last_scan_stamp or 0) <= previous and time.monotonic() < deadline:
+            time.sleep(.005)
+        fresh_scan = (mock.last_scan_stamp or 0) > previous
+        stamp = node.last_encoder_stamp
+        chain = stamp is not None and tf.can_transform(
+            "map", "ld19_sensor", Time(nanoseconds=stamp), timeout=Duration(seconds=1))
+        observations.append((transition, fresh_scan, chain))
+        response.success = bool(fresh_scan and (transition == Transition.TRANSITION_CONFIGURE or chain))
+        if response.success:
+            state = (State.PRIMARY_STATE_INACTIVE if transition == Transition.TRANSITION_CONFIGURE
+                     else State.PRIMARY_STATE_ACTIVE)
+        return response
+
+    def get_state(_, response):
+        response.current_state.id = state
+        return response
+
+    try:
+        with ExitStack() as stack:
+            mock = MockNavigation(node, recorder, mount, WheelGeometry(), stack)
+            assert not node.tf_buffer.can_transform("map", "base_link", Time())
+            planner.create_service(ChangeState, "/planner_server/change_state", change, callback_group=callbacks)
+            planner.create_service(GetState, "/planner_server/get_state", get_state)
+            thread.start()
+            transitions = []
+            monkeypatch.setattr(probe, "get_package_prefix", lambda _: str(tmp_path))
+            processes = SimpleNamespace(start=lambda name, argv: None)
+            probe.start_server(node, processes, "planner", "nav2_planner", "planner_server", {},
+                               tmp_path, transitions, pump=pump,
+                               before_activate=lambda: mock.prepare_startup(pump, 3.))
+            assert observations == [(Transition.TRANSITION_CONFIGURE, True, False),
+                                    (Transition.TRANSITION_ACTIVATE, True, True)]
+            assert transitions[-1]["state"] == State.PRIMARY_STATE_ACTIVE
+    finally:
+        executor.shutdown()
+        if thread.is_alive():
+            thread.join()
+        listener.unregister()
+        planner.destroy_node()
+        node.destroy_node()
         rclpy.try_shutdown()

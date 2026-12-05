@@ -121,3 +121,33 @@ Snapshot path relative to the checkout is
 Extraction reported 21 files with partial syntax extraction. The mock
 navigation binding, production UART owner and supervisor connection were
 verified directly in source as well.
+
+## Step 80.4a startup correction
+
+Preserved Pi evidence `sie-jazzy-goal-recovery.yWuCOg` from staged archive
+`e9d3df3bad2045d516e06624210c73220984d827`. All 57 manifest entries verified.
+Manifest SHA-256 `16cb3339f683f93dff5cbe4329ac22032a9439ffe9f0733e5dfd85b3f10270bb`.
+Keep the original **83 PASS, 5 SKIP** and three **ERROR** profiles. In all
+three planner logs, configure succeeded, then global costmap activation
+timed out because the `map` frame did not exist. Planner Server remained
+INACTIVE (`LIFECYCLE_TRANSITION_REFUSED:3:2`), and Controller Server was
+never launched. Each planner exited normally after SIGINT and the final
+DDS inventories were EMPTY.
+
+The integrated fixture used to publish `map → odom` only after planner
+activation. It now obtains stationary mock encoder feedback after configure,
+publishes `map → odom`, and verifies the complete `map → ld19_sensor` chain
+at a valid encoder stamp before requesting activation. The fixture uses
+the existing transform timeout and pumps ROS callbacks while waiting for
+configure and activate responses from each server, checking worker and process
+health. The local DDS regression exercises the real mock encoder and TF
+publishers with a lifecycle test double that requires new synthetic scan
+feedback during both requests and joins the complete TF chain on activation.
+All 111 local regressions passed on ROS 2 Lyrical. Native Pi verification of
+the correction remains open.
+
+Rerun from the laptop checkout using an unused fixture domain:
+
+```bash
+SIE_PI_SSH_TARGET=elwis@piecake.local bash tools/diagnostics/step75_5a_tf_audit/verify-goal-recovery-jazzy.sh --laptop 198 step80-integrated
+```

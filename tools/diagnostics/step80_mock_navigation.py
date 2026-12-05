@@ -126,6 +126,17 @@ class MockNavigation:
         self.map_from_odom = transform(pose, relative(current, (0., 0., 0.)))
         self.static.sendTransform(self.static_transform("map", "odom", self.map_from_odom))
 
+    def prepare_startup(self, pump, timeout):
+        self.place((0., 0., 0.), pump)
+
+        def ready():
+            stamp = self.node.last_encoder_stamp
+            return (stamp is not None and self.worker.quiet_feedback()
+                    and self.node.tf_buffer.can_transform("map", "ld19_sensor", Time(nanoseconds=stamp)))
+
+        if not pump(timeout, ready):
+            raise RuntimeError("MOCK_STARTUP_SCAN_TF_CHAIN_UNAVAILABLE")
+
     def publish_scan(self):
         sample = self.odom
         if sample is None or sample[1] == self.last_scan_stamp:
