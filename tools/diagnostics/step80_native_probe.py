@@ -18,8 +18,10 @@ from lifecycle_msgs.msg import State, Transition
 from nav2_msgs.action import ComputePathToPose, FollowPath
 from nav_msgs.msg import OccupancyGrid, Path as RosPath
 import rclpy
+from .step80_mock_navigation import InvalidFixture
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile
+from rclpy.time import Time
 import yaml
 
 from .step75_5a_slam import Processes
@@ -174,6 +176,15 @@ def run(args):
             pump(.3, lambda: False)
             paths = []
             begun = time.monotonic()
+            if mock is not None:
+                try:
+                    start_proof = mock.spatial_proof(pump, start=start)
+                except InvalidFixture as exc:
+                    results.append(dict(kind=case["name"], outcome="INVALID_FIXTURE", error=str(exc)))
+                    diagnostic.json_file(args.output / "comparison.json", results)
+                    break
+            else:
+                start_proof = None
             if "explicit_path" in case:
                 path = RosPath()
                 path.header.frame_id = "map"
@@ -183,10 +194,12 @@ def run(args):
                 row = dict(kind=case["name"], start=start, goal=goal, path_source="CONTROLLED_SE2_FIXTURE",
                            explicit_path=case["explicit_path"])
             else:
-                row = diagnostic.submit(node, plan, start, goal, case["name"], pump=pump,
+                stamp = Time(nanoseconds=start_proof["stamp_ns"]).to_msg() if start_proof else None
+                row = diagnostic.submit(node, plan, start, goal, case["name"], pump=pump, start_stamp=stamp,
                                         on_path=paths.append, live=True)
                 row["path_source"] = "NATIVE_COMPUTE_PATH"
                 row["planner_wall_seconds"] = time.monotonic() - begun
+            row["start_spatial_proof"] = start_proof
             poses = [pose_of(p.pose) for p in paths[0].poses] if paths else []
             row["swept_collision"] = footprint.sweep(grid, [start, *poses]) if poses else None
             row["path_intent"] = path_intent([start, *poses])
@@ -196,7 +209,14 @@ def run(args):
             if (mock is not None and follow is not None and poses and executable
                     and row["swept_collision"] is None):
                 begun = time.monotonic()
-                row["mock_execution"] = mock.follow(follow, paths[0], pump)
+                try:
+                    row["mock_execution"] = mock.follow(follow, paths[0], pump, start=start)
+                except InvalidFixture as exc:
+                    row.update(outcome="INVALID_FIXTURE", error=str(exc))
+                    results.append(row)
+                    diagnostic.json_file(args.output / "comparison.json", results)
+                    break
+                row["outcome"] = row["mock_execution"]["outcome"]
                 row["execution_wall_seconds"] = time.monotonic() - begun
                 result = row["mock_execution"]
                 if result["settled_pose"] is not None:
@@ -265,11 +285,17 @@ def run(args):
             }
             results.append(row)
             diagnostic.json_file(args.output / "comparison.json", results)
+            if row.get("outcome") == "INVALID_FIXTURE":
+                break
+    except InvalidFixture as exc:
+        results.append(dict(kind="fixture", outcome="INVALID_FIXTURE", error=str(exc)))
+        diagnostic.json_file(args.output / "comparison.json", results)
     finally:
         try:
             stack.close()
         finally:
             finish(node, transitions, processes, args.output)
+    return 2 if any(row.get("outcome") == "INVALID_FIXTURE" for row in results) else 0
 
 
 def finish(node, transitions, processes, output):
@@ -316,7 +342,7 @@ def main():
     if args.mock_uart and (not args.primitives or args.recorded):
         parser.error("Mock UART requires the lattice profile and the simulated room")
     args.output.mkdir()
-    run(args)
+    raise SystemExit(run(args))
 
 
 if __name__ == "__main__":

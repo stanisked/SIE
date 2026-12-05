@@ -144,3 +144,34 @@ def test_mission_waits_on_stale_pocket_and_resumes_after_spatial_change():
     check.grids[LOCAL_COSTMAP] = {**raw, "stamp_ns": 3, "data": [0] * 1600}
     assert mission.next_goal().startswith("GOAL")
     assert report["exploration_status"] == "EXPLORING"
+
+
+def test_recorded_departure_wait_reconsiders_relevant_observation(tmp_path):
+    import json
+    from tools.diagnostics.step80_report import recorded_plan_assessment
+
+    grid = dict(frame="map", header_stamp_ns=1, width=40, height=40, resolution_m=.05,
+                origin=dict(position_m=[-1., -1., 0.], orientation_xyzw=[0., 0., 0., 1.]),
+                data=[0] * 1600)
+    local = dict(frame="odom", stamp_ns=1, width=40, height=40, resolution_m=.05,
+                 origin_m=[-1., -1., 0.], orientation_xyzw=[0., 0., 0., 1.], data=[0] * 1600)
+    state = dict(prior_goal_index=303, map_pose=(0., 0., 0.), odom_pose=(0., 0., 0.),
+                 observer_local_costmap=local)
+    bundle = dict(states=[state], final_global_map=grid, footprint={
+        "physical_footprint": {"vertices_xy_m": ((.034, .16), (.034, -.16), (-.2645, .16), (-.2645, -.16))}})
+    selections = [dict(prior_goal_index=303, profile="rpp", hypothetical_goal="GOAL 0.3 0 0")]
+    case = tmp_path / "state303-rpp"
+    case.mkdir()
+    (case / "comparison.json").write_text(json.dumps([dict(status=4, error_code=0,
+        path=[dict(position_m=[.30, 0., 0.], orientation_xyzw=[0., 0., 0., 1.])])]))
+
+    def evaluate():
+        return recorded_plan_assessment(tmp_path, bundle, {"rpp": {"FORWARD"}}, selections)[0]["result"]
+
+    obstacle = 20 * 40 + 25
+    local["data"][obstacle] = 255
+    assert evaluate() == "WAITING_FOR_RELEVANT_SPATIAL_EVIDENCE"
+    local["data"][-1] = 254
+    assert evaluate() == "WAITING_FOR_RELEVANT_SPATIAL_EVIDENCE"
+    local["data"][obstacle] = 0
+    assert evaluate() == "DEPARTURE_SUPPORTED_IN_RETAINED_SNAPSHOTS"

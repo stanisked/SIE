@@ -69,6 +69,8 @@ if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80 ]]; then
     tests+=(ros2/sie_ros2/test/test_step80_{experience,lattice}.py)
 elif [[ "${SIE_JAZZY_SUITE:-recovery}" == step80-integrated ]]; then
     export SIE_STEP80_DDS=1
+    /usr/bin/python3 -c 'import inspect, tf2_ros; print(inspect.getsource(tf2_ros.StaticTransformBroadcaster.sendTransform))' > "$out/installed-static-broadcaster.txt"
+    dpkg-query -W ros-jazzy-tf2-ros-py >> "$out/source-and-environment.txt"
     tests+=(ros2/sie_ros2/test/test_step80_{experience,lattice,mock_navigation}.py)
 fi
 /usr/bin/python3 -m pytest -v "${tests[@]}" 2>&1 | tee "$out/test.log"
@@ -121,7 +123,12 @@ if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80-integrated ]]; then
                     > "$out/$profile.log" 2>&1; then
                     echo "$profile CAPTURED" | tee -a "$out/profile-status.txt"
                 else
-                    echo "$profile ERROR see $profile.log" | tee -a "$out/profile-status.txt"
+                    probe_status=$?
+                    result=ERROR
+                    if [[ "$probe_status" == 2 && -f "$out/$profile/comparison.json" ]]; then
+                        result=INVALID_FIXTURE
+                    fi
+                    echo "$profile $result see $profile.log and comparison.json" | tee -a "$out/profile-status.txt"
                 fi
             done
         else
@@ -130,6 +137,21 @@ if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80-integrated ]]; then
     else
         echo "BLOCKED State Lattice package unavailable" | tee -a "$out/profile-status.txt"
     fi
+    /usr/bin/python3 -m tools.diagnostics.step80_report "$out" --prepare-plans
+    for profile in navfn rpp shim mppi; do
+        cases="$out/state303-$profile-cases.json"
+        [[ -f "$cases" ]] || continue
+        options=()
+        if [[ "$profile" != navfn ]]; then
+            [[ -f "$out/primitive-checksum.txt" && -n "${primitive:-}" ]] || continue
+            options+=(--primitives "$primitive")
+        fi
+        if ! /usr/bin/python3 -m tools.diagnostics.step80_native_probe "$out/state303-$profile" \
+                --recorded "$out/state303-map.json" --cases "$cases" "${options[@]}" \
+                > "$out/state303-$profile.log" 2>&1; then
+            echo "$profile STATE303_PLAN_ERROR" | tee -a "$out/profile-status.txt"
+        fi
+    done
     /usr/bin/python3 -m tools.diagnostics.step80_report "$out"
 fi
 

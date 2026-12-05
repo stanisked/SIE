@@ -151,3 +151,55 @@ Rerun from the laptop checkout using an unused fixture domain:
 ```bash
 SIE_PI_SSH_TARGET=elwis@piecake.local bash tools/diagnostics/step75_5a_tf_audit/verify-goal-recovery-jazzy.sh --laptop 198 step80-integrated
 ```
+
+## Step 80.4b spatial consistency
+
+Preserve the 76/76 verified entries and all outcomes in
+`sie-jazzy-goal-recovery.taAFCX`. Manifest SHA-256
+`b4c1555cc89773472aa07e5aa6d1012c271add92d68bbfb853f96fce1ffdf082`.
+On all three profiles, the recorded settled TF position after the
+first case equaled encoder odom at the same timestamp and disagreed
+with the simulated map pose. Preserve native action results while treating
+those inconsistent cases as invalid for maneuver acceptance.
+
+The geometry2 0.36.23 StaticTransformBroadcaster only appends previously
+unseen child frame IDs. The upstream Python source was verified and
+exercised over local DDS. Unattended SSH to the Pi was denied. The
+verification launcher records installed package identity and the actual
+installed sendTransform implementation before tests.
+
+The fixture keeps the sensor mount static and publishes map → odom through
+a single dynamic broadcaster at encoder timestamps. A new scenario ignores
+samples at or before placement and waits for consistent exact-time odom
+and map transforms, independent subscriber receipt and latest TF before
+sending actions. After STOP it verifies the same relation and uses the
+independently checked synthetic map pose for goal errors. An inconsistent
+case is INVALID_FIXTURE and cannot establish controller capability. Native
+Nav2 reads those same TF topics. Its internal localization lookup is not
+directly journaled by this fixture.
+
+The Pi run requests a real ComputePathToPose for the selected state-303
+candidate. The report checks its departure against both retained grids
+using the stamped pose pair. Only a straight signed departure with matching
+demonstrated capability can pass this conservative offline assessment.
+A blocked or unsupported plan yields WAITING_FOR_RELEVANT_SPATIAL_EVIDENCE
+in the assessment. The regression checks that an irrelevant obstacle update
+does not release waiting and that new local support does. This assessment
+does not dispatch a FollowPath action in the recorded apartment or change
+production mission policy. The actual state-303 native plan remains open
+until the Pi run.
+
+Rerun the same `--laptop 198 step80-integrated` command above. The
+two-placement DDS regression runs before the profiles. No controller tuning,
+firmware, calibration, traction, footprint or live navigation parameters
+changed.
+
+Local Lyrical regression suite: 113/113 PASS on an isolated DDS rerun.
+An earlier run failed on startup readiness and recorded six
+DEVICE_SAMPLE_INTERVAL_EXCEEDED events in the test fixture. The corrected
+startup budget and runtime protections were not enlarged to obtain a pass.
+The pinned upstream source used for the broadcaster reproduction has
+SHA-256 `4840f8fc8451dc68dcffc1256ba2ac72f6349e676932b1a6c01f25d9b9532095`.
+The final focused run passed 12/12 after aligning the lifecycle test double
+with native costmap activation's latest-transform lookup. The separate
+placement regression still verifies each exact encoder timestamp.

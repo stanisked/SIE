@@ -169,9 +169,8 @@ def test_planner_activation_waits_for_mock_tf_and_pumps_feedback(tmp_path, monke
         while (mock.last_scan_stamp or 0) <= previous and time.monotonic() < deadline:
             time.sleep(.005)
         fresh_scan = (mock.last_scan_stamp or 0) > previous
-        stamp = node.last_encoder_stamp
-        chain = stamp is not None and tf.can_transform(
-            "map", "ld19_sensor", Time(nanoseconds=stamp), timeout=Duration(seconds=1))
+        chain = transition == Transition.TRANSITION_ACTIVATE and tf.can_transform(
+            "map", "ld19_sensor", Time(), timeout=Duration(seconds=1))
         observations.append((transition, fresh_scan, chain))
         response.success = bool(fresh_scan and (transition == Transition.TRANSITION_CONFIGURE or chain))
         if response.success:
@@ -205,5 +204,72 @@ def test_planner_activation_waits_for_mock_tf_and_pumps_feedback(tmp_path, monke
             thread.join()
         listener.unregister()
         planner.destroy_node()
+        node.destroy_node()
+        rclpy.try_shutdown()
+
+
+@pytest.mark.skipif(not os.environ.get("SIE_STEP80_DDS"), reason="isolated DDS fixture opt-in")
+def test_distinct_placements_seen_by_independent_tf_consumer(tmp_path):
+    import importlib.util
+    import rclpy
+    from rclpy.time import Time
+    from sie_ros2.wheel_odometry import WheelGeometry
+    from tf2_ros import Buffer, StaticTransformBroadcaster, TransformListener
+    from tools.diagnostics.step75_6e.controller import Recorder, VELOCITY
+    from tools.diagnostics.step80_mock_navigation import MockNavigation, agrees
+
+    rclpy.init()
+    node = rclpy.create_node("step80_placements")
+    consumer = rclpy.create_node("step80_independent_consumer")
+    buffer = Buffer()
+    listener = TransformListener(buffer, consumer)
+
+    def pump(seconds, ready):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            mock.check()
+            rclpy.spin_once(node, timeout_sec=.005)
+            rclpy.spin_once(consumer, timeout_sec=.005)
+            if ready():
+                return True
+        return False
+
+    try:
+        with ExitStack() as stack:
+            recorder = Recorder(node, tmp_path)
+            recorder.velocity_topic = VELOCITY
+            mock = MockNavigation(node, recorder, dict(translation_xyz_m=(-.225, 0., .43),
+                                                      rpy_rad=(0., 0., 0.)), WheelGeometry(), stack)
+            upstream = os.environ.get("SIE_STEP80_JAZZY_STATIC_SOURCE")
+            if upstream or os.environ.get("ROS_DISTRO") == "jazzy":
+                legacy_type = StaticTransformBroadcaster
+                if upstream:
+                    spec = importlib.util.spec_from_file_location("jazzy_static", upstream)
+                    module = importlib.util.module_from_spec(spec)
+                    spec.loader.exec_module(module)
+                    legacy_type = module.StaticTransformBroadcaster
+                legacy = legacy_type(node)
+                legacy.sendTransform(mock.static_transform("old_map", "old_odom", (0., 0., 0.)))
+                assert pump(3, lambda: buffer.can_transform("old_map", "old_odom", Time()))
+                from tf2_msgs.msg import TFMessage
+                received = []
+                consumer.create_subscription(TFMessage, "/tf_static", received.append, 10)
+                assert pump(3, lambda: legacy.pub_tf.get_subscription_count() >= 4)
+                legacy.sendTransform(mock.static_transform("old_map", "old_odom", (.65, -.4, .55)))
+                assert pump(3, lambda: any(t.child_frame_id == "old_odom"
+                                           for m in received for t in m.transforms))
+                assert buffer.lookup_transform("old_map", "old_odom", Time()).transform.translation.x == 0.
+            for requested in ((0., 0., 0.), (.65, -.4, .55)):
+                mock.place(requested, pump)
+                evidence = mock.spatial_proof(pump, start=requested)
+                at = Time(nanoseconds=evidence["stamp_ns"])
+                assert pump(3, lambda: buffer.can_transform("map", "base_link", at))
+                from tools.diagnostics.step75_6b.recorded_grid import planar_yaw
+                tf = buffer.lookup_transform("map", "base_link", at).transform
+                q = tf.rotation
+                assert agrees((tf.translation.x, tf.translation.y, planar_yaw((q.x, q.y, q.z, q.w))), requested)
+    finally:
+        listener.unregister()
+        consumer.destroy_node()
         node.destroy_node()
         rclpy.try_shutdown()
