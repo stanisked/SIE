@@ -90,20 +90,26 @@ class Plant:
             yaw=self.yaw, fed_odom=self.drop != "odom", fed_scan=self.drop != "scan", linear_x=v, angular_z=w))
         if self.drop == "scan":
             return
-        scan = LaserScan()
-        scan.header.stamp = stamp.to_msg()
-        scan.header.frame_id = "ld19_sensor"
-        scan.angle_min, scan.angle_max, scan.angle_increment = 0., math.tau, math.tau / 360
-        scan.range_min, scan.range_max, scan.scan_time = .02, 12., .04
-        ox = self.x + self.mount[0] * math.cos(self.yaw)
-        oy = self.y + self.mount[0] * math.sin(self.yaw)
-        for i in range(361):
-            angle = i * math.tau / 360 + self.yaw
-            dx, dy = math.cos(angle), math.sin(angle)
-            rx = ((4. if dx > 0 else -1.5) - ox) / dx if abs(dx) > 1e-9 else math.inf
-            ry = ((1.5 if dy > 0 else -1.5) - oy) / dy if abs(dy) > 1e-9 else math.inf
-            scan.ranges.append(min(rx, ry))
-        self.scan.publish(scan)
+        self.scan.publish(room_scan(stamp, (self.x, self.y, self.yaw), self.mount))
+
+
+def room_scan(stamp, pose, mount):
+    """Simulated returns in the open-room fixture."""
+    x, y, yaw = pose
+    scan = LaserScan()
+    scan.header.stamp = stamp.to_msg()
+    scan.header.frame_id = "ld19_sensor"
+    scan.angle_min, scan.angle_max, scan.angle_increment = 0., math.tau, math.tau / 360
+    scan.range_min, scan.range_max, scan.scan_time = .02, 12., .04
+    ox = x + mount[0] * math.cos(yaw)
+    oy = y + mount[0] * math.sin(yaw)
+    for i in range(361):
+        angle = i * math.tau / 360 + yaw
+        dx, dy = math.cos(angle), math.sin(angle)
+        rx = ((4. if dx > 0 else -1.5) - ox) / dx if abs(dx) > 1e-9 else math.inf
+        ry = ((1.5 if dy > 0 else -1.5) - oy) / dy if abs(dy) > 1e-9 else math.inf
+        scan.ranges.append(min(rx, ry))
+    return scan
 
 
 def goal_for(node, plant, case):

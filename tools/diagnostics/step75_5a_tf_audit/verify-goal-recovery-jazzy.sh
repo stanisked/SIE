@@ -6,7 +6,7 @@ if [[ "${1:-}" == --laptop ]]; then
     domain="${2:?Specify an unused ROS domain on the Pi}"
     [[ "$domain" =~ ^[0-9]+$ ]]
     suite="${3:-recovery}"
-    [[ "$suite" == recovery || "$suite" == step80 ]]
+    [[ "$suite" == recovery || "$suite" == step80 || "$suite" == step80-integrated ]]
     commit=$(git rev-parse HEAD)
     stage=$(mktemp -d)
     trap 'rm -rf -- "$stage"' EXIT
@@ -15,12 +15,25 @@ if [[ "${1:-}" == --laptop ]]; then
         tools/diagnostics ros2/sie_ros2 firmware/esp32/tools vision_core sie
     read -r digest _ < <(sha256sum "$stage/$bundle")
     host="${SIE_PI_SSH_TARGET:-elwis@100.70.100.29}"
+    recorded=-
+    recorded_digest=-
+    if [[ "$suite" == step80-integrated ]]; then
+        recorded="${bundle%.tar.gz}-recorded.json"
+        PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" python3 -m tools.diagnostics.step80_recorded \
+            "${SIE_STEP80_EVIDENCE:-$HOME/SIEE_evidence/sie_exploration.r4F1gY}" "$stage/$recorded"
+        read -r recorded_digest _ < <(sha256sum "$stage/$recorded")
+        scp "$stage/$recorded" "$host:$recorded"
+    fi
     scp "$stage/$bundle" "$host:$bundle"
-    ssh -T "$host" bash -s -- "$bundle" "$digest" "$commit" "$domain" "$suite" <<'REMOTE'
+    ssh -T "$host" bash -s -- "$bundle" "$digest" "$commit" "$domain" "$suite" "$recorded" "$recorded_digest" <<'REMOTE'
 set -e
 printf '%s  %s\n' "$2" "$1" | sha256sum -c --strict
 checkout=$(mktemp -d "$HOME/sie-jazzy-fixture.XXXXXX")
 tar -xzf "$1" -C "$checkout"
+if [[ "$6" != - ]]; then
+    printf '%s  %s\n' "$7" "$6" | sha256sum -c --strict
+    mv -- "$6" "$checkout/recorded-states.json"
+fi
 cd "$checkout"
 SIE_FIXTURE_COMMIT="$3" ROS_DOMAIN_ID="$4" SIE_JAZZY_SUITE="$5" bash tools/diagnostics/step75_5a_tf_audit/verify-goal-recovery-jazzy.sh
 REMOTE
@@ -36,7 +49,7 @@ umask 077
 out=$(mktemp -d "${TMPDIR:-/tmp}/sie-jazzy-goal-recovery.XXXXXX")
 printf 'Evidence: %s\n' "$out"
 export ROS_LOG_DIR="$out/ros"
-export PYTHONPATH="$PWD:$PWD/ros2/sie_ros2${PYTHONPATH:+:$PYTHONPATH}"
+export PYTHONPATH="$PWD:$PWD/ros2/sie_ros2:$PWD/ros2/sie_ros2/test${PYTHONPATH:+:$PYTHONPATH}"
 export SIE_TF_RECEIVER="$out/build/sie_tf_receipts"
 {
     if [[ -n "${SIE_FIXTURE_COMMIT:-}" ]]; then
@@ -54,6 +67,9 @@ cmake --build "$out/build" --target sie_tf_receipts -j2 2>&1 | tee "$out/build.l
 tests=(ros2/sie_ros2/test/{test_step77_jazzy_runtime,test_step77_tf_authority,test_step77_4_motion,test_exploration_mission,test_step78_recovery_policy,test_step76_unified_uart}.py)
 if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80 ]]; then
     tests+=(ros2/sie_ros2/test/test_step80_{experience,lattice}.py)
+elif [[ "${SIE_JAZZY_SUITE:-recovery}" == step80-integrated ]]; then
+    export SIE_STEP80_DDS=1
+    tests+=(ros2/sie_ros2/test/test_step80_{experience,lattice,mock_navigation}.py)
 fi
 /usr/bin/python3 -m pytest -v "${tests[@]}" 2>&1 | tee "$out/test.log"
 if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80 ]]; then
@@ -73,9 +89,53 @@ if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80 ]]; then
         printf '%s\n' 'BLOCKED: Jazzy Smac planner package unavailable.' | tee "$out/lattice-status.txt"
     fi
 fi
+if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80-integrated ]]; then
+    cp -- recorded-states.json "$out/"
+    /usr/bin/python3 -m tools.diagnostics.step80_report "$out" --recorded-only
+    : > "$out/profile-status.txt"
+    for package in nav2-planner nav2-controller nav2-smac-planner \
+        nav2-regulated-pure-pursuit-controller nav2-rotation-shim-controller nav2-mppi-controller; do
+        dpkg-query -W "ros-jazzy-$package" >> "$out/nav2-versions.txt" || true
+    done
+    if share=$(ros2 pkg prefix --share nav2_smac_planner); then
+        primitive="$share/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
+        if printf '%s  %s\n' 105b37351d15e340cc2921fa8878c8ea727a65cd7e89c39c977be0654be3b2a9 "$primitive" \
+                | sha256sum -c --strict | tee "$out/primitive-checksum.txt"; then
+            for profile in rpp shim mppi; do
+                case "$profile" in
+                    rpp) packages=(nav2-planner nav2-controller nav2-smac-planner nav2-regulated-pure-pursuit-controller) ;;
+                    shim) packages=(nav2-planner nav2-controller nav2-smac-planner nav2-regulated-pure-pursuit-controller nav2-rotation-shim-controller) ;;
+                    mppi) packages=(nav2-planner nav2-controller nav2-smac-planner nav2-mppi-controller) ;;
+                esac
+                available=1
+                for package in "${packages[@]}"; do
+                    version=$(dpkg-query -W -f='${Version}' "ros-jazzy-$package" 2>/dev/null || true)
+                    if [[ "$version" != 1.3.14-* && "$version" != 1.3.14 ]]; then
+                        echo "$profile BLOCKED $package version=${version:-missing}" | tee -a "$out/profile-status.txt"
+                        available=0
+                    fi
+                done
+                if [[ "$available" != 1 ]]; then continue; fi
+                if /usr/bin/python3 -m tools.diagnostics.step80_native_probe "$out/$profile" \
+                    --mock-uart --controller "$profile" --primitives "$primitive" \
+                    > "$out/$profile.log" 2>&1; then
+                    echo "$profile CAPTURED" | tee -a "$out/profile-status.txt"
+                else
+                    echo "$profile ERROR see $profile.log" | tee -a "$out/profile-status.txt"
+                fi
+            done
+        else
+            echo "BLOCKED pinned lattice primitive checksum" | tee -a "$out/profile-status.txt"
+        fi
+    else
+        echo "BLOCKED State Lattice package unavailable" | tee -a "$out/profile-status.txt"
+    fi
+    /usr/bin/python3 -m tools.diagnostics.step80_report "$out"
+fi
+
 (
     cd "$out"
-    if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80 ]]; then
+    if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80* ]]; then
         find . -path ./build -prune -o -type f ! -name SHA256SUMS.txt -print0 \
             | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
     else

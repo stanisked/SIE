@@ -30,7 +30,8 @@ from .step77_4_motion import LineCommands, MissionComplete, localization
 
 class ExplorationMission:
     def __init__(self, check, report, *, commands=None, locate=localization, travel_reference=.5,
-                 lookahead=.3, approach_distance=.15, journal=None, footprint=None, capability="navfn"):
+                 lookahead=.3, approach_distance=.15, journal=None, footprint=None, capability="navfn",
+                 verified_strategies=None):
         self.check = check
         self.commands = commands if commands is not None else LineCommands(0)
         self.locate = locate
@@ -39,6 +40,7 @@ class ExplorationMission:
         self.approach_distance = approach_distance
         self.journal = journal
         self.footprint, self.capability = footprint, capability
+        self.verified_strategies = verified_strategies
         self.attempt_index = 0
         self.selected = None
         self.plan = ()
@@ -368,6 +370,8 @@ class ExplorationMission:
                    for p in fact.stopped if p.frame == "odom"]
 
         def option(kind, pose, proxy, usefulness, reverse=False, *, local_probe=False):
+            if self.verified_strategies is not None and kind not in self.verified_strategies:
+                return
             odom_route = [transform(anchor.se2, point) for point in proxy]
             support = departure_context(local, anchor, odom_route, self.footprint, continuity)
             if pose in refused_goals or pose[:2] in blocked_goals:

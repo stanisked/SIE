@@ -1,9 +1,13 @@
 """Isolated native Nav2 comparison. Uses simulated odometry and no device transport."""
 
 import argparse
+from contextlib import ExitStack
 import json
 import math
 import os
+import statistics
+import subprocess
+import sys
 from pathlib import Path
 import time
 
@@ -12,7 +16,7 @@ from action_msgs.msg import GoalStatus
 from geometry_msgs.msg import TransformStamped
 from lifecycle_msgs.msg import State, Transition
 from nav2_msgs.action import ComputePathToPose, FollowPath
-from nav_msgs.msg import OccupancyGrid
+from nav_msgs.msg import OccupancyGrid, Path as RosPath
 import rclpy
 from rclpy.action import ActionClient
 from rclpy.qos import DurabilityPolicy, QoSProfile
@@ -24,7 +28,8 @@ from .step75_6b import diagnostic
 from .step75_6e import controller, synthetic
 from .step76.fixture import geometry_from_checkout
 from .step80_experience import pose_of
-from .step80_lattice import configure
+from .step80_lattice import configure, controller_candidate
+from .step80_maneuvers import explicit_maneuvers, path_intent, wheel_sign_changes
 
 
 def start_server(node, processes, name, package, executable, params, evidence, transitions, remaps=()):
@@ -74,7 +79,12 @@ def run(args):
     if args.primitives:
         pc, cc, primitive_info = configure(pc, cc, args.primitives, grid.resolution, geometry)
         diagnostic.json_file(args.output / "primitives.json", primitive_info)
+    if args.mock_uart:
+        cc = controller_candidate(cc, args.controller)
+    (args.output / "effective_parameters.yaml").write_text(yaml.safe_dump(pc))
+    (args.output / "effective_controller.yaml").write_text(yaml.safe_dump(cc))
     results = []
+    stack = ExitStack()
     transitions = {}
     processes = Processes(args.output)
     rclpy.init(args=[])
@@ -84,12 +94,21 @@ def run(args):
             raise RuntimeError("PROBE_ROS_DOMAIN_NOT_EMPTY")
         node = rclpy.create_node("sie_step80_probe")
         recorder = controller.Recorder(node, args.output)
-        plant = synthetic.Plant(node, recorder, profile["ld19_mount"]["candidate_static_tf"])
-        tf = TransformStamped()
-        tf.header.frame_id, tf.child_frame_id = "map", "odom"
-        tf.header.stamp = node.get_clock().now().to_msg()
-        tf.transform.rotation.w = 1.
-        plant.static.sendTransform(tf)
+        recorder.velocity_topic = controller.VELOCITY
+        mount = profile["ld19_mount"]["candidate_static_tf"]
+        if args.mock_uart:
+            from .step80_mock_navigation import MockNavigation
+
+            mock = MockNavigation(node, recorder, mount, geometry, stack)
+            plant = None
+        else:
+            mock = None
+            plant = synthetic.Plant(node, recorder, mount)
+            tf = TransformStamped()
+            tf.header.frame_id, tf.child_frame_id = "map", "odom"
+            tf.header.stamp = node.get_clock().now().to_msg()
+            tf.transform.rotation.w = 1.
+            plant.static.sendTransform(tf)
         pub = node.create_publisher(OccupancyGrid, "/map", QoSProfile(
             depth=1, durability=DurabilityPolicy.TRANSIENT_LOCAL))
         message = diagnostic.occupancy_message(grid)
@@ -99,8 +118,12 @@ def run(args):
 
         def pump(seconds, ready):
             end = time.monotonic() + seconds
-            while not ready() and time.monotonic() < end:
+            while time.monotonic() < end:
+                if ready():
+                    return True
                 processes.check()
+                if mock is not None:
+                    mock.check()
                 rclpy.spin_once(node, timeout_sec=.02)
             return ready()
 
@@ -110,6 +133,8 @@ def run(args):
         if not pump(10, plan.server_is_ready):
             raise RuntimeError("PROBE_PLANNER_UNAVAILABLE")
         follow = None
+        if mock is not None:
+            mock.place((0., 0., 0.), pump)
         if not args.recorded:
             start_server(node, processes, "controller", "nav2_controller", "controller_server",
                          cc, args.output, transitions.setdefault("controller_server", []),
@@ -122,20 +147,67 @@ def run(args):
             for name, goal in (("forward", [.75, 0., 0.]), ("arc", [.65, .35, math.pi / 4]),
                                ("reverse", [-.65, 0., 0.]), ("pivot", [0., 0., math.pi / 2]),
                                ("unknown", [4.1, 0., 0.]))])
+        if mock is not None and not args.cases:
+            cases.extend({"name": name, "start": path[0], "goal": path[-1], "explicit_path": path}
+                         for name, path in explicit_maneuvers(primitive_info["metadata"]["heading_angles"]).items())
+        readback = diagnostic.verify_parameters(node, pc)
+        if follow is not None:
+            readback.update({name: diagnostic.verify_node_parameters(
+                node, name, dict(controller.flatten(entry["ros__parameters"])))
+                for name, entry in cc.items()})
+        diagnostic.json_file(args.output / "parameter_readback.json", readback)
         for case in cases:
             start, goal = case["start"], case["goal"]
-            plant.x, plant.y, plant.yaw = start
+            recorder.phase = case["name"]
+            if mock is not None:
+                mock.place(start, pump)
+            else:
+                plant.x, plant.y, plant.yaw = start
             recorder.records.clear()
             pump(.3, lambda: False)
             paths = []
             begun = time.monotonic()
-            row = diagnostic.submit(node, plan, start, goal, case["name"], pump=pump,
-                                    on_path=paths.append, live=True)
-            row["planner_wall_seconds"] = time.monotonic() - begun
+            if "explicit_path" in case:
+                path = RosPath()
+                path.header.frame_id = "map"
+                path.header.stamp = node.get_clock().now().to_msg()
+                path.poses = [diagnostic.pose_message(path.header.stamp, item) for item in case["explicit_path"]]
+                paths.append(path)
+                row = dict(kind=case["name"], start=start, goal=goal, path_source="CONTROLLED_SE2_FIXTURE",
+                           explicit_path=case["explicit_path"])
+            else:
+                row = diagnostic.submit(node, plan, start, goal, case["name"], pump=pump,
+                                        on_path=paths.append, live=True)
+                row["path_source"] = "NATIVE_COMPUTE_PATH"
+                row["planner_wall_seconds"] = time.monotonic() - begun
             poses = [pose_of(p.pose) for p in paths[0].poses] if paths else []
             row["swept_collision"] = footprint.sweep(grid, [start, *poses]) if poses else None
-            if (follow is not None and poses and row["swept_collision"] is None
-                    and (row.get("status"), row.get("error_code")) == (GoalStatus.STATUS_SUCCEEDED, 0)):
+            row["path_intent"] = path_intent([start, *poses])
+            executable = ("explicit_path" in case or
+                          (row.get("status"), row.get("error_code")) == (GoalStatus.STATUS_SUCCEEDED, 0))
+            before = costs(processes)
+            if (mock is not None and follow is not None and poses and executable
+                    and row["swept_collision"] is None):
+                begun = time.monotonic()
+                row["mock_execution"] = mock.follow(follow, paths[0], pump)
+                row["execution_wall_seconds"] = time.monotonic() - begun
+                result = row["mock_execution"]
+                if result["settled_pose"] is not None:
+                    pose, stamp = result["settled_pose"]
+                    row.update(simulated_end=pose, settled_pose_stamp_ns=stamp,
+                               simulated_displacement_m=math.dist(start[:2], pose[:2]),
+                               xy_error_m=math.dist(goal[:2], pose[:2]),
+                               yaw_error_rad=math.remainder(pose[2] - goal[2], math.tau))
+                row["accepted_wheel_reversals"] = wheel_sign_changes(result["accepted_targets"])
+                trajectory = [start, *result["observed_map_trajectory"]]
+                row["executed_sweep_first_nonfree"] = footprint.sweep(grid, trajectory)
+                row["simulated_heading_travel_rad"] = sum(
+                    abs(math.remainder(b[2] - a[2], math.tau)) for a, b in zip(trajectory, trajectory[1:]))
+                row["simulated_center_travel_m"] = sum(
+                    math.dist(a[:2], b[:2]) for a, b in zip(trajectory, trajectory[1:]))
+                row["follow"] = result.get("follow_path")
+            elif (mock is None and follow is not None and poses and executable
+                  and row["swept_collision"] is None):
                 request = FollowPath.Goal()
                 request.path = paths[0]
                 request.controller_id = "FollowPath"
@@ -172,22 +244,52 @@ def run(args):
                             signs[index].append(math.copysign(1, value))
                 row["commanded_wheel_reversals"] = [sum(a != b for a, b in zip(wheel, wheel[1:]))
                                                      for wheel in signs]
+            commands = recorder.records
+            intervals_ms = [(b["receipt_monotonic_ns"] - a["receipt_monotonic_ns"]) / 1e6
+                            for a, b in zip(commands, commands[1:])]
+            row["commands"] = len(commands)
+            if intervals_ms:
+                row["command_intervals_ms"] = {
+                    "median": statistics.median(intervals_ms), "max": max(intervals_ms)}
             row["resources"] = costs(processes)
+            row["post_plan_cpu_delta_seconds"] = {
+                name: value["cpu_seconds"] - before[name]["cpu_seconds"]
+                for name, value in row["resources"].items()
+            }
             results.append(row)
             diagnostic.json_file(args.output / "comparison.json", results)
     finally:
         try:
-            if node is not None:
-                for name, history in reversed(list(transitions.items())):
-                    if history and history[-1].get("state") == State.PRIMARY_STATE_ACTIVE:
-                        controller.local_costmap.finalize_costmap(node, history, owner=f"/{name}")
+            stack.close()
         finally:
-            shutdown = processes.stop()
-            if node is not None:
-                node.destroy_node()
-            diagnostic.json_file(args.output / "shutdown.json",
-                                 {"processes": shutdown, "graph": inspect_domain(), "lifecycle": transitions})
-            rclpy.try_shutdown()
+            finish(node, transitions, processes, args.output)
+
+
+def finish(node, transitions, processes, output):
+    try:
+        if node is not None:
+            for name, history in reversed(list(transitions.items())):
+                if history and history[-1].get("state") == State.PRIMARY_STATE_ACTIVE:
+                    controller.local_costmap.finalize_costmap(node, history, owner=f"/{name}")
+    finally:
+        shutdown = processes.stop()
+        if node is not None:
+            node.destroy_node()
+        rclpy.try_shutdown()
+        # A fresh DDS participant observes after the probe's participant exits.
+        observed = subprocess.run(
+            [sys.executable, "-m", "tools.diagnostics.step75_5b_graph_probe"],
+            capture_output=True, text=True, timeout=15, check=False)
+        try:
+            graph = json.loads(observed.stdout)
+        except ValueError:
+            graph = {"result": "UNVERIFIED", "probe_stderr": observed.stderr}
+        diagnostic.json_file(output / "shutdown.json", {
+            "processes": shutdown, "lifecycle": transitions,
+            "servers_exited_cleanly": bool(shutdown) and all(
+                value == {"signals": ["SIGINT"], "exit_code": 0} for value in shutdown.values()),
+            "graph_after_context_shutdown": graph,
+        })
 
 
 def main():
@@ -195,6 +297,8 @@ def main():
     parser.add_argument("output", type=Path)
     parser.add_argument("--primitives", type=Path)
     parser.add_argument("--recorded", type=Path)
+    parser.add_argument("--mock-uart", action="store_true")
+    parser.add_argument("--controller", choices=("rpp", "shim", "mppi"), default="rpp")
     parser.add_argument("--cases", type=Path, help="Common stamped-state XY/yaw start and goal pairs")
     args = parser.parse_args()
     if (os.environ.get("ROS_DISTRO") != "jazzy" or not os.environ.get("ROS_DOMAIN_ID")
@@ -202,6 +306,8 @@ def main():
         parser.error("Use an isolated localhost Jazzy domain")
     if args.recorded and args.cases is None:
         parser.error("Provide recorded start and goal pairs with --cases")
+    if args.mock_uart and (not args.primitives or args.recorded):
+        parser.error("Mock UART requires the lattice profile and the simulated room")
     args.output.mkdir()
     run(args)
 

@@ -1,0 +1,117 @@
+"""A native DDS action/velocity endpoint and the real supervisor on mock wire."""
+
+from contextlib import ExitStack
+import os
+import time
+from threading import Thread
+
+import pytest
+
+from tools.diagnostics.step80_maneuvers import explicit_maneuvers, path_intent
+
+
+def test_controlled_paths_contain_real_cusp_and_rotation():
+    paths = explicit_maneuvers((0., .45, .8, 1.1))
+    assert path_intent(paths["cusp"]) == ["FORWARD", "REVERSE"]
+    assert path_intent(paths["pure_rotation"]) == ["ROTATION"]
+    assert path_intent(paths["embedded_rotation"]) == ["FORWARD", "ROTATION", "FORWARD"]
+
+
+@pytest.mark.parametrize("cusp", [False, True])
+@pytest.mark.skipif(not os.environ.get("SIE_STEP80_DDS"), reason="isolated DDS fixture opt-in")
+def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path, cusp):
+    import rclpy
+    from geometry_msgs.msg import TwistStamped
+    from nav2_msgs.action import FollowPath
+    from nav_msgs.msg import Path
+    from rclpy.action import ActionClient, ActionServer, CancelResponse
+    from rclpy.executors import MultiThreadedExecutor
+    from sie_ros2.wheel_odometry import WheelGeometry
+
+    from tools.diagnostics.step75_6b.diagnostic import pose_message
+    from tools.diagnostics.step75_6e.controller import Recorder, VELOCITY
+    from tools.diagnostics.step80_mock_navigation import MockNavigation
+
+    rclpy.init()
+    mock_node = rclpy.create_node("step80_wire_fixture")
+    controller = rclpy.create_node("controller_server")
+    executor = MultiThreadedExecutor()
+    executor.add_node(controller)
+    thread = Thread(target=executor.spin)
+    pub = controller.create_publisher(TwistStamped, VELOCITY, 10)
+    recorder = Recorder(mock_node, tmp_path)
+    recorder.velocity_topic = VELOCITY
+    mount = dict(translation_xyz_m=(-.225, 0., .43), rpy_rad=(0., 0., 0.))
+    server = None
+
+    def pump(seconds, ready):
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            if ready():
+                return True
+            rclpy.spin_once(mock_node, timeout_sec=.01)
+        return ready()
+
+    try:
+        with ExitStack() as stack:
+            binding = MockNavigation(mock_node, recorder, mount, WheelGeometry(), stack)
+
+            def follow(handle):
+                deadline = time.monotonic() + 6
+                reverse = not cusp
+                while time.monotonic() < deadline:
+                    if handle.is_cancel_requested:
+                        handle.canceled()
+                        return FollowPath.Result()
+                    if binding.odom is not None:
+                        x = binding.odom[0][0]
+                        if x > .03:
+                            reverse = True
+                        if reverse and x < -.025:
+                            handle.succeed()
+                            return FollowPath.Result()
+                    command = TwistStamped()
+                    command.header.frame_id = "base_link"
+                    command.header.stamp = controller.get_clock().now().to_msg()
+                    command.twist.linear.x = -.20 if reverse else .20
+                    pub.publish(command)
+                    time.sleep(.045)
+                handle.abort()
+                return FollowPath.Result()
+
+            server = ActionServer(controller, FollowPath, "/follow_path", execute_callback=follow,
+                                  cancel_callback=lambda _: CancelResponse.ACCEPT)
+            thread.start()
+            binding.place((0., 0., 0.), pump)
+            client = ActionClient(mock_node, FollowPath, "/follow_path")
+            path = Path()
+            path.header.frame_id = "map"
+            path.header.stamp = mock_node.get_clock().now().to_msg()
+            poses = [(0., 0., 0.), (-.25, 0., 0.)]
+            if cusp:
+                poses.insert(1, (.03, 0., 0.))
+            path.poses = [pose_message(path.header.stamp, p) for p in poses]
+            case = binding.follow(client, path, pump)
+            assert case["outcome"] == "FOLLOW_PATH_SUCCEEDED"
+            assert case["follow_path_terminated"] is True
+            assert any(r < 0 and l < 0 for r, l in case["accepted_targets"])
+            assert any(r > 0 and l > 0 for r, l in case["accepted_targets"]) == cusp
+            if cusp:
+                assert len(case["target_epochs"]) == 2
+                assert case["target_epochs"][1] > case["target_epochs"][0]
+                assert case["reversal_rearms"] == 1
+            else:
+                assert case["target_epochs"] == [case["armed_epoch"]]
+                assert case["reversal_rearms"] == 0
+            assert case["post_stop_controller"]["mode"] == "STOPPED"
+            assert case["post_stop_controller"]["epoch"] > case["armed_epoch"]
+            assert case["settled_pose"][0][0] < -.025
+    finally:
+        executor.shutdown()
+        if thread.is_alive():
+            thread.join()
+        if server is not None:
+            server.destroy()
+        controller.destroy_node()
+        mock_node.destroy_node()
+        rclpy.try_shutdown()

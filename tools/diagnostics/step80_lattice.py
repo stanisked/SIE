@@ -55,3 +55,34 @@ def configure(planner, controller, primitive_file, resolution, geometry):
         "rotation_execution": "UNVERIFIED_RPP_REVERSE_PROFILE_HAS_NO_ROTATE_TO_HEADING",
     }
     return planner, controller, readback
+
+
+def controller_candidate(config, name):
+    """Native follower variants for the isolated benchmark only."""
+    from copy import deepcopy
+
+    result = deepcopy(config)
+    params = result["/controller_server"]["ros__parameters"]
+    rpp = params["FollowPath"]
+    if name == "shim":
+        rpp.update(primary_controller=rpp["plugin"],
+                   plugin="nav2_rotation_shim_controller::RotationShimController",
+                   use_path_orientations=True, rotate_to_goal_heading=True,
+                   forward_sampling_distance=rpp["lookahead_dist"])
+    elif name == "mppi":
+        speed = rpp["desired_linear_vel"]
+        params["FollowPath"] = {
+            "plugin": "nav2_mppi_controller::MPPIController",
+            "motion_model": "DiffDrive", "vx_max": speed, "vx_min": -speed,
+            "model_dt": 1. / params["controller_frequency"],
+            "wz_max": rpp["rotate_to_heading_angular_vel"],
+            "enforce_path_inversion": True, "visualize": False,
+            "critics": ["ConstraintCritic", "CostCritic", "GoalCritic", "GoalAngleCritic",
+                        "PathAlignCritic", "PathFollowCritic", "PathAngleCritic"],
+            "CostCritic": {"consider_footprint": True, "trajectory_point_step": 1},
+            "PathAlignCritic": {"use_path_orientations": True},
+            "PathAngleCritic": {"mode": 2},
+        }
+    elif name != "rpp":
+        raise ValueError(f"UNKNOWN_CONTROLLER_CANDIDATE:{name}")
+    return result
