@@ -110,3 +110,97 @@ Checkout-relative graph path
 `../graphify-step81-9779002c8e49/source/graphify-out/graph.json`.
 Extraction reported 21 files with partial syntax extraction. The route
 and execution ownership integration was also checked in source.
+
+## Step 81 native acceptance
+
+Pi evidence `sie-jazzy-goal-recovery.izOvm8` was produced at
+`497629e25b8cf6121ef089e087f338b791b383e5` on Jazzy with Nav2 1.3.14.
+All 37 entries verified. Manifest SHA-256
+`294f5a4ba8931e279ab4b10da944b58c243eb65873423110bdae1852f80dccd3`.
+The run recorded 91 PASS, 4 SKIP, both Nav2 servers exiting on SIGINT
+with code 0 and an empty final DDS graph.
+
+Native RPP drove forward in mock epoch 7 and reversed in epoch 9 after
+STOP at epoch 8. The stopped cusp was 14.33 mm beyond the target with
+stationary encoder feedback. Conditional State 303 reversed 59.99 mm
+along the original 72.37 mm segment, stopped 12.39 mm from the cusp,
+rearmed and moved forward 123.13 mm. It stopped 7.33 mm from the final
+goal. This case started after the heading correction by fixture placement.
+The full route preserved and reported the unsupported 5.93° rotation.
+The State 303 route extract from Ke9vNP was re-created and matched the
+accepted evidence byte for byte.
+
+## Step 81.1 explicit rotation
+
+A rotation is an explicit path part. Translation portions share their
+original transition poses. Enabling `SIE_ROTATION_PRIMITIVES=1` with
+`SIE_MANEUVER_EXECUTION=1` adds Behavior Server with only native Spin.
+Normal NavFn + RPP startup is unchanged. The supervisor selects one
+stamped velocity source and rejects prior commands by source and stamp.
+Spin and FollowPath share claim, arm, STOP, action termination, settle
+and recovery through the existing UnifiedUart owner. There is no separate
+actuator path or new World State writer.
+
+The supervisor derives the signed angle from the current verified pose
+and planned orientation. At State 303 the target is about 0.103506 rad.
+The RPP goal yaw tolerance is 0.15 rad, so passing its goal check could
+skip the rotation. The calibrated encoders resolve about 0.00684 rad
+per paired opposite tick. The Spin completion proof checks direction and
+agreement between map yaw and signed wheel displacement, then bounds
+residual heading error by one tick per wheel. It records lateral and
+longitudinal motion through the stamped poses and wheel displacements.
+Translation drift must remain within the existing 20 mm XY tolerance.
+The stopped pose must still support the departure in the available maps.
+
+Nav2 1.3.14 Spin checks absolute angular progress and may skip its first
+collision prediction loop when the accumulated angle is zero. The
+rotation path therefore requires a full footprint sweep before sending
+the action and after STOP. During Spin, the supervisor also checks the
+remaining sweep against fresh obstacle observations and issues priority
+STOP on loss of required support. Native Spin collision checking stays
+enabled. No map cells are altered.
+[Nav2 1.3.14 Spin source](https://github.com/ros-navigation/navigation2/blob/1.3.14/nav2_behaviors/plugins/spin.cpp)
+
+### Jazzy verification
+
+From the laptop checkout on the published branch, with domain 198 free
+on the Pi and the original Ke9vNP package in its usual evidence location:
+
+```bash
+SIE_PI_SSH_TARGET=elwis@piecake.local bash tools/diagnostics/step75_5a_tf_audit/verify-goal-recovery-jazzy.sh --laptop 198 step81-spin
+```
+
+The launcher checks the staged archive, State 303 extract, primitive and
+Nav2 package versions. It runs only the accepted cusp and the original
+State 303 route from the uncorrected heading. Native planners and actions
+receive mock UART feedback. No physical serial device is opened. The
+probe records applied parameters, Spin and controller velocities, wheel
+signs and epochs, stamped poses, STOP and graph teardown. It fails unless
+both routes complete spatially and the final DDS graph is empty.
+`comparison.json` distinguishes the original map sweep from execution
+in the synthetic room. Use the printed evidence directory and its
+`SHA256SUMS.txt` to verify the result.
+
+Unattended Pi SSH was refused, so the new native Spin outcome is OPEN.
+The local real DDS tests used scripted action servers with mock UART.
+These tests establish execution ownership, stopping on lost spatial
+support and signed rotation proof. They do not measure native Spin
+overshoot or physical traction for the 5.93° turn. The installed
+firmware, traction settings, calibration and hardware were preserved.
+
+### Software baseline and Graphify
+
+Executable commit `e4edc182874d2b8a3767ab70ebc261e734a9b59c`.
+Local Lyrical regression suite: 120 PASS, 4 SKIP in 22.13 s. The skips
+were opt-in historical mission and odometry replays. The new DDS
+regressions confirmed that competing FollowPath velocity is ignored while
+Spin owns the input, signed completion is checked after STOP and lost
+spatial support cancels Spin with STOP. Python compilation, launcher
+syntax and Git diff checks also passed.
+
+Graphify was extracted from a clean Git archive of the executable commit.
+The AST snapshot has 9,862 nodes and 25,882 edges. SHA-256
+`84fbab41d60c5b8540aa1fe919cf92a8afd3ea93c5ef8155f0e3dbe57c613207`.
+Local path `../graphify-step81-spin-e4edc182874d/source/graphify-out/graph.json`.
+Extraction reported 21 files with partial syntax extraction. The existing
+supervisor, UnifiedUart owner and mission paths were checked directly.

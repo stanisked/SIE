@@ -1,5 +1,10 @@
 # AI_CONTEXT.md
 
+## Step 81.1 explicit rotation · 2026-12-05
+
+Native Jazzy Step 81 accepted the forward-to-reverse cusp and the State 303 translation sequence conditional on heading placement. The opt-in Step 81.1 Spin candidate keeps the original heading primitive and uses the existing UnifiedUart owner. Full State 303 with native Spin and physical acceptance remain OPEN. [Evidence and Jazzy command](docs/handoffs/SIE_STEP81_MANEUVER_EXECUTION.md#step-811-explicit-rotation)
+
+
 ## Step 81 maneuver execution · 2026-12-05
 
 Step 80 comparative evidence is preserved. NavFn + RPP stays the working baseline. The opt-in State Lattice + RPP candidate uses existing execution authority at required direction transitions. The State 303 heading correction and native segmented acceptance remain open. [Evidence and Jazzy procedure](docs/handoffs/SIE_STEP81_MANEUVER_EXECUTION.md)
