@@ -156,9 +156,7 @@ def run(args):
         if args.step81_spin:
             from geometry_msgs.msg import TwistStamped
             from . import step81_spin
-            from .step77_4_motion import localization
-            from .step80_experience import cost_grid, relative, transform
-            from .step81_route import departure_hits, rotation_target
+            from .step80_mock_navigation import FixtureDeparture
 
             local_settings = cc[controller.local_costmap.OWNER]["ros__parameters"]
             spin_params = step81_spin.parameters(cc[controller.OWNER]["ros__parameters"], local_settings)
@@ -174,20 +172,7 @@ def run(args):
 
             recorder.subscriptions.append(node.create_subscription(TwistStamped, step81_spin.TOPIC, record_spin, 30))
 
-            def departure(part, expected, stopped_stamp, tolerances):
-                localized = localization(node)
-                if localized is None or mock.map_sample is None or mock.map_sample[2] != localized[1]:
-                    return "MANEUVER_LOCALIZATION_UNAVAILABLE"
-                current = localized[0]
-                if (recorder.stale() or recorder.grid is None
-                        or stopped_stamp is not None and recorder.grid["stamp_ns"] <= stopped_stamp):
-                    return "MANEUVER_OBSERVATION_UNAVAILABLE"
-                local = cost_grid(recorder.grid)
-                odom = transform(mock.map_sample[0], relative(mock.map_sample[1], current))
-                points = ([rotation_target(current, part)] if part.direction == "ROTATION"
-                          else [pose_of(p.pose) for p in part.path.poses])
-                hits = departure_hits(footprint, grid, local, current, odom, points)
-                return "MANEUVER_DEPARTURE_BLOCKED" if any(hits.values()) else None
+            departure = FixtureDeparture(mock, footprint, grid)
 
         cases = (json.loads(args.cases.read_text()) if args.cases else [
             {"name": name, "start": [0., 0., 0.], "goal": goal}

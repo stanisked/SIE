@@ -1,6 +1,6 @@
 """Isolated native navigation binding backed by the existing CRC mock ESP32."""
 
-from dataclasses import asdict, is_dataclass
+from dataclasses import asdict, dataclass, is_dataclass
 import math
 import statistics
 import time
@@ -21,7 +21,11 @@ from .step76.execution import MAX_AGE_NS
 from .step76.nav2 import Nav2UnifiedUart, UartWorker
 from .step77_4_motion import execute_follow_path, settle
 from .step80_experience import relative, transform
-from .step75_6b.recorded_grid import planar_yaw
+from .step75_6b.recorded_grid import Footprint, planar_yaw
+from .step76.nav2 import endpoint_owner
+from .step76.unified_uart import TARGET_LIMIT
+from .step80_experience import cost_grid, pose_of
+from .step81_route import departure_hits, rotation_target
 
 
 class InvalidFixture(RuntimeError):
@@ -31,6 +35,148 @@ class InvalidFixture(RuntimeError):
 def agrees(a, b):
     return math.dist(a[:2], b[:2]) <= 1e-6 and abs(math.remainder(a[2] - b[2], math.tau)) <= 1e-6
 
+
+
+@dataclass(frozen=True)
+class EncoderPose:
+    odom: tuple
+    stamp: int
+    wire_start: int
+    receipt: int
+    continuity: int
+
+
+@dataclass(frozen=True)
+class SpatialSnapshot:
+    encoder: EncoderPose
+    mapped: tuple
+    placement: int
+
+
+def tf_pose(buffer, frame, stamp):
+    row = buffer.lookup_transform(frame, "base_link", stamp)
+    translation, rotation = row.transform.translation, row.transform.rotation
+    return (translation.x, translation.y, planar_yaw((rotation.x, rotation.y, rotation.z, rotation.w)))
+
+
+class FixtureDeparture:
+    """Check current grids using an immutable, fresh synthetic SE(2) snapshot."""
+
+    def __init__(self, mock, footprint, grid):
+        self.mock = mock
+        self.footprint = footprint
+        self.grid = grid
+        self.snapshot = None
+        self.invalidated_through = 0
+        self.previous = None
+
+    def record(self, detail, refusal, **fields):
+        key = self.mock.recorder.phase, detail, refusal
+        if key != self.previous:
+            self.mock.recorder.write("spatial_snapshot.jsonl",
+                                     dict(scenario=key[0], detail=detail, refusal=refusal, **fields))
+            self.previous = key
+        return refusal
+
+    def invalidate(self, stamp=0):
+        if self.snapshot is not None:
+            stamp = max(stamp, self.snapshot.encoder.stamp)
+        self.snapshot = None
+        self.invalidated_through = max(self.invalidated_through, stamp)
+
+    @staticmethod
+    def fresh(now, stamp):
+        return 0 <= now - stamp < MAX_AGE_NS
+
+    def __call__(self, part, expected, stopped_stamp, tolerances):
+        mock = self.mock
+        latest = mock.encoder
+        now = mock.worker.now()
+        ros_now = mock.node.get_clock().now().nanoseconds
+        refuse = "MANEUVER_LOCALIZATION_UNAVAILABLE"
+        if (latest is None or mock.worker.failure is not None
+                or not self.fresh(now, latest.receipt) or not self.fresh(ros_now, latest.stamp)):
+            self.invalidate(latest.stamp if latest is not None else 0)
+            return self.record("ENCODER_FEEDBACK_INVALID", refuse,
+                               encoder_stamp_ns=latest.stamp if latest is not None else None)
+        if not mock.localization_authority():
+            self.invalidate(latest.stamp)
+            return self.record("LOCALIZATION_AUTHORITY_LOST", refuse)
+
+        def current_placement(snapshot):
+            return (snapshot is not None and snapshot.placement == mock.placement
+                    and snapshot.encoder.continuity == latest.continuity)
+
+        if not current_placement(self.snapshot):
+            self.snapshot = None
+        candidate = mock.map_sample
+        detail = "SNAPSHOT_TIMESTAMP_MISMATCH"
+        if current_placement(candidate):
+            observed = candidate.encoder
+            if (self.invalidated_through < observed.stamp <= latest.stamp
+                    and (self.snapshot is None or self.snapshot.encoder.stamp <= observed.stamp)
+                    and self.fresh(now, observed.receipt) and self.fresh(ros_now, observed.stamp)):
+                at = Time(nanoseconds=observed.stamp)
+                try:
+                    mapped = tf_pose(mock.node.tf_buffer, "map", at)
+                    odom = tf_pose(mock.node.tf_buffer, "odom", at)
+                except TransformException:
+                    detail = "TF_UNAVAILABLE"
+                else:
+                    if not (agrees(candidate.mapped, mapped) and agrees(observed.odom, odom)):
+                        self.invalidate(latest.stamp)
+                        return self.record("LOCALIZATION_AUTHORITY_INCONSISTENT", refuse,
+                                           encoder_stamp_ns=latest.stamp, map_sample_stamp_ns=observed.stamp)
+                    self.snapshot = candidate
+                    if observed == latest:
+                        detail = "COHERENT"
+        snapshot = self.snapshot
+        fields = dict(encoder_stamp_ns=latest.stamp, snapshot_stamp_ns=snapshot.encoder.stamp if snapshot else None,
+                      map_sample_stamp_ns=candidate.encoder.stamp if candidate else None,
+                      localization_state=detail)
+        if snapshot is None:
+            return self.record(detail, refuse, **fields)
+        if (not self.fresh(now, snapshot.encoder.receipt)
+                or not self.fresh(ros_now, snapshot.encoder.stamp)):
+            self.snapshot = None
+            return self.record("SNAPSHOT_EXPIRED", refuse, **fields)
+
+        rotating = part.direction == "ROTATION"
+        if (snapshot.encoder != latest and not (rotating and expected is None)
+                or stopped_stamp is not None and snapshot.encoder.stamp < stopped_stamp):
+            return self.record(detail, refuse, **fields)
+        recorder = mock.recorder
+        if (recorder.stale() or recorder.grid is None or recorder.grid["frame"] != "odom"
+                or stopped_stamp is not None and recorder.grid["stamp_ns"] <= stopped_stamp):
+            return self.record("OBSTACLE_OBSERVATION_UNAVAILABLE", "MANEUVER_OBSERVATION_UNAVAILABLE", **fields)
+
+        body = self.footprint
+        current = snapshot.mapped
+        if rotating and expected is None:
+            # ClockedDevice integrates signed wheel targets, bounded by the
+            # existing UART target cap. Start at the wire request (before
+            # capture), and include one tick per wheel for quantization.
+            elapsed = (now - snapshot.encoder.wire_start) / 1e9
+            tick_bound = TARGET_LIMIT * elapsed + 1
+            total_travel = sum(mock.geometry.wheel_displacements(tick_bound, tick_bound))
+            margin = total_travel / 2 + body.radius * total_travel / mock.geometry.track_width_m
+            body = Footprint([(x + math.copysign(margin, x), y + math.copysign(margin, y))
+                              for x, y in body.polygon])
+            fields["motion_margin_m"] = margin
+        points = ([rotation_target(current, part)] if rotating else [pose_of(p.pose) for p in part.path.poses])
+        hits = departure_hits(body, self.grid, cost_grid(recorder.grid), current, snapshot.encoder.odom, points)
+        if any(hits.values()):
+            return self.record("SPATIAL_DEPARTURE_BLOCKED", "MANEUVER_DEPARTURE_BLOCKED", hits=hits, **fields)
+        # The worker may invalidate feedback while the sweep is computed.
+        feedback = mock.encoder
+        if (feedback is None or feedback.continuity != latest.continuity
+                or mock.worker.failure is not None or not self.fresh(mock.worker.now(), feedback.receipt)):
+            self.invalidate(feedback.stamp if feedback is not None else latest.stamp)
+            return self.record("ENCODER_FEEDBACK_INVALID", refuse, **fields)
+        if not self.fresh(mock.worker.now(), snapshot.encoder.receipt):
+            self.snapshot = None
+            return self.record("SNAPSHOT_EXPIRED", refuse, **fields)
+        return self.record(detail, None, **fields)
 
 def device_for_fixture():
     # The committed fixture is supplied on PYTHONPATH by the Jazzy launcher.
@@ -70,10 +216,12 @@ class MockNavigation:
         self.recorder = recorder
         self.mount = mount["translation_xyz_m"]
         self.geometry = geometry
-        self.odom = None
+        self.encoder = None
+        self.encoder_continuity = 0
         self.map_from_odom = (0., 0., 0.)
         self.last_scan_stamp = None
         self.placement_stamp = None
+        self.placement = 0
         self.map_sample = None
         self.events = []
         self.trajectory = []
@@ -105,16 +253,34 @@ class MockNavigation:
         stack.callback(self.worker.cleanup)
         self.boot = self.worker.initialize()
 
+    @property
+    def odom(self):
+        sample = self.encoder
+        return (sample.odom, sample.stamp) if sample is not None else None
+
+    def localization_authority(self):
+        owner = self.node.get_fully_qualified_name()
+        # The fixture owns both dynamic broadcasters on the same node.
+        local_tf = [ep for ep in self.node.get_publishers_info_by_topic("/tf")
+                    if endpoint_owner(ep) == owner and ep.topic_type == "tf2_msgs/msg/TFMessage"]
+        return not self.failure and len(local_tf) == 2 and not self.binding.odom_contested()
+
     def on_attempt(self, row):
         self.recorder.write("uart_attempts.jsonl", {"scenario": self.recorder.phase, **row})
 
     def on_event(self, event, **items):
         if event == "sample":
             estimate = items["update"].estimate
-            self.node.last_encoder_stamp = items["attempt"].ros_receipt_ns if estimate else None
-            if estimate:
+            attempt = items["attempt"]
+            if estimate is None:
+                self.encoder_continuity += 1
+                self.encoder = None
+                self.node.last_encoder_stamp = None
+            else:
                 pose = estimate.pose
-                self.odom = ((pose.x, pose.y, pose.yaw), self.node.last_encoder_stamp)
+                self.encoder = EncoderPose((pose.x, pose.y, pose.yaw), attempt.ros_receipt_ns,
+                                           attempt.started_ns, attempt.received_ns, self.encoder_continuity)
+                self.node.last_encoder_stamp = self.encoder.stamp
         elif event == "nav2_velocity_not_offered":
             self.node.last_disarmed_velocity = items["source"]
         elif event == "nav2_integration_refused":
@@ -143,6 +309,7 @@ class MockNavigation:
         current, stamp = self.odom
         self.map_from_odom = transform(pose, relative(current, (0., 0., 0.)))
         self.placement_stamp = stamp
+        self.placement += 1
         self.map_sample = None
 
     def spatial_proof(self, pump, *, start=None):
@@ -153,22 +320,19 @@ class MockNavigation:
             sample = self.map_sample
             if sample is None or self.placement_stamp is None:
                 return False
-            odom, mapped, stamp = sample
+            odom, mapped, stamp = sample.encoder.odom, sample.mapped, sample.encoder.stamp
+            if self.encoder is None or sample.encoder.continuity != self.encoder.continuity:
+                return False
             age = self.node.get_clock().now().nanoseconds - stamp
             if not self.worker.quiet_feedback() or not 0 <= age < MAX_AGE_NS:
                 return False
             at = Time(nanoseconds=stamp)
 
-            def pose(buffer, frame, when):
-                row = buffer.lookup_transform(frame, "base_link", when)
-                t, q = row.transform.translation, row.transform.rotation
-                return (t.x, t.y, planar_yaw((q.x, q.y, q.z, q.w)))
-
             try:
-                tf_odom = pose(self.node.tf_buffer, "odom", at)
-                tf_map = pose(self.node.tf_buffer, "map", at)
-                observed = pose(self.pose_buffer, "map", at)
-                latest = pose(self.pose_buffer, "map", Time())
+                tf_odom = tf_pose(self.node.tf_buffer, "odom", at)
+                tf_map = tf_pose(self.node.tf_buffer, "map", at)
+                observed = tf_pose(self.pose_buffer, "map", at)
+                latest = tf_pose(self.pose_buffer, "map", Time())
             except TransformException:
                 return False
             if not (agrees(odom, tf_odom) and all(agrees(mapped, x) for x in (tf_map, observed, latest))
@@ -195,11 +359,11 @@ class MockNavigation:
             raise InvalidFixture("MOCK_STARTUP_SCAN_TF_CHAIN_UNAVAILABLE")
 
     def publish_scan(self):
-        sample = self.odom
-        if (sample is None or (self.placement_stamp is not None and sample[1] <= self.placement_stamp)
-                or sample[1] == self.last_scan_stamp):
+        sample = self.encoder
+        if (sample is None or (self.placement_stamp is not None and sample.stamp <= self.placement_stamp)
+                or sample.stamp == self.last_scan_stamp):
             return
-        odom, stamp = sample
+        odom, stamp = sample.odom, sample.stamp
         pose = transform(self.map_from_odom, odom)
         at = Time(nanoseconds=stamp)
         if self.placement_stamp is not None:
@@ -207,7 +371,7 @@ class MockNavigation:
             edge.header.stamp = at.to_msg()
             self.dynamic.sendTransform(edge)
         self.scan.publish(room_scan(at, pose, self.mount))
-        self.map_sample = (odom, pose, stamp)
+        self.map_sample = SpatialSnapshot(sample, pose, self.placement)
         self.trajectory.append(pose)
         self.recorder.write("synthetic_pose.jsonl", dict(stamp_ns=stamp, map_pose=pose, odom_pose=odom))
         self.last_scan_stamp = stamp

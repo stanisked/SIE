@@ -184,8 +184,9 @@ def test_spin_dds_shares_uart_and_checks_live_sweep(tmp_path, blocked):
     from rclpy.callback_groups import ReentrantCallbackGroup
     from rclpy.executors import MultiThreadedExecutor
     from sie_ros2.wheel_odometry import WheelGeometry
+    from tools.diagnostics.step75_6b.recorded_grid import Footprint, Grid
     from tools.diagnostics.step75_6e.controller import Recorder, VELOCITY
-    from tools.diagnostics.step80_mock_navigation import MockNavigation
+    from tools.diagnostics.step80_mock_navigation import FixtureDeparture, MockNavigation
     from tools.diagnostics.step81_spin import ACTION, TOPIC, NativeRotation
 
     rclpy.init()
@@ -246,15 +247,42 @@ def test_spin_dds_shares_uart_and_checks_live_sweep(tmp_path, blocked):
             mock.place((0., 0., 0.), pump)
             rotation = NativeRotation(node, mock.binding, geometry)
 
+            assert pump(2., mock.localization_authority)
+            origin = dict(position_m=(-2., -2., 0.), orientation_xyzw=(0., 0., 0., 1.))
+            room = dict(width=80, height=80, resolution_m=.05)
+            grid = Grid(dict(**room, frame="map", header_stamp_ns=1, origin=origin, data=[0] * 6400))
+            recorder.grid = dict(**room, frame="odom", origin_m=origin["position_m"],
+                                 orientation_xyzw=origin["orientation_xyzw"], data=[0] * 6400)
+            recorder.stale = lambda: []  # Synthetic costmap input for this DDS action test.
+            monitor = FixtureDeparture(mock, Footprint([(-.2, -.15), (.2, -.15), (.2, .15), (-.2, .15)]), grid)
+            injected = False
+
             def departure(part, expected, stamp, tolerances):
-                if blocked and any(row["event"] == "target_delivered" for row in mock.events):
-                    return "MANEUVER_DEPARTURE_BLOCKED"
-                return None
+                nonlocal injected
+                recorder.grid["stamp_ns"] = node.get_clock().now().nanoseconds
+                if not injected and any(row["event"] == "target_delivered" for row in mock.events):
+                    if blocked:
+                        recorder.grid["data"][40 * 80 + 40] = 254
+                    # Hold the newer map sample out of the callback for one
+                    # check after a real accepted Spin CVEL.
+                    pending, mock.map_sample = mock.map_sample, None
+                    try:
+                        result = monitor(part, expected, stamp, tolerances)
+                        assert monitor.snapshot is not None
+                        injected = True
+                        return result
+                    finally:
+                        mock.map_sample = pending
+                return monitor(part, expected, stamp, tolerances)
 
             result = mock.follow(None, path([(0., 0., .1035)]), pump, start=(0., 0., 0.),
                                  maneuver_config=(.02, .15), rotation=rotation, departure=departure)
             expected = "MANEUVER_DEPARTURE_BLOCKED" if blocked else "FOLLOW_PATH_SUCCEEDED"
-            assert result["outcome"] == expected
+            assert injected
+            assert result["outcome"] == expected, result
+            checked = [json.loads(line) for line in (tmp_path / "spatial_snapshot.jsonl").read_text().splitlines()]
+            assert any(row.get("localization_state") == "SNAPSHOT_TIMESTAMP_MISMATCH"
+                       and row["refusal"] == (expected if blocked else None) for row in checked)
             assert result["follow_path_terminated"]
             assert result["post_stop_controller"]["mode"] == "STOPPED"
             assert result["accepted_targets"]
@@ -270,3 +298,141 @@ def test_spin_dds_shares_uart_and_checks_live_sweep(tmp_path, blocked):
         other.destroy_node()
         node.destroy_node()
         rclpy.try_shutdown()
+
+
+@pytest.fixture
+def temporal_departure(monkeypatch):
+    from dataclasses import replace
+    from sie_ros2.wheel_odometry import WheelGeometry
+    from tf2_ros import TransformException
+    from tools.diagnostics import step80_mock_navigation as fixture
+    from tools.diagnostics.step75_6b.recorded_grid import Footprint, Grid
+    from tools.diagnostics.step76.execution import MAX_AGE_NS
+
+    now = SimpleNamespace(ros=1_000_000_000, mono=2_000_000_000)
+    initial = fixture.EncoderPose((0., 0., 0.), now.ros - 20_000_000,
+                                  now.mono - 50_000_000, now.mono - 20_000_000, 1)
+    raw = dict(frame="odom", stamp_ns=now.ros, width=80, height=80, resolution_m=.05,
+               origin_m=(-2., -2., 0.), orientation_xyzw=(0., 0., 0., 1.), data=[0] * 6400)
+    grid = Grid(dict(frame="map", header_stamp_ns=1, width=80, height=80, resolution_m=.05,
+                     origin=dict(position_m=(-2., -2., 0.), orientation_xyzw=(0., 0., 0., 1.)),
+                     data=[0] * 6400))
+    journal = []
+    node = SimpleNamespace(get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=now.ros)),
+                           tf_buffer=object())
+    recorder = SimpleNamespace(phase="rotation", grid=raw, stale=lambda: [],
+                               write=lambda name, row: journal.append((name, row)))
+    mock = SimpleNamespace(node=node, worker=SimpleNamespace(now=lambda: now.mono, failure=None),
+                           placement=1, encoder=initial, map_sample=fixture.SpatialSnapshot(initial, initial.odom, 1),
+                           recorder=recorder, localization_authority=lambda: True, geometry=WheelGeometry())
+    available = {initial.stamp: initial.odom}
+
+    def tf_pose(_, frame, when):
+        if when.nanoseconds not in available:
+            raise TransformException("not received yet")
+        return available[when.nanoseconds]
+
+    monkeypatch.setattr(fixture, "tf_pose", tf_pose)
+    monitor = fixture.FixtureDeparture(mock, Footprint([(-.2, -.15), (.2, -.15), (.2, .15), (-.2, .15)]), grid)
+    part, = segments(path([(0., 0., .1035064)]), (0., 0., 0.), allow_rotation=True)
+
+    def advance(ns=110_000_000, *, matching_map=False, tf=False, continuity=1):
+        now.ros += ns
+        now.mono += ns
+        mock.encoder = replace(initial, odom=(0., 0., .02736985), stamp=now.ros - 1_000_000,
+                               wire_start=now.mono - 36_000_000, receipt=now.mono - 1_000_000,
+                               continuity=continuity)
+        if matching_map:
+            mock.map_sample = fixture.SpatialSnapshot(mock.encoder, mock.encoder.odom, mock.placement)
+        if tf:
+            available[mock.encoder.stamp] = mock.encoder.odom
+
+    return SimpleNamespace(mock=mock, journal=journal, initial=initial, advance=advance,
+                           monitor=monitor, check=lambda: monitor(part, None, None, (.02, .15)),
+                           valid_age=MAX_AGE_NS)
+
+
+def test_spin_uses_previous_coherent_stamp_until_new_tf_arrives(temporal_departure):
+    f = temporal_departure
+    assert f.check() is None
+    f.advance()
+    assert f.check() is None
+    row = f.journal[-1][1]
+    assert row["detail"] == "SNAPSHOT_TIMESTAMP_MISMATCH"
+    assert row["snapshot_stamp_ns"] == f.initial.stamp
+    assert row["motion_margin_m"] > f.journal[0][1]["motion_margin_m"]
+    f.advance(0, matching_map=True)
+    assert f.check() is None
+    assert f.journal[-1][1]["detail"] == "TF_UNAVAILABLE"
+    assert f.monitor.snapshot.encoder.stamp == f.initial.stamp
+    f.advance(0, matching_map=True, tf=True)
+    assert f.check() is None
+    assert f.monitor.snapshot.encoder == f.mock.encoder
+    assert f.journal[-1][1]["detail"] == "COHERENT"
+
+
+def test_spin_refuses_expired_snapshot_even_with_fresh_encoders(temporal_departure):
+    f = temporal_departure
+    assert f.check() is None
+    f.advance(f.valid_age)
+    assert f.check() == "MANEUVER_LOCALIZATION_UNAVAILABLE"
+    assert f.journal[-1][1]["detail"] == "SNAPSHOT_EXPIRED"
+    assert f.monitor.snapshot is None
+
+
+@pytest.mark.parametrize(("change", "detail"), [
+    ("feedback", "ENCODER_FEEDBACK_INVALID"), ("worker", "ENCODER_FEEDBACK_INVALID"),
+    ("authority", "LOCALIZATION_AUTHORITY_LOST"), ("placement", "SNAPSHOT_TIMESTAMP_MISMATCH"),
+    ("continuity", "SNAPSHOT_TIMESTAMP_MISMATCH"),
+])
+def test_spin_invalidates_previous_snapshot(temporal_departure, change, detail):
+    f = temporal_departure
+    assert f.check() is None
+    if change == "feedback":
+        f.mock.encoder = None
+    elif change == "worker":
+        f.mock.worker.failure = OSError("feedback lost")
+    elif change == "authority":
+        f.mock.localization_authority = lambda: False
+    elif change == "placement":
+        f.mock.placement += 1
+    else:
+        f.advance(continuity=2)
+    assert f.check() == "MANEUVER_LOCALIZATION_UNAVAILABLE"
+    assert f.monitor.snapshot is None
+    assert f.journal[-1][1]["detail"] == detail
+
+
+def test_spin_stops_for_new_obstacle_inside_motion_bound(temporal_departure):
+    f = temporal_departure
+    assert f.check() is None
+    f.advance()
+    assert f.check() is None
+    grid = f.mock.recorder.grid
+    # The cell at x=[.30,.35] is outside the uninflated rotation, but
+    # inside the envelope while the newer encoder pose is incomplete.
+    grid["data"][40 * grid["width"] + 46] = 254
+    assert f.check() == "MANEUVER_DEPARTURE_BLOCKED"
+    row = f.journal[-1][1]
+    assert row["detail"] == "SPATIAL_DEPARTURE_BLOCKED"
+    assert row["hits"]["local"]["occupancy"] == 254
+
+
+def test_reacquired_authority_requires_a_new_coherent_snapshot(temporal_departure):
+    f = temporal_departure
+    assert f.check() is None
+    f.mock.localization_authority = lambda: False
+    assert f.check() == "MANEUVER_LOCALIZATION_UNAVAILABLE"
+    f.mock.localization_authority = lambda: True
+    assert f.check() == "MANEUVER_LOCALIZATION_UNAVAILABLE"
+    f.advance(matching_map=True, tf=True)
+    assert f.check() is None
+
+
+def test_previous_complete_pair_can_be_certified_after_the_next_encoder_receipt(temporal_departure):
+    f = temporal_departure
+    f.advance()
+    assert f.monitor.snapshot is None
+    assert f.check() is None
+    assert f.monitor.snapshot.encoder == f.initial
+    assert f.journal[-1][1]["detail"] == "SNAPSHOT_TIMESTAMP_MISMATCH"
