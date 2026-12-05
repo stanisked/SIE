@@ -241,6 +241,7 @@ class Nav2UnifiedUart:
         self.command_topic = node.resolve_topic_name(command_topic)
         self.velocity_source = (self.command_topic, controller)
         self.velocity_source_after_ns = None
+        self.continuation_sign = None
         if node.get_publishers_info_by_topic(self.odom_topic):
             raise RuntimeError("NAV2_ODOMETRY_ALREADY_OWNED")
         # /tf is shared with SLAM Toolbox. This owner only publishes
@@ -329,7 +330,9 @@ class Nav2UnifiedUart:
                 and received_ns - age_ns < self.owner.armed_at):
             self.owner.emit("nav2_velocity_before_arm", source=velocity)
             return
-        if not self.owner.offer(velocity, enforce_arm_stamp=True):
+        sign = self.continuation_sign
+        options = {} if sign is None else {"continuation_sign": sign}
+        if not self.owner.offer(velocity, enforce_arm_stamp=True, **options):
             self.owner.emit("nav2_velocity_not_offered", source=velocity)
 
     def publish(self, estimate, stamp):

@@ -87,6 +87,10 @@ elif [[ "${SIE_JAZZY_SUITE:-recovery}" == step81* ]]; then
     tests+=(ros2/sie_ros2/test/test_step81_route.py ros2/sie_ros2/test/test_step80_mock_navigation.py)
 fi
 /usr/bin/python3 -m pytest -v "${tests[@]}" 2>&1 | tee "$out/test.log"
+if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81-spin ]]; then
+    # The inventory test needs a fresh process without prior in-process DDS fixtures.
+    /usr/bin/python3 -m pytest -v ros2/sie_ros2/test/test_step81_teardown.py 2>&1 | tee "$out/teardown-test.log"
+fi
 if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80 ]]; then
     dpkg-query -W ros-jazzy-nav2-{planner,controller,navfn-planner,regulated-pure-pursuit-controller,smac-planner} \
         > "$out/nav2-versions.txt" || true
@@ -171,6 +175,7 @@ fi
 if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81* ]]; then
     cp -- state303-route.json "$out/"
     rc=0
+    teardown_rc=4
     dpkg-query -W ros-jazzy-nav2-{smac-planner,planner,controller,regulated-pure-pursuit-controller} \
         > "$out/nav2-versions.txt" || rc=1
     extra=()
@@ -189,6 +194,16 @@ if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81* ]]; then
             /usr/bin/python3 -m tools.diagnostics.step80_native_probe "$out/rpp" \
                 --mock-uart --primitives "$primitive" --step81-route "$out/state303-route.json" "${extra[@]}" \
                 > "$out/rpp.log" 2>&1 || rc=$?
+            if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81-spin ]]; then
+                # The foreground probe has exited. Use a new participant
+                # and the unchanged foreign-node inventory.
+                if /usr/bin/python3 -m tools.diagnostics.step75_5b_graph_probe \
+                    > "$out/graph_after_probe_exit.json" 2> "$out/graph_after_probe_exit.log" \
+                    && /usr/bin/python3 -c 'import json, sys; report = json.load(open(sys.argv[1])); sys.exit(report.get("servers_exited_cleanly") is not True or report["lifecycle_error"] is not None)' \
+                    "$out/rpp/shutdown.json"; then
+                    teardown_rc=0
+                fi
+            fi
         else
             rc=1
         fi
@@ -197,6 +212,11 @@ if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81* ]]; then
     fi
     printf '%s\n' "$rc" > "$out/step81-probe-exit.txt"
     printf 'Step 81 probe exit %s. See rpp/comparison.json for maneuver outcomes.\n' "$rc" | tee "$out/profile-status.txt"
+    if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81-spin ]]; then
+        printf '%s\n' "$teardown_rc" > "$out/step81-teardown-exit.txt"
+        printf 'Step 81 teardown exit %s. See graph_after_probe_exit.json and rpp/shutdown.json.\n' \
+            "$teardown_rc" | tee -a "$out/profile-status.txt"
+    fi
 fi
 
 (
@@ -211,5 +231,8 @@ fi
 )
 
 if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81-spin ]]; then
-    exit "$rc"
+    if [[ "$rc" != 0 ]]; then
+        exit "$rc"
+    fi
+    exit "$teardown_rc"
 fi

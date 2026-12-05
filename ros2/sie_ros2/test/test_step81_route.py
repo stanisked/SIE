@@ -54,7 +54,7 @@ def test_preserves_initial_and_embedded_rotation_as_explicit_refusal(rotation):
 def test_never_continues_on_action_success_alone(stop, pose, expected):
     calls = []
     parts = segments(path([(0., 0., 0.), (.45, 0., 0.), (-.15, 0., 0.)]), (0., 0., 0.))
-    def move(part, _, start):
+    def move(part, _, start, continuation):
         calls.append(part.direction)
         return "FOLLOW_PATH_SUCCEEDED", dict(follow_path_terminated=True, priority_stop_verified=stop)
     def observe():
@@ -128,59 +128,117 @@ def test_explicit_rotation_preserves_order_and_original_segment_endpoints():
         source.poses[:1], source.poses[:2], source.poses[1:3], source.poses[2:4], source.poses[3:]]
 
 
-@pytest.mark.parametrize(("yaw", "ticks", "drift", "completed"), [
-    (.1035, (15, -15), 0., True),
-    (-.1035, (-15, 15), 0., False),
-    (.1035, (0, 0), 0., False),
-    (.072, (10, -10), 0., False),
-    (.158, (23, -23), 0., False),
-    (.1035, (15, -15), .03, False),
+@pytest.mark.parametrize(("yaw", "ticks", "valid"), [
+    (.1035, (15, -15), True),
+    (-.1035, (-15, 15), False),
+    (.1035, (0, 0), False),
+    (.1035, (10, -10), False),
+    (.14369171302478606, (21, -21), True),
 ])
-def test_rotation_has_signed_encoder_and_pose_proof(yaw, ticks, drift, completed):
+def test_rotation_has_signed_encoder_and_pose_proof(yaw, ticks, valid):
     from sie_ros2.wheel_odometry import WheelGeometry
-    from tools.diagnostics.step81_route import rotation_completion
+    from tools.diagnostics.step81_route import rotation_measurement
 
-    ok, proof = rotation_completion((0., 0., 0.), (drift, 0., yaw), .1035, ticks, WheelGeometry(), .02)
-    assert ok == completed
+    ok, proof = rotation_measurement((0., 0., 0.), (0., 0., yaw), .1035, ticks, WheelGeometry())
+    assert ok == valid
     assert proof["heading_error_rad"] == pytest.approx(yaw - .1035)
 
 
-def test_next_departure_uses_actual_stopped_rotation_pose():
+@pytest.mark.parametrize(("cell", "stopped_yaw", "expected"), [
+    (0, .14369171302478606, "FOLLOW_PATH_SUCCEEDED"),
+    (254, .14369171302478606, "MANEUVER_DEPARTURE_BLOCKED"),
+    (255, .14369171302478606, "MANEUVER_DEPARTURE_BLOCKED"),
+    (0, 2., "MANEUVER_CONTINUATION_WRONG_DIRECTION"),
+])
+def test_state303_overshoot_checks_actual_departure_before_submitting_next_action(cell, stopped_yaw, expected):
     from sie_ros2.wheel_odometry import WheelGeometry
+    from tools.diagnostics.step75_6b.recorded_grid import Footprint, Grid
+    from tools.diagnostics.step81_route import departure_hits, rotation_target
+    from tools.diagnostics.step80_experience import cost_grid, pose_of
 
     start = (0., 0., 0.)
-    stopped = (.001, .002, .109)
-    parts = segments(path([(0., 0., .1035), (-.072, -.007, .1035), (.14, .014, .1)]),
-                     start, allow_rotation=True)
-    calls = []
+    stopped = (-.000045461, -.000003272, stopped_yaw)
+    yaw = .10350640015445553
+    # The original State 303 direction changes and settled yaw from 7u6g33.
+    points = [(0., 0., yaw), (-.07222957, -.00457719, yaw),
+              (-.05271243, -.00626159, -.21824424), (.01931738, -.01331352, -.21824424),
+              (.06928644, -.02154925, -.21824424)]
+    source = path(points)
+    parts = segments(source, start, allow_rotation=True)
+    geometry = WheelGeometry()
+    ticks = (21, -21) if stopped_yaw < 1 else (292, -292)
+    body = Footprint([(-.2, -.15), (.2, -.15), (.2, .15), (-.2, .15)])
+    shape = dict(width=80, height=80, resolution_m=.025)
+    origin = dict(position_m=(-1., -1., 0.), orientation_xyzw=(0., 0., 0., 1.))
+    grid = Grid(dict(**shape, frame="map", header_stamp_ns=1, origin=origin, data=[0] * 6400))
+    data = [0] * 6400
+    data[40 * 80 + 29] = cell  # x=[-.275,-.25], reached on the rear departure only.
+    local = cost_grid(dict(**shape, frame="odom", stamp_ns=1, origin_m=origin["position_m"],
+                           orientation_xyzw=origin["orientation_xyzw"], data=data))
+    states = iter(((stopped, 23), (points[1], 29), (points[-1], 36)))
+    checks, moves = [], []
 
     def departure(part, pose, stamp):
-        calls.append((part.direction, pose, stamp))
-        return "MANEUVER_DEPARTURE_BLOCKED" if part.direction == "REVERSE" else None
+        checks.append((part.direction, pose, stamp))
+        waypoints = ([rotation_target(pose, part)] if part.direction == "ROTATION"
+                     else [pose_of(p.pose) for p in part.path.poses])
+        return ("MANEUVER_DEPARTURE_BLOCKED"
+                if any(departure_hits(body, grid, local, pose, pose, waypoints).values()) else None)
 
-    def move(part, _, current):
-        assert part.direction == "ROTATION"
+    def move(part, index, current, continuation):
+        moves.append(part.direction)
+        proof = dict(follow_path_terminated=True, priority_stop_verified=True)
+        if part.direction == "ROTATION":
+            return "SPIN_SUCCEEDED", dict(proof, rotation_encoder=(current, ticks, yaw))
+        if part.direction == "REVERSE":
+            assert continuation["from_pose"] == stopped and continuation["departure_supported"]
+            assert part.path.poses == source.poses[:2]
+        return "FOLLOW_PATH_SUCCEEDED", proof
+
+    outcome, proof = run_segments(parts, start, move, lambda: next(states), xy_tolerance=.02, yaw_tolerance=.15,
+                                  geometry=geometry, observe_departure=departure)
+    assert outcome == expected
+    assert proof[0]["stopped_pose"] == stopped
+    assert proof[0]["rotation_proof"]["heading_error_rad"] == pytest.approx(stopped_yaw - yaw)
+    if expected == "FOLLOW_PATH_SUCCEEDED":
+        assert moves == ["ROTATION", "REVERSE", "FORWARD"]
+        assert checks[1] == ("REVERSE", stopped, 23)
+        assert proof[-1]["stopped_pose"] == points[-1]
+    else:
+        assert moves == ["ROTATION"]
+        assert proof[0]["continuation"]["refusal"] == expected
+
+
+def test_terminal_rotation_checks_requested_task_orientation():
+    from sie_ros2.wheel_odometry import WheelGeometry
+
+    initial = (0., 0., 0.)
+    stopped = (0., 0., .14369171302478606)
+    parts = segments(path([(0., 0., .1035064)]), initial, allow_rotation=True)
+
+    def move(part, index, current, continuation):
         return "SPIN_SUCCEEDED", dict(follow_path_terminated=True, priority_stop_verified=True,
-                                      rotation_encoder=(current, (16, -16), .1035))
+                                      rotation_encoder=(current, (21, -21), .1035064))
 
-    outcome, proof = run_segments(parts, start, move, lambda: (stopped, 23), xy_tolerance=.02, yaw_tolerance=.15,
-                                  geometry=WheelGeometry(), observe_departure=departure)
-    assert outcome == "MANEUVER_DEPARTURE_BLOCKED"
-    assert proof[0]["rotation_proof"]["signed_progress_rad"] == pytest.approx(.109)
-    assert calls[-1] == ("REVERSE", stopped, 23)
+    for target, expected in ((.1035064, "FOLLOW_PATH_SUCCEEDED"), (.31, "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED")):
+        outcome, proof = run_segments(parts, initial, move, lambda: (stopped, 23),
+                                      geometry=WheelGeometry(), xy_tolerance=.02, yaw_tolerance=.15,
+                                      terminal_goal=(0., 0., target))
+        assert outcome == expected
+        assert proof[0]["terminal_orientation_met"] == (outcome == "FOLLOW_PATH_SUCCEEDED")
 
 
-@pytest.mark.parametrize("blocked", [False, True])
+@pytest.mark.parametrize(("blocked", "complete_route"), [(False, False), (True, False), (False, True)])
 @pytest.mark.skipif(not os.environ.get("SIE_STEP80_DDS"), reason="isolated DDS fixture opt-in")
-def test_spin_dds_shares_uart_and_checks_live_sweep(tmp_path, blocked):
+def test_spin_dds_shares_uart_and_checks_live_sweep(tmp_path, blocked, complete_route):
     from contextlib import ExitStack
     from threading import Thread
     import time
 
     import rclpy
     from geometry_msgs.msg import TwistStamped
-    from nav2_msgs.action import Spin
-    from rclpy.action import ActionServer, CancelResponse
+    from nav2_msgs.action import FollowPath, Spin
+    from rclpy.action import ActionClient, ActionServer, CancelResponse
     from rclpy.callback_groups import ReentrantCallbackGroup
     from rclpy.executors import MultiThreadedExecutor
     from sie_ros2.wheel_odometry import WheelGeometry
@@ -188,6 +246,15 @@ def test_spin_dds_shares_uart_and_checks_live_sweep(tmp_path, blocked):
     from tools.diagnostics.step75_6e.controller import Recorder, VELOCITY
     from tools.diagnostics.step80_mock_navigation import FixtureDeparture, MockNavigation
     from tools.diagnostics.step81_spin import ACTION, TOPIC, NativeRotation
+    from tools.diagnostics.step80_experience import pose_of, relative
+
+    route_source = os.environ.get("SIE_STEP81_ROUTE")
+    if complete_route and route_source is None:
+        pytest.skip("Set SIE_STEP81_ROUTE to the verified State 303 extract")
+    route = (json.loads(Path(route_source).read_text())["explicit_path"] if complete_route
+             else [(0., 0., .1035)])
+    requested_yaw = route[0][2]
+    scripted_yaw = .14369171302478606 if complete_route else requested_yaw
 
     rclpy.init()
     node = rclpy.create_node("spin_mock_fixture")
@@ -195,6 +262,8 @@ def test_spin_dds_shares_uart_and_checks_live_sweep(tmp_path, blocked):
     other = rclpy.create_node("controller_server")
     executor = MultiThreadedExecutor()
     executor.add_node(behavior)
+    if complete_route:
+        executor.add_node(other)
     pub = behavior.create_publisher(TwistStamped, TOPIC, 10)
     excluded = other.create_publisher(TwistStamped, VELOCITY, 10)
     recorder = Recorder(node, tmp_path)
@@ -214,13 +283,13 @@ def test_spin_dds_shares_uart_and_checks_live_sweep(tmp_path, blocked):
     def spin(handle):
         end = time.monotonic() + 8.
         initial = mock.odom[0][2]
-        assert handle.request.target_yaw == pytest.approx(.1035)
+        assert handle.request.target_yaw == pytest.approx(requested_yaw)
         while time.monotonic() < end:
             if handle.is_cancel_requested:
                 handle.canceled()
                 return Spin.Result()
             yaw = mock.odom[0][2] - initial
-            remaining = handle.request.target_yaw - yaw
+            remaining = scripted_yaw - yaw
             if remaining <= .004:
                 handle.succeed()
                 return Spin.Result()
@@ -239,6 +308,35 @@ def test_spin_dds_shares_uart_and_checks_live_sweep(tmp_path, blocked):
 
     server = ActionServer(behavior, Spin, ACTION, execute_callback=spin,
                           cancel_callback=lambda _: CancelResponse.ACCEPT, callback_group=ReentrantCallbackGroup())
+    follow_server = None
+    if complete_route:
+        def follow(handle):
+            terminal = pose_of(handle.request.path.poses[-1].pose)
+            direction = -1 if terminal[0] < 0 else 1
+            end = time.monotonic() + 8.
+            while time.monotonic() < end:
+                if handle.is_cancel_requested:
+                    handle.canceled()
+                    return FollowPath.Result()
+                x, y, _ = relative(mock.map_sample.mapped, terminal)
+                distance = math.hypot(x, y)
+                if distance < .008:
+                    handle.succeed()
+                    return FollowPath.Result()
+                velocity = direction * min(.1, distance / .45)
+                command = TwistStamped()
+                command.header.frame_id = "base_link"
+                command.header.stamp = other.get_clock().now().to_msg()
+                command.twist.linear.x = velocity
+                command.twist.angular.z = velocity * 2 * y / distance**2
+                excluded.publish(command)
+                time.sleep(.035)
+            handle.abort()
+            return FollowPath.Result()
+
+        follow_server = ActionServer(other, FollowPath, "/follow_path", execute_callback=follow,
+                                     cancel_callback=lambda _: CancelResponse.ACCEPT,
+                                     callback_group=ReentrantCallbackGroup())
     thread = Thread(target=executor.spin)
     thread.start()
     try:
@@ -275,7 +373,8 @@ def test_spin_dds_shares_uart_and_checks_live_sweep(tmp_path, blocked):
                         mock.map_sample = pending
                 return monitor(part, expected, stamp, tolerances)
 
-            result = mock.follow(None, path([(0., 0., .1035)]), pump, start=(0., 0., 0.),
+            client = ActionClient(node, FollowPath, "/follow_path") if complete_route else None
+            result = mock.follow(client, path(route), pump, start=(0., 0., 0.),
                                  maneuver_config=(.02, .15), rotation=rotation, departure=departure)
             expected = "MANEUVER_DEPARTURE_BLOCKED" if blocked else "FOLLOW_PATH_SUCCEEDED"
             assert injected
@@ -286,13 +385,26 @@ def test_spin_dds_shares_uart_and_checks_live_sweep(tmp_path, blocked):
             assert result["follow_path_terminated"]
             assert result["post_stop_controller"]["mode"] == "STOPPED"
             assert result["accepted_targets"]
-            assert all(right > 0 > left for right, left in result["accepted_targets"])
+            phases = result["maneuvers"]
+            initial_epoch = phases[0]["armed_epoch"]
+            assert all(right > 0 > left for epoch, (right, left) in
+                       zip(result["accepted_target_epochs"], result["accepted_targets"]) if epoch == initial_epoch)
+            if complete_route:
+                assert [row["direction"] for row in phases] == ["ROTATION", "REVERSE", "FORWARD"]
+                assert all(row["post_stop_controller"]["mode"] == "STOPPED" for row in phases)
+                assert [row["armed_epoch"] for row in phases] == result["target_epochs"]
+                assert phases[0]["rotation_proof"]["heading_error_rad"] > phases[0]["rotation_proof"]["encoder_yaw_quantum_rad"]
+                assert phases[1]["continuation_first_command"]["linear_x"] < 0
+                assert math.dist(result["settled_pose"][0][:2], route[-1][:2]) <= .02
+                assert monitor.footprint.sweep(grid, [(0., 0., 0.), *result["observed_map_trajectory"]]) is None
             assert mock.binding.velocity_source[1] == "/controller_server"
             if not blocked:
                 assert result["maneuvers"][0]["rotation_proof"]["signed_progress_rad"] > 0
     finally:
         executor.shutdown()
         thread.join()
+        if follow_server is not None:
+            follow_server.destroy()
         server.destroy()
         behavior.destroy_node()
         other.destroy_node()
@@ -436,3 +548,16 @@ def test_previous_complete_pair_can_be_certified_after_the_next_encoder_receipt(
     assert f.check() is None
     assert f.monitor.snapshot.encoder == f.initial
     assert f.journal[-1][1]["detail"] == "SNAPSHOT_TIMESTAMP_MISMATCH"
+
+
+@pytest.mark.parametrize(("v", "w"), [(+.2, 0.), (0., .2)])
+def test_wrong_continuation_does_not_reach_mock_uart(monkeypatch, v, w):
+    from test_step76_unified_uart import Fixture
+
+    fx = Fixture(monkeypatch, supervised=True)
+    fx.warm()
+    assert fx.owner.rearm()
+    assert not fx.owner.offer(fx.velocity(v, w), continuation_sign=-1)
+    fx.owner.step()
+    assert fx.owner.stop_reason == "MANEUVER_CONTINUATION_WRONG_DIRECTION"
+    assert "STOP" in fx.device.operations and "CVEL_V1" not in fx.device.operations

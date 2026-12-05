@@ -64,6 +64,8 @@ class NativeRotation:
             report["rotation_already_resolved"] = dict(pose=start, stamp_ns=stamp, residual_rad=requested,
                                                         encoder_yaw_quantum_rad=quantum)
             return "SPIN_ALREADY_RESOLVED"
+        if part.rotation_rad * requested < 0:
+            return "MANEUVER_CONTINUATION_WRONG_DIRECTION"
 
         def verify_sweep():
             return departure(part, None, None, tolerances)
@@ -93,8 +95,15 @@ def fixture_accepted(row, *, original):
     if ([p["direction"] for p in parts] != expected or row["outcome"] != "FOLLOW_PATH_SUCCEEDED"
             or row["executed_sweep_first_nonfree"] is not None or not run["stop_spatial_proof"]):
         return False
-    if original and ("rotation_proof" not in parts[0] or not row["start_spatial_proof"]):
-        return False
+    if original:
+        rotation, reverse = parts[:2]
+        continuation = rotation.get("continuation") or {}
+        if (not rotation.get("rotation_proof", {}).get("measurement_valid") or not row["start_spatial_proof"]
+                or not continuation.get("departure_supported")
+                or continuation["from_pose"] != rotation["stopped_pose"]
+                or continuation["stamp_ns"] != rotation["stopped_stamp_ns"]
+                or (reverse.get("continuation_first_command") or {}).get("linear_x", 0) >= 0):
+            return False
     epochs = []
     signs = []
     for part in parts:

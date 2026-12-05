@@ -553,10 +553,11 @@ class ExplorationMission:
         elif event == "FOLLOW_PATH_RESULT":
             if self.capability == "lattice" and native in {
                     "MANEUVER_ROTATION_PRIMITIVE_UNSUPPORTED", "MANEUVER_DEPARTURE_BLOCKED",
-                    "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED", "SPIN_FAILED", "SPIN_REJECTED", "SPIN_UNAVAILABLE"}:
+                    "MANEUVER_CONTINUATION_WRONG_DIRECTION", "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED", "SPIN_FAILED", "SPIN_REJECTED", "SPIN_UNAVAILABLE"}:
                 if self.selected is not None:
                     self.route_deferrals.add((self.selected.goal, self.selected.support.support_key))
-                outcome = (Outcome.ROUTE_UNSUPPORTED if native in {"MANEUVER_ROTATION_PRIMITIVE_UNSUPPORTED", "SPIN_REJECTED", "SPIN_UNAVAILABLE"}
+                outcome = (Outcome.ROUTE_UNSUPPORTED if native in {"MANEUVER_ROTATION_PRIMITIVE_UNSUPPORTED", "MANEUVER_CONTINUATION_WRONG_DIRECTION",
+                                         "SPIN_REJECTED", "SPIN_UNAVAILABLE"}
                            else Outcome.DEPARTURE_BLOCKED if native == "MANEUVER_DEPARTURE_BLOCKED"
                            else Outcome.INSUFFICIENT_PROGRESS)
             elif native == "FOLLOW_PATH_SUCCEEDED":

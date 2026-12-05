@@ -173,7 +173,7 @@ class UnifiedUart:
         self.armed = False
         self.pending = None
 
-    def offer(self, command: Velocity, *, enforce_arm_stamp=False):
+    def offer(self, command: Velocity, *, enforce_arm_stamp=False, continuation_sign=None):
         """Accept only the latest source command during authorized command handling."""
         with self.lock:
             if not (self.armed or self.transition) or self.stop_pending or self.fatal:
@@ -198,6 +198,8 @@ class UnifiedUart:
                             "DIRECT_PWM_OUT_OF_RANGE")
                     scale = 1.0
                 else:
+                    if continuation_sign is not None and (command.linear_x or command.angular_z):
+                        require(continuation_sign * command.linear_x > 0, "MANEUVER_CONTINUATION_WRONG_DIRECTION")
                     rates = wheel_targets(self.engine.geometry, command.linear_x, command.angular_z)
                     target, scale = firmware_targets(rates, scale_to_limit=self.supervised_drive)
 

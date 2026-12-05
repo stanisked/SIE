@@ -18,6 +18,7 @@ class UnsupportedRoute(ValueError):
 class Segment:
     direction: str
     path: Path
+    rotation_rad: float = 0.
 
 
 def segments(path, start, *, allow_rotation=False):
@@ -29,12 +30,13 @@ def segments(path, start, *, allow_rotation=False):
     first = 0
     direction = None
 
-    def append(kind, begin, end):
-        result.append(Segment(kind, Path(header=path.header, poses=path.poses[begin:end])))
+    def append(kind, begin, end, rotation_rad=0.):
+        result.append(Segment(kind, Path(header=path.header, poses=path.poses[begin:end]), rotation_rad))
 
     for i, (a, b) in enumerate(zip([start, *pts], pts)):
         if math.dist(a[:2], b[:2]) <= 1e-6:
-            if abs(math.remainder(b[2] - a[2], math.tau)) <= 1e-6:
+            rotation_rad = math.remainder(b[2] - a[2], math.tau)
+            if abs(rotation_rad) <= 1e-6:
                 continue
             if not allow_rotation:
                 raise UnsupportedRoute("ROTATION_PRIMITIVE_UNSUPPORTED")
@@ -43,7 +45,7 @@ def segments(path, start, *, allow_rotation=False):
             elif i == 1 and not result and math.dist(start[:2], a[:2]) > 1e-6:
                 direction_to_first, = path_intent((start, a))
                 append(direction_to_first, 0, 1)
-            append("ROTATION", max(0, i - 1), i + 1)
+            append("ROTATION", max(0, i - 1), i + 1, rotation_rad)
             first, direction = i, None
             continue
         if i == 0:
@@ -69,25 +71,33 @@ def rotation_target(start, part):
     return (*start[:2], target[2])
 
 
-def rotation_completion(start, end, requested, ticks, geometry, xy_tolerance):
-    """Require direction and angle from localization and independent wheel totals."""
+def rotation_measurement(start, end, requested, ticks, geometry):
+    """Use encoder resolution for agreement between observations, not goal accuracy."""
     right, left = geometry.wheel_displacements(*ticks)
     quantum = sum(geometry.wheel_displacements(1, 1)) / geometry.track_width_m
     wheel_yaw = (right - left) / geometry.track_width_m
     yaw = wheel_yaw + math.remainder(end[2] - start[2] - wheel_yaw, math.tau)
-    drift = math.dist(start[:2], end[:2])
     sign = math.copysign(1., requested)
-    error = yaw - requested
-    proof = dict(requested_rad=requested, signed_progress_rad=yaw, heading_error_rad=error,
-                 translation_drift_m=drift, encoder_delta_ticks=ticks, encoder_displacement_m=(right, left),
-                 encoder_yaw_rad=wheel_yaw, encoder_yaw_quantum_rad=quantum)
-    # A resolved turn must be corroborated by opposed wheel travel. One
-    # tick per wheel bounds the two readings' quantization uncertainty.
-    completed = (sign * yaw > 0 and sign * right > 0 and sign * left < 0
-                 and abs(wheel_yaw - yaw) <= quantum
-                 and abs(error) <= quantum
-                 and max(drift, abs(right + left) / 2) <= xy_tolerance)
-    return completed, proof
+    valid = (sign * yaw > 0 and sign * right > 0 and sign * left < 0
+             and abs(wheel_yaw - yaw) <= quantum)
+    return valid, dict(requested_rad=requested, signed_progress_rad=yaw, heading_error_rad=yaw - requested,
+                       translation_drift_m=math.dist(start[:2], end[:2]), encoder_delta_ticks=ticks,
+                       encoder_displacement_m=(right, left), encoder_yaw_rad=wheel_yaw,
+                       encoder_yaw_quantum_rad=quantum, measurement_valid=valid)
+
+
+def entry_projection(part, start):
+    """Check that the next original translational leg lies in its driving half-plane."""
+    points = [pose_of(p.pose) for p in part.path.poses]
+    # The waypoint shared with Spin is the intended pivot, not a waypoint
+    # to drive back to from the measured stopped pose.
+    target = next((p for p in points[1:] if math.dist(p[:2], points[0][:2]) > 1e-6), points[-1])
+    return relative(start, target)[0]
+
+
+def terminal_rotation_met(end, target, xy_tolerance, yaw_tolerance):
+    return (math.dist(end[:2], target[:2]) <= xy_tolerance
+            and abs(math.remainder(end[2] - target[2], math.tau)) <= yaw_tolerance)
 
 
 def spatial_completion(start, end, target, xy_tolerance, yaw_tolerance):
@@ -106,44 +116,67 @@ def departure_hits(body, global_grid, local, start_map, start_odom, points, look
     return {"global": body.sweep(global_grid, path), "local": body.sweep(local, odom)}
 
 
-def run_segments(parts, start, move, observe, *, xy_tolerance, yaw_tolerance, observe_departure=None, geometry=None):
+def run_segments(parts, start, move, observe, *, xy_tolerance, yaw_tolerance, observe_departure=None, geometry=None, terminal_goal=None):
     """Move and observe are the existing action/STOP and fresh-localization bindings."""
     records = []
     stopped_stamp = None
+    rotation_row = None
     for index, part in enumerate(parts):
-        if observe_departure is not None:
+        continuation = None
+        reason = None
+        if rotation_row is not None:
+            continuation = dict(direction=part.direction, from_pose=start, stamp_ns=stopped_stamp)
+            rotation_row["continuation"] = continuation
+            if part.direction != "ROTATION":
+                projection = entry_projection(part, start)
+                continuation["entry_x_in_base_m"] = projection
+                if (projection if part.direction == "FORWARD" else -projection) <= 0:
+                    reason = "MANEUVER_CONTINUATION_WRONG_DIRECTION"
+            if observe_departure is None:
+                reason = "MANEUVER_OBSERVATION_UNAVAILABLE"
+        if reason is None and observe_departure is not None:
             reason = observe_departure(part, start, stopped_stamp)
-            if reason:
-                return reason, records
-        outcome, attempt = move(part, index, start)
+        if continuation is not None:
+            continuation.update(departure_supported=reason is None, refusal=reason)
+        if reason:
+            return reason, records
+        outcome, attempt = move(part, index, start, continuation)
         row = dict(index=index, direction=part.direction, outcome=outcome, **attempt)
         records.append(row)
+        if continuation is not None:
+            continuation["action_outcome"] = outcome
+        rotating = part.direction == "ROTATION"
+        target = pose_of(part.path.poses[-1].pose)
         if outcome == "SPIN_ALREADY_RESOLVED":
             resolution = attempt["rotation_already_resolved"]
-            start, stopped_stamp = resolution["pose"], resolution["stamp_ns"]
-            continue
-        if outcome != ("SPIN_SUCCEEDED" if part.direction == "ROTATION" else "FOLLOW_PATH_SUCCEEDED"):
-            return outcome, records
-        if not (attempt.get("follow_path_terminated") and attempt.get("priority_stop_verified")):
-            return "MANEUVER_STOP_OR_ACTION_UNVERIFIED", records
-        localized = observe()
-        if localized is None:
-            return "MANEUVER_LOCALIZATION_UNAVAILABLE", records
-        end, stamp = localized
-        target = pose_of(part.path.poses[-1].pose)
+            end, stamp = resolution["pose"], resolution["stamp_ns"]
+        else:
+            if outcome != ("SPIN_SUCCEEDED" if rotating else "FOLLOW_PATH_SUCCEEDED"):
+                return outcome, records
+            if not (attempt.get("follow_path_terminated") and attempt.get("priority_stop_verified")):
+                return "MANEUVER_STOP_OR_ACTION_UNVERIFIED", records
+            localized = observe()
+            if localized is None:
+                return "MANEUVER_LOCALIZATION_UNAVAILABLE", records
+            end, stamp = localized
         row.update(stopped_pose=end, stopped_stamp_ns=stamp, target=target)
-        if part.direction == "ROTATION":
-            if "rotation_encoder" not in attempt:
-                return "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED", records
-            initial, ticks, requested = attempt["rotation_encoder"]
-            completed, row["rotation_proof"] = rotation_completion(initial, end, requested, ticks,
-                                                                   geometry, xy_tolerance)
-            # If braking passed the goal, the actual stopped pose must still
-            # support the connector to the original heading and next segment.
-            if completed and observe_departure is not None:
-                reason = observe_departure(part, end, stamp)
-                if reason:
-                    return reason, records
+        rotation_row = None
+        if rotating:
+            if outcome == "SPIN_SUCCEEDED":
+                if "rotation_encoder" not in attempt:
+                    return "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED", records
+                initial, ticks, requested = attempt["rotation_encoder"]
+                valid, row["rotation_proof"] = rotation_measurement(initial, end, requested, ticks, geometry)
+                if not valid:
+                    return "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED", records
+            terminal = index == len(parts) - 1
+            if terminal:
+                row["terminal_goal"] = target if terminal_goal is None else terminal_goal
+                row["terminal_orientation_met"] = completed = terminal_rotation_met(
+                    end, row["terminal_goal"], xy_tolerance, yaw_tolerance)
+            else:
+                rotation_row = row
+                completed = True
         else:
             completed = spatial_completion(start, end, target, xy_tolerance, yaw_tolerance)
         if not completed:

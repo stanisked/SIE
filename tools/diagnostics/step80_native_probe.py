@@ -340,43 +340,44 @@ def run(args):
         try:
             stack.close()
         finally:
-            finish(node, transitions, processes, args.output)
+            finish(node, transitions, processes, args.output, observe_graph=not args.step81_spin)
     if any(row.get("outcome") == "INVALID_FIXTURE" for row in results):
         return 2
-    if args.step81_spin:
-        shutdown = json.loads((args.output / "shutdown.json").read_text())
-        if (len(results) != 2 or not all(row.get("route_accepted") for row in results)
-                or not shutdown["servers_exited_cleanly"]
-                or shutdown["graph_after_context_shutdown"]["result"] != "EMPTY"):
-            return 3
+    if args.step81_spin and (len(results) != 2 or not all(row.get("route_accepted") for row in results)):
+        return 3
     return 0
 
 
-def finish(node, transitions, processes, output):
+def finish(node, transitions, processes, output, *, observe_graph=True):
+    lifecycle_error = None
     try:
         if node is not None:
             for name, history in reversed(list(transitions.items())):
                 if history and history[-1].get("state") == State.PRIMARY_STATE_ACTIVE:
                     controller.local_costmap.finalize_costmap(node, history, owner=f"/{name}")
+    except (ValueError, RuntimeError, OSError) as exc:
+        if observe_graph:
+            raise
+        lifecycle_error = f"{type(exc).__name__}: {exc}"
     finally:
         shutdown = processes.stop()
         if node is not None:
             node.destroy_node()
         rclpy.try_shutdown()
-        # A fresh DDS participant observes after the probe's participant exits.
-        observed = subprocess.run(
-            [sys.executable, "-m", "tools.diagnostics.step75_5b_graph_probe"],
-            capture_output=True, text=True, timeout=15, check=False)
-        try:
-            graph = json.loads(observed.stdout)
-        except ValueError:
-            graph = {"result": "UNVERIFIED", "probe_stderr": observed.stderr}
-        diagnostic.json_file(output / "shutdown.json", {
-            "processes": shutdown, "lifecycle": transitions,
-            "servers_exited_cleanly": bool(shutdown) and all(
-                value == {"signals": ["SIGINT"], "exit_code": 0} for value in shutdown.values()),
-            "graph_after_context_shutdown": graph,
-        })
+        record = {"processes": shutdown, "lifecycle": transitions, "lifecycle_error": lifecycle_error,
+                  "servers_exited_cleanly": bool(shutdown) and all(
+                      value == {"signals": ["SIGINT"], "exit_code": 0} for value in shutdown.values())}
+        if observe_graph:
+            # Historical probes retain their existing context-shutdown snapshot.
+            observed = subprocess.run(
+                [sys.executable, "-m", "tools.diagnostics.step75_5b_graph_probe"],
+                capture_output=True, text=True, timeout=15, check=False)
+            try:
+                record["graph_after_context_shutdown"] = json.loads(observed.stdout)
+            except ValueError:
+                record["graph_after_context_shutdown"] = {"result": "UNVERIFIED", "probe_stderr": observed.stderr}
+        diagnostic.json_file(output / "shutdown.json", record)
+
 
 
 def main():

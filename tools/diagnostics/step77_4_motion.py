@@ -19,7 +19,8 @@ from .step76.motor_off_v16 import require
 from .step76.unified_uart import REVERSAL_REASON
 
 FOLLOW_PATH = "/sie/diagnostics/step77_4/follow_path"
-RECOVERABLE_STOPS = {"ENCODER_ODOMETRY_STALE", "COMMAND_LEASE_STALE", "REVERSAL_SOURCE_EXPIRED"}
+RECOVERABLE_STOPS = {"ENCODER_ODOMETRY_STALE", "COMMAND_LEASE_STALE", "REVERSAL_SOURCE_EXPIRED",
+                     "MANEUVER_CONTINUATION_WRONG_DIRECTION"}
 
 
 class OperatorCancel(RuntimeError):
@@ -138,7 +139,7 @@ def settle(owner, pump, *, recovery=False):
     return owner.last_status
 
 
-def execute_follow_path(check, owner, pump, report, action, path, guard, *, recovery_epoch=None, spin_goal=None, spin_check=None):
+def execute_follow_path(check, owner, pump, report, action, path, guard, *, recovery_epoch=None, spin_goal=None, spin_check=None, continuation_direction=None):
     """Keep stepping the existing owner while waiting on Nav2 actions."""
     handle = result = request = None
     worker_stopped = False
@@ -203,6 +204,15 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
                     refusal = spin_check()
                     if refusal:
                         stop_reason = refusal
+                        ready = False
+                if ready and continuation_direction is not None:
+                    velocity = check.last_disarmed_velocity
+                    sign = 1 if continuation_direction == "FORWARD" else -1
+                    report["continuation_first_command"] = {
+                        "linear_x": velocity.linear_x, "angular_z": velocity.angular_z,
+                        "source_stamp_ns": velocity.stamp_ros_ns}
+                    if sign * velocity.linear_x <= 0:
+                        stop_reason = "MANEUVER_CONTINUATION_WRONG_DIRECTION"
                         ready = False
             if ready and not result.done():
                 if recovery_epoch is None:
@@ -296,7 +306,7 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
 
 
 def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, start,
-                           tolerances, departure, recovery, *, rotation=None):
+                           tolerances, departure, recovery, *, rotation=None, terminal_goal=None):
     from .step81_route import UnsupportedRoute, run_segments, segments
 
     try:
@@ -304,7 +314,7 @@ def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, sta
     except UnsupportedRoute as exc:
         return f"MANEUVER_{exc}"
 
-    def move(part, index, current):
+    def move(part, index, current, continuation):
         step = {"submitted_goals": attempt["submitted_goals"], "maneuver_segment_start": current,
                 "maneuver_segment_path": [(p.pose.position.x, p.pose.position.y) for p in part.path.poses]}
         # Clear the preceding segment's completion proof before new ownership.
@@ -315,8 +325,16 @@ def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, sta
                 outcome = rotation.execute(check, owner, pump, step, part, guard, departure, tolerances,
                                            recovery if index == 0 else {})
             else:
-                outcome = execute_follow_path(check, owner, pump, step, action, part.path, guard,
-                                              **(recovery if index == 0 else {}))
+                direction = part.direction if continuation is not None else None
+                if direction is not None:
+                    rotation.binding.continuation_sign = 1 if direction == "FORWARD" else -1
+                try:
+                    outcome = execute_follow_path(check, owner, pump, step, action, part.path, guard,
+                                                  continuation_direction=direction,
+                                                  **(recovery if index == 0 else {}))
+                finally:
+                    if direction is not None:
+                        rotation.binding.continuation_sign = None
         finally:
             attempt.update(step)
             if step.get("priority_stop_verified"):
@@ -353,7 +371,8 @@ def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, sta
     outcome, proof = run_segments(parts, start, move, observe,
                                   observe_departure=recheck if departure is not None else None,
                                   xy_tolerance=tolerances[0], yaw_tolerance=tolerances[1],
-                                  geometry=rotation.geometry if rotation is not None else None)
+                                  geometry=rotation.geometry if rotation is not None else None,
+                                  terminal_goal=terminal_goal)
     attempt["maneuvers"] = proof
     return outcome
 
@@ -478,7 +497,7 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                 else:
                     outcome = execute_maneuver_route(
                         check, owner, active_pump, attempt, action, paths[0], guard, start,
-                        maneuver_config, maneuver_departure, recovery, rotation=rotation)
+                        maneuver_config, maneuver_departure, recovery, rotation=rotation, terminal_goal=goal)
             except (ValueError, RuntimeError, OSError) as exc:
                 log({"event": "FOLLOW_PATH_INTERRUPTED", "goal": goal, "reason": str(exc),
                                  "stop_reason": attempt.get("stop_request_reason"),
