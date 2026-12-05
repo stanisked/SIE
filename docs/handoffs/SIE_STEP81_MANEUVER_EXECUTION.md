@@ -279,3 +279,88 @@ cusp target against the unchanged 20 mm tolerance. Five isolated runs
 of that case on the baseline and the final isolated candidate suite
 passed. The evidence does not establish a new regression in the native
 cusp. The scripted controller and its acceptance criteria were preserved.
+
+## Step 81.2 spatially validated continuation
+
+Preserve `sie-jazzy-goal-recovery.7u6g33` at
+`a33052b3a6a293d75d36ffb9fb3d5728eb3c8b31`. All 45 manifest entries
+verified. Manifest SHA-256
+`179f27900c9d3202fffc08338a40f01e92d4874cbf2c8815034ff1ed7447e804`.
+The original Jazzy result was 111 PASS, 4 SKIP, with accepted native
+cusp. Spin returned SUCCEEDED. The requested +5.930° reached +8.233°
+after STOP, an overshoot of +2.302° with 0.046 mm translation drift.
+The full route was refused before either translational segment. All
+servers exited cleanly and the final reported DDS graph was OCCUPIED.
+The recorded error and verdicts are preserved.
+
+Encoder resolution bounds agreement between the measured TF angle and
+wheel-derived angle. Intermediate rotation retains signed progress,
+signed wheel motion, angle disagreement, translation drift and the
+heading error in its proof. Terminal orientation still uses the
+requested task pose and the configured XY and yaw tolerances.
+
+After a confirmed STOP and fresh stationary feedback, the supervisor
+checks the next original maneuver from the actual stamped stopped pose.
+It checks that the original entry lies in the correct forward or
+reverse half-plane and uses the existing fresh two-grid swept-footprint
+departure check. It submits the unchanged SE(2) segment to native RPP.
+The first fresh native command must agree with the intended direction
+before rearm. Inconsistent nonzero commands in that continuation select
+priority STOP through UnifiedUart. Zero and native curvature remain
+supported. Geometry and signed progress are evidence of different
+properties. The existing action result and stopped spatial completion
+are both required before the next segment. An unsupported departure
+returns the stopped pose and route outcome to the existing mission
+replanning and relevant-evidence policy.
+
+The previously recorded State 303 stopped pose has collision-free
+offline departure support in the retained maps. Native RPP execution
+from a stopped overshoot and the subsequent forward segment still
+require the targeted run. No physical traction validation is inferred.
+
+### Operator verification
+
+From the laptop checkout on the published branch, with a free ROS
+domain 198 on the Pi:
+
+```bash
+SIE_PI_SSH_TARGET=elwis@piecake.local bash tools/diagnostics/step75_5a_tf_audit/verify-goal-recovery-jazzy.sh --laptop 198 step81-spin
+```
+
+The same targeted fixture stages the original State 303 route and
+executes it from the uncorrected heading. It also checks the accepted
+cusp. It uses only mock UART. `step81-probe-exit.txt` reports maneuver
+acceptance, and `rpp/shutdown.json` reports lifecycle and process
+termination. Only after the probe process exits does a new DDS
+observer produce `graph_after_probe_exit.json`. The unmodified observer
+reports all foreign nodes and publishers. `step81-teardown-exit.txt`
+records the independent teardown verdict. Both verdicts and the
+underlying files are included in the manifest.
+
+The Pi was unreachable from this session. Native State 303 acceptance
+and preparation of the physical eighth mission remain OPEN.
+Spin velocity, RPP configuration, firmware, traction and calibration
+were preserved.
+
+### Executable provenance
+
+Executable commit `2e2a3bc15b93194a1a429dfd9eee0aa2a507722b`. Graphify
+was extracted from its clean Git archive. The AST snapshot has 9,907
+nodes and 25,981 edges. SHA-256
+`2988d0bc7287ba97e17f2339bf630e5d9d8e90ccd99cf66afbc8fc99bf2dadd3`.
+Local graph `../graphify-step81-continuation-2e2a3bc15b93/source/graphify-out/graph.json`.
+Extraction reported 21 files with partial syntax extraction. The changed
+action handling, UART ownership and teardown were checked in source.
+
+Final local ROS 2 Lyrical verification passed 136 tests with 4 optional
+historical replays skipped. Two independent teardown tests also passed.
+The original State 303 geometry ran through the real supervisor and
+UnifiedUart with scripted DDS action servers and mock UART. It preserved
+and recorded the overshoot, followed the original reverse and forward
+segments in independent epochs, and verified the executed sweep. Separate
+cases refused occupied or unknown departure support and a reversal of
+the original travel direction. The graph test detected a live node with
+the probe name and returned EMPTY after that process exited. A sandboxed
+attempt yielded an invalid cross-process discovery result because UDP
+sockets were denied. The final run allowed localhost DDS. These results
+do not qualify native Jazzy RPP execution.

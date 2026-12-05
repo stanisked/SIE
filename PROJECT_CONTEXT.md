@@ -1,5 +1,10 @@
 # SIE Project Context
 
+## Step 81.2 spatially validated continuation · 2026-12-05
+
+Jazzy accepted the cusp and completed State 303 Spin with a measured +2.302° residual error. The original run refused continuation and recorded an occupied DDS graph. The opt-in candidate uses the verified stopped pose to check the original next maneuver and preserves terminal task orientation requirements. Native acceptance of the full route remains OPEN. [Evidence and Jazzy command](docs/handoffs/SIE_STEP81_MANEUVER_EXECUTION.md#step-812-spatially-validated-continuation)
+
+
 ## Step 81.1 explicit rotation · 2026-12-05
 
 Native Jazzy Step 81 accepted the forward-to-reverse cusp and the State 303 translation sequence conditional on heading placement. The opt-in Step 81.1 Spin candidate keeps the original heading primitive and uses the existing UnifiedUart owner. Full State 303 with native Spin and physical acceptance remain OPEN. [Evidence and Jazzy command](docs/handoffs/SIE_STEP81_MANEUVER_EXECUTION.md#step-811-explicit-rotation)
