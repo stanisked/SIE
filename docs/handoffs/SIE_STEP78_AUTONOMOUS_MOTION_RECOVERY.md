@@ -1,5 +1,8 @@
 # Step 78 Phase B — Operational autonomous motion recovery
 
+**Sixth autonomous mission.** Step 78 Phase B completed one physical recovery cycle. The mission remains FAIL due to the later RIGHT direction fault. Step 79 adds direction evidence and alternative approach selection. [Review and verification](SIE_STEP79_ADAPTIVE_NAVIGATION.md)
+
+
 **Software verified, Pi Jazzy and physical qualification open.**
 Executable `a7896c3e527bb2756027fc2a031bdc4d47068e12`.
 The Phase A supervised DIRECT PWM acceptance remains recorded in the
