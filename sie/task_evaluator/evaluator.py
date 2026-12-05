@@ -122,3 +122,40 @@ def observed_return_cell(observation, previous_xy):
         return None
     free = {(i % grid.width, i // grid.width) for i, value in enumerate(grid.data) if value == 0}
     return retreat if retreat in spread([start], free) else None
+
+
+def failed_departure(context, history):
+    """Match overlapping same-epoch departure support, independent of global map revisions."""
+    import math
+    from sie.contracts.maneuver import Outcome
+
+    if context is None:
+        return False
+    for fact in reversed(history):
+        previous = fact.departure
+        if previous is None or previous.support_key != context.support_key:
+            continue
+        a, b = previous.start.se2, context.start.se2
+        radius = max(math.hypot(*vertex) for vertex in context.footprint)
+        anchor_error = math.dist(a[:2], b[:2]) + radius * abs(math.remainder(a[2] - b[2], math.tau))
+        if anchor_error > context.resolution_m / 2:
+            continue
+        return fact.outcome in {Outcome.CONTROLLER_REFUSED_BEFORE_MOTION,
+                                Outcome.CONTROLLER_REFUSAL_PROGRESS_UNKNOWN,
+                                Outcome.MOTION_BLOCKED_AFTER_TRACTION,
+                                Outcome.INSUFFICIENT_PROGRESS}
+    return False
+
+
+@dataclass(frozen=True)
+class DepartureValue:
+    kind: str
+    goal: tuple
+    support: object
+    usefulness: float
+    turn: float
+    reverse: bool
+
+
+def evaluate_departures(proposals, history):
+    return tuple(option for option in proposals if not failed_departure(option.support, history))

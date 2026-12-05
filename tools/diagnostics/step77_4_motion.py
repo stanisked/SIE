@@ -89,11 +89,11 @@ def localization(check):
     return (*position[:2], planner.planar_yaw(planner.xyzw(pose.rotation))), stamp
 
 
-def trace_stopped_pose(check, goal_index, goal, state):
+def trace_stopped_pose(check, goal_index, goal, state, *, collect=False):
     trace = getattr(check, "motion_trace", None)
-    if trace is None:
+    if trace is None and not collect:
         return
-    stamp = check.last_encoder_stamp
+    stamp = getattr(check, "last_encoder_stamp", None)
     frames = {}
     for frame in ("odom", "map"):
         if stamp is None:
@@ -108,9 +108,11 @@ def trace_stopped_pose(check, goal_index, goal, state):
         frames[frame] = {"resolution": resolution, "stamp_ns": slam.stamp_ns(row.header.stamp),
                          "position_m": planner.xyz(row.transform.translation),
                          "orientation_xyzw": planner.xyzw(row.transform.rotation)}
-    trace.emit("post_stop_pose", goal_index=goal_index, requested_goal_map=goal,
-               expected_encoder_stamp_ns=stamp, boot_session_id=state.get("boot_session_id"),
-               stop_epoch=state.get("epoch"), poses=frames)
+    if trace is not None:
+        trace.emit("post_stop_pose", goal_index=goal_index, requested_goal_map=goal,
+                   expected_encoder_stamp_ns=stamp, boot_session_id=state.get("boot_session_id"),
+                   stop_epoch=state.get("epoch"), poses=frames)
+    return frames
 
 
 def settle(owner, pump, *, recovery=False):
@@ -359,7 +361,7 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                     raise
                 log({"event": "GOAL_DEFERRED", "goal": goal, "reason": str(exc)})
                 continue
-            log({"event": "PLAN_RESULT", **row})
+            log({"event": "PLAN_RESULT", "start_stamp_ns": stamp, **row})
             if row.get("status") != GoalStatus.STATUS_SUCCEEDED or row.get("error_code") != 0:
                 print(f"Nav2 planning refused goal: {row.get('error_code')}. Choose another goal.", flush=True)
                 continue
@@ -385,12 +387,16 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                 trace.emit("follow_path_trace_start", goal_index=goal_index, requested_goal_map=goal,
                            initial_pose_map=start, initial_pose_stamp_ns=stamp,
                            path_stamp_ns=slam.stamp_ns(paths[0].header.stamp))
+            delivered_before = report.get("nonzero_velocity_commands")
+            stopped_poses = None
             try:
                 recovery = {"recovery_epoch": planned_recovery_epoch} if block_pending else {}
                 outcome = execute_follow_path(check, owner, active_pump, attempt, action, paths[0], guard, **recovery)
             except (ValueError, RuntimeError, OSError) as exc:
                 log({"event": "FOLLOW_PATH_INTERRUPTED", "goal": goal, "reason": str(exc),
-                                 "stop_reason": attempt.get("stop_request_reason")})
+                                 "stop_reason": attempt.get("stop_request_reason"),
+                                 "controller_fault": attempt.get("terminal_controller_fault"),
+                                 "armed_epoch": attempt.get("armed_epoch")})
                 raise
             finally:
                 # Keep the last execution proof for session shutdown. Goal
@@ -403,7 +409,10 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                 if attempt.get("priority_stop_verified"):
                     stopped = settle(owner, pump, recovery=True) if attempt.get("motion_block") else settle(owner, pump)
                     report["post_stop_controller"] = attempt["post_stop_controller"] = stopped
-                    trace_stopped_pose(check, goal_index, goal, stopped)
+                    if on_outcome is not None:
+                        stopped_poses = trace_stopped_pose(check, goal_index, goal, stopped, collect=True)
+                    else:
+                        trace_stopped_pose(check, goal_index, goal, stopped)
             if outcome == "MOTION_BLOCKED":
                 # A post-settle ROS time is a lower bound for the next localization
                 # observation, even if no map transform exists at this instant.
@@ -412,7 +421,12 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                      "path_xy": [(pose.pose.position.x, pose.pose.position.y) for pose in paths[0].poses],
                      "pose_after_ns": check.get_clock().now().nanoseconds})
             log({"event": "FOLLOW_PATH_RESULT", "goal": goal, "outcome": outcome,
-                             "action": attempt.get("follow_path"), "stop": attempt.get("post_stop_controller")})
+                             "action": attempt.get("follow_path"), "stop": attempt.get("post_stop_controller"),
+                             "armed_epoch": attempt.get("armed_epoch"),
+                             "action_terminated": attempt.get("follow_path_terminated"),
+                             "stopped_poses": stopped_poses,
+                             "accepted_nonzero_commands": (report["nonzero_velocity_commands"] - delivered_before
+                                                           if delivered_before is not None else None)})
             print(f"{outcome}. Choose another goal or CANCEL.", flush=True)
     except (OperatorCancel, MissionComplete) as exc:
         report["motion_outcome"] = "EXPLORATION_COMPLETE" if isinstance(exc, MissionComplete) else "OPERATOR_CANCELLED"

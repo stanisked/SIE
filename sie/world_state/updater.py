@@ -15,6 +15,7 @@ class WorldStateManager:
         self._observation = None
         self._map_source = None
         self._stopped_motion_block = None
+        self._maneuvers = []
 
     def observe_map(self, source):
         self._map_source = source
@@ -39,3 +40,10 @@ class WorldStateManager:
     @property
     def stopped_motion_block(self):
         return self._stopped_motion_block
+
+    def observe_maneuver(self, fact):
+        self._maneuvers.append(fact)
+
+    @property
+    def maneuvers(self):
+        return tuple(self._maneuvers)

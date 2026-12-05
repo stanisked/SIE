@@ -477,7 +477,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         check.exploration = ExplorationMission(
             check, report, travel_reference=mapper_parameters["minimum_travel_distance"],
             lookahead=rpp["lookahead_dist"], approach_distance=rpp["approach_velocity_scaling_dist"],
-            journal=write_goal)
+            journal=write_goal, footprint=footprint if os.environ.get("SIE_SPATIAL_EXPERIENCE") == "1" else None)
 
     live_tf = None
     if supervised:
@@ -548,6 +548,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     require(report["uart_owners_active"] == [os.getpid()], "UNIFIED_UART_OWNERSHIP_UNVERIFIED")
     report["wheel_odometry_config_sha256"] = sha256(wheel_path)
     report["encoder_valid_estimates"] = 0
+    report["odometry_continuity_epoch"] = 0
 
     def emit(event, **details):
         fields = {key: asdict(value) if is_dataclass(value) else value for key, value in details.items()}
@@ -562,6 +563,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
             report["encoder_valid_estimates"] += details["update"].estimate is not None
             if details["update"].reason not in {"VALID", "BASELINE", "RECOVERY_BASELINE"}:
                 check.last_encoder_stamp = None
+                report["odometry_continuity_epoch"] += 1
                 report["last_encoder_refusal"] = {
                     "reason": details["update"].reason,
                     "sample_sequence": details["sample"].sample_sequence,

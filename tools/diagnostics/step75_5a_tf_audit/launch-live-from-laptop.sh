@@ -33,7 +33,7 @@ if [[ "$mode" == nav2-unified-motor-off || "$mode" == nav2-supervised-motion || 
     planning+=(tools/diagnostics/step77_4_motion.py "$audit/nav2_publication_trace.cpp")
   fi
   if [[ "$mode" == explore-apartment ]]; then
-    planning+=(tools/diagnostics/exploration_mission.py sie/__init__.py sie/contracts/motion_recovery.py sie/world_state/updater.py
+    planning+=(tools/diagnostics/{exploration_mission,step80_experience}.py sie/__init__.py sie/contracts/{motion_recovery,maneuver}.py sie/world_state/updater.py
               sie/task_evaluator/evaluator.py sie/decision_engine/engine.py)
   fi
 elif [[ "$mode" == ld19-mount-v2 || "$mode" == ld19-mount-sweep ]]; then
@@ -102,6 +102,7 @@ tar --no-same-owner --no-same-permissions -xzf "$stage/bundle.tar.gz" -C "$stage
 if [[ "$3" == explore-apartment ]]; then
   printf "%s\n" "$2" > "$stage/bundle-sha256.txt"
   printf "Exploration deployment directory: %s\n" "$stage"
+  export SIE_SPATIAL_EXPERIENCE="$7"
   exec bash "$stage/tools/diagnostics/step75_5a_tf_audit/live-on-pi.sh" "$3"
 fi
 if [[ "$3" == nav2-unified-motor-off || "$3" == nav2-supervised-motion || "$3" == nav2-traction-trace ]]; then
@@ -113,7 +114,9 @@ fi
 printf "Step 75.5b staging directory: %s\n" "$stage"
 export SIE_MOUNT_SWEEP_ID="$6"
 exec bash "$stage/tools/diagnostics/step75_5a_tf_audit/live-on-pi.sh" "$3" "$4"'
-ssh -t "$host" "bash -c '$remote_script' -- '$remote_name' '$digest' '$mode' '$boot' '$head' '$sweep_id'"
+experience=0
+[[ ${SIE_SPATIAL_EXPERIENCE:-0} == 1 ]] && experience=1
+ssh -t "$host" "bash -c '$remote_script' -- '$remote_name' '$digest' '$mode' '$boot' '$head' '$sweep_id' '$experience'"
 if [[ "$mode" == ld19-mount-sweep ]]; then
   umask 077
   local_root="${XDG_STATE_HOME:-$HOME/.local/state}/sie/evidence"

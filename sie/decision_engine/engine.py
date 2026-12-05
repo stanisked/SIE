@@ -95,3 +95,9 @@ def approach_signature(points, lookahead, resolution):
         remaining -= distance
         end = point
     return tuple(round((b - a) / resolution) for a, b in zip(points[0], end))
+
+
+def departure_strategy(options):
+    """Choose useful travel, charging turns and reversal separately."""
+    return max(options, key=lambda row: row.usefulness / (1 + row.turn + int(row.reverse)),
+               default=None)
