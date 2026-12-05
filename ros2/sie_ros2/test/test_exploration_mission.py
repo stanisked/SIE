@@ -21,7 +21,8 @@ def grid(stamp, *lines):
                 origin={"position_m": [0., 0., 0.], "orientation_xyzw": [0., 0., 0., 1.]})
 
 
-def test_multiroom_mission_uses_supervisor_and_mock_uart(monkeypatch, tmp_path):
+@pytest.mark.parametrize("avoid_approach", (False, True))
+def test_multiroom_mission_uses_supervisor_and_mock_uart(monkeypatch, tmp_path, avoid_approach):
     first = grid(1, "#########", "#...????#", "#...????#", "#...????#", "#########")
     second = grid(2, "#########", "#......?#", "#......?#", "#......?#", "#########")
     final = grid(3, "#########", "#.......#", "#.......#", "#.......#", "#########")
@@ -31,6 +32,11 @@ def test_multiroom_mission_uses_supervisor_and_mock_uart(monkeypatch, tmp_path):
     owner.claim_attempted = False
     check = SimpleNamespace(live_map=first, last_disarmed_velocity=None, failure=None)
     state = {"pose": (.75, 1.25, 0.), "localization_reads": 0}
+    if avoid_approach:
+        check.grids = {exploration_mission.LOCAL_COSTMAP: {
+            "frame": "odom", "resolution_m": .5, "origin_m": [0., 0.],
+            "orientation_xyzw": [0., 0., 0., 1.], "width": 1, "height": 1, "data": [0],
+        }}
 
     def locate(_):
         state["localization_reads"] += 1
@@ -52,6 +58,12 @@ def test_multiroom_mission_uses_supervisor_and_mock_uart(monkeypatch, tmp_path):
             return dict(status=GoalStatus.STATUS_ABORTED, error_code=208)
         path = Path()
         path.header.frame_id = "map"
+        if avoid_approach:
+            for x, y in (start[:2], (start[0] + .5, start[1]) if len(planned) in {2, 3}
+                         else (start[0], start[1] + .5)):
+                entry = PoseStamped()
+                entry.pose.position.x, entry.pose.position.y = x, y
+                path.poses.append(entry)
         pose = PoseStamped()
         pose.pose.position.x, pose.pose.position.y = goal[:2]
         path.poses.append(pose)
@@ -77,7 +89,8 @@ def test_multiroom_mission_uses_supervisor_and_mock_uart(monkeypatch, tmp_path):
                     state["pose"] = (target.x, target.y, 0.)
                     check.live_map = second if accepted_goal == 2 else final
             return SimpleNamespace(status=GoalStatus.STATUS_ABORTED if accepted_goal == 1
-                                   else GoalStatus.STATUS_SUCCEEDED, result=SimpleNamespace(error_code=0))
+                                   else GoalStatus.STATUS_SUCCEEDED, result=SimpleNamespace(
+                                       error_code=106 if avoid_approach and accepted_goal == 1 else 0))
         return future(SimpleNamespace(accepted=True, get_result_async=lambda: SimpleNamespace(done=done, result=result)))
 
     def pump(seconds, ready):
@@ -97,10 +110,14 @@ def test_multiroom_mission_uses_supervisor_and_mock_uart(monkeypatch, tmp_path):
     monkeypatch.setattr(motion.planner, "submit", plan)
     rows = []
     motion.exercise(check, owner, pump, report, read_command=mission.read, poll_command=mission.poll,
-                    journal=rows.append, on_outcome=mission.observe_outcome, orient_path=mission.orient_path)
+                    journal=rows.append, on_outcome=mission.observe_outcome, orient_path=mission.orient_path,
+                    approach_is_new=mission.approach_is_new if avoid_approach else None)
+    if avoid_approach:
+        assert sum(row.get("reason") == "APPROACH_REPEATS_NO_VALID_CONTROL" for row in rows) == 1
     mission.save_map(tmp_path)
     assert report["motion_outcome"] == "EXPLORATION_COMPLETE"
-    assert len(planned) == 4 and len(set(planned)) == 4 and report["submitted_goals"] == 3
+    assert len(planned) == len(set(planned)) == (5 if avoid_approach else 4)
+    assert report["submitted_goals"] == 3
     assert [row["outcome"] for row in rows if row["event"] == "FOLLOW_PATH_RESULT"] == [
         "FOLLOW_PATH_FAILED", "FOLLOW_PATH_SUCCEEDED", "FOLLOW_PATH_SUCCEEDED"]
     assert owner.drive_state()[0] == "STOPPED" and fx.device.operations.count("STOP") == 3
@@ -371,3 +388,38 @@ def test_operational_motion_block_recovery(monkeypatch, scenario):
         assert arms == 1
         assert len(followed) == (2 if scenario == "controller_fault" else 1)
     assert canceled == list(range(2 if scenario in {"repeat", "controller_fault"} else 1))
+
+
+def test_sixth_mission_approach_replay():
+    import os
+    from pathlib import Path as FilePath
+    from tools.diagnostics.step75_6b.recorded_grid import Grid
+    from tools.diagnostics.step75_6d.local_costmap import TOPIC
+
+    evidence = os.environ.get("SIE_STEP79_REPLAY_EVIDENCE")
+    if evidence is None:
+        pytest.skip("set SIE_STEP79_REPLAY_EVIDENCE to checksum-verified sixth mission")
+    directory = FilePath(evidence)
+    goals = [json.loads(line) for line in (directory / "navigation_goals.jsonl").read_text().splitlines()]
+    plans = [row for row in goals if row["event"] == "PLAN_RESULT"]
+    collisions = [json.loads(line) for line in (directory / "nav2_collision_context.jsonl").read_text().splitlines()]
+    check = SimpleNamespace(grids={})
+    mission = exploration_mission.ExplorationMission(check, {}, commands=object())
+    mission.grid = Grid(json.loads((directory / "unified_occupancy_grid.json").read_text()))
+    mission.revision = b"same map content for goals 6 through 14"
+    deferred = []
+    for index, collision in zip(range(6, 15), collisions, strict=True):
+        row = plans[index - 1]
+        assert row["path"][-1]["position_m"] == collision["path_endpoint_m"]
+        check.grids[TOPIC] = collision["local_costmap"]
+        path = Path()
+        for item in row["path"]:
+            pose = PoseStamped()
+            pose.pose.position.x, pose.pose.position.y = item["position_m"][:2]
+            path.poses.append(pose)
+        if mission.approach_is_new(path, row["start"]):
+            mission.observe_outcome({"event": "FOLLOW_PATH_RESULT", "outcome": "FOLLOW_PATH_FAILED",
+                                     "action": {"error_code": 106}})
+        else:
+            deferred.append(index)
+    assert deferred == [9, 11, 12]

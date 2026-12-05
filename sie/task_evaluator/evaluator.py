@@ -109,11 +109,15 @@ def evaluate_recovery(observation, block):
 
 def recovery_retreat_cell(observation, block):
     """A previous position is a candidate only if connected and still observed free."""
-    if block.prior_start_xy is None:
+    return observed_return_cell(observation, block.prior_start_xy)
+
+
+def observed_return_cell(observation, previous_xy):
+    if previous_xy is None:
         return None
     grid = observation.grid
     start = grid.index(*observation.pose[:2])
-    retreat = grid.index(*block.prior_start_xy)
+    retreat = grid.index(*previous_xy)
     if start == retreat or grid.cell(*start) != 0 or grid.cell(*retreat) != 0:
         return None
     free = {(i % grid.width, i // grid.width) for i, value in enumerate(grid.data) if value == 0}

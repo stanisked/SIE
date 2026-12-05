@@ -76,3 +76,22 @@ def recovery_goal(observation, progress, block, attempted, *, travel_reference, 
         return None
     rx, ry, _ = observation.pose
     return (x, y, math.atan2(y - ry, x - rx)), None
+
+
+def approach_signature(points, lookahead, resolution):
+    """Approximate departure geometry at the configured controller lookahead.
+
+    This is a strategy key, not a reconstruction of RPP's collision arc.
+    """
+    if not points:
+        return None
+    remaining = lookahead
+    end = points[0]
+    for point in points[1:]:
+        distance = math.dist(end, point)
+        if distance >= remaining and distance:
+            end = tuple(a + (b - a) * remaining / distance for a, b in zip(end, point))
+            break
+        remaining -= distance
+        end = point
+    return tuple(round((b - a) / resolution) for a, b in zip(points[0], end))

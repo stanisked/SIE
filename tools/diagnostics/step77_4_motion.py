@@ -275,7 +275,8 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
 
 
 def exercise(check, owner, pump, report, *, read_command=None, poll_command=None, journal=None,
-             on_outcome=None, orient_path=None, recovery_epoch=None, recovery_path_is_new=None):
+             on_outcome=None, orient_path=None, recovery_epoch=None, recovery_path_is_new=None,
+             approach_is_new=None):
     """Run an explicitly authorized session using the supplied command source."""
     if read_command is None or poll_command is None:
         commands = LineCommands(sys.stdin.fileno())
@@ -366,6 +367,9 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                     "INVALID_NAV2_PATH_PAYLOAD")
             if recovery_path_is_new is not None and not recovery_path_is_new(paths[0]):
                 log({"event": "GOAL_DEFERRED", "goal": goal, "reason": "RECOVERY_PATH_REPEATS_BLOCKED_ROUTE"})
+                continue
+            if approach_is_new is not None and not approach_is_new(paths[0], start):
+                log({"event": "GOAL_DEFERRED", "goal": goal, "reason": "APPROACH_REPEATS_NO_VALID_CONTROL"})
                 continue
             if orient_path is not None:
                 arrival_yaw = orient_path(paths[0])

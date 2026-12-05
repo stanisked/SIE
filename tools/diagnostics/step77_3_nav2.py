@@ -702,7 +702,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
             exercise(check, owner, pump, report, read_command=mission.read,
                      poll_command=mission.poll, journal=write_goal, on_outcome=mission.observe_outcome,
                      orient_path=mission.orient_path, recovery_epoch=mission.recovery_epoch,
-                     recovery_path_is_new=mission.recovery_path_is_new)
+                     recovery_path_is_new=mission.recovery_path_is_new, approach_is_new=mission.approach_is_new)
             if report.get("motion_outcome") == "OPERATOR_CANCELLED":
                 mission.status("OPERATOR_CANCELLED")
         else:

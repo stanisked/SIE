@@ -7,8 +7,13 @@ import math
 from action_msgs.msg import GoalStatus
 
 from sie.contracts.motion_recovery import StoppedMotionBlock
-from sie.decision_engine.engine import arrival_heading, exploration_goal, recovery_goal
-from sie.task_evaluator.evaluator import evaluate_exploration, evaluate_recovery, recovery_retreat_cell
+from sie.decision_engine.engine import approach_signature, arrival_heading, exploration_goal, recovery_goal
+from sie.task_evaluator.evaluator import (
+    evaluate_exploration, evaluate_recovery, observed_return_cell, recovery_retreat_cell,
+)
+from nav2_msgs.action import FollowPath
+
+from .step75_6d.local_costmap import TOPIC as LOCAL_COSTMAP
 from sie.world_state.updater import WorldStateManager
 
 from .step75_6b.recorded_grid import Grid
@@ -41,6 +46,9 @@ class ExplorationMission:
         self.recovery_goal_epoch = None
         self.blocked_goals = {}
         self.blocked_routes = set()
+        self.collision_context = None
+        self.failed_approaches = set()
+        self.planned_approach = None
 
     def poll(self):
         self.commands.poll()  # STOP, CANCEL and EOF remain available.
@@ -77,6 +85,24 @@ class ExplorationMission:
         if block is not None and pose_stamp_ns >= block.minimum_pose_stamp_ns:
             return self.recovery_goal_epoch
         return None
+
+    def approach_is_new(self, path, start):
+        cost = getattr(self.check, "grids", {}).get(LOCAL_COSTMAP)
+        if cost is None:
+            self.planned_approach = None
+            return True
+        # Occupancy changes are evidence. Map/costmap publication stamps
+        # alone do not make a failed approach new.
+        content = tuple(cost[name] for name in (
+            "frame", "resolution_m", "origin_m", "orientation_xyzw", "width", "height", "data"))
+        context = self.revision, tuple(start)
+        if self.collision_context != context:
+            self.collision_context = context
+            self.failed_approaches.clear()
+        points = [(row.pose.position.x, row.pose.position.y) for row in path.poses]
+        self.planned_approach = (sha256(json.dumps(content).encode()).digest(),
+                                 approach_signature(points, self.lookahead, self.grid.resolution))
+        return self.planned_approach not in self.failed_approaches
 
     def recovery_path_is_new(self, path):
         if self.world.stopped_motion_block is None:
@@ -117,6 +143,8 @@ class ExplorationMission:
                       getattr(self.check, "localization_unavailable_reason", None) or "LOCALIZATION_UNAVAILABLE")
             self.status(reason)
             return None
+        if self.collision_context != (self.revision, observation.pose):
+            self.failed_approaches.clear()
         progress_key = self.revision, self.grid.index(*observation.pose[:2])
         if progress_key != self.progress_key:
             self.progress = evaluate_exploration(observation)
@@ -154,7 +182,7 @@ class ExplorationMission:
                 return None
             self.recovery_goal_epoch = block.blocked_epoch
             return self.select(candidate, observation, recovery=True)
-        if not progress.frontiers:
+        if not progress.frontiers and not self.failed_approaches:
             if progress.start_occupancy != 0:
                 self.status("NO_FRONTIER_CONFIRMED_FROM_NONFREE_START_CELL")
                 return None
@@ -176,6 +204,13 @@ class ExplorationMission:
         candidate = exploration_goal(observation, progress, self.attempted,
                                      travel_reference=self.travel_reference, lookahead=self.lookahead,
                                      recent_approaches=repeated)
+        if candidate is None and self.failed_approaches:
+            retreat = observed_return_cell(observation, self.last_successful_start)
+            if retreat is not None:
+                x, y = observation.grid.center(*retreat)
+                if (x, y) not in self.attempted:
+                    rx, ry, _ = observation.pose
+                    return self.select(((x, y, math.atan2(y - ry, x - rx)), None), observation)
         if candidate is None:
             if self.failed and self.retry_after_stamp is None:
                 self.retry_after_stamp = self.grid.stamp
@@ -227,7 +262,11 @@ class ExplorationMission:
             self.blocked_goals[observation.failed_goal_xy] = self.revision
             self.blocked_routes.add(tuple(row["path_xy"]))
             self.status("MOTION_BLOCK_STOPPED")
+        if event == "FOLLOW_PATH_RESULT" and (row.get("action") or {}).get(
+                "error_code") == FollowPath.Result.NO_VALID_CONTROL and self.planned_approach is not None:
+            self.failed_approaches.add(self.planned_approach)
         if event == "FOLLOW_PATH_RESULT" and row.get("outcome") == "FOLLOW_PATH_SUCCEEDED":
+            self.failed_approaches.clear()
             self.last_successful_start = self.inflight_start
             self.world.observe_stopped_motion_block(None)
             self.blocked_goals.clear()
