@@ -1,5 +1,9 @@
 # Step 80.4 integrated maneuver execution
 
+## Step 81 maneuver execution · 2026-12-05
+
+Step 80 comparative evidence is preserved. NavFn + RPP stays the working baseline. The opt-in State Lattice + RPP candidate uses existing execution authority at required direction transitions. The State 303 heading correction and native segmented acceptance remain open. [Evidence and Jazzy procedure](SIE_STEP81_MANEUVER_EXECUTION.md)
+
 Baseline `34a322f97b5233ceb2658fb082cd228bc7061c0f`. Executable
 `1c42cee05619bd00e13998c20340e2e3aa79c7bc`. Software verification and
 operator-run Jazzy preparation on 2026-12-05.

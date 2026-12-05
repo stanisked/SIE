@@ -1,5 +1,9 @@
 # SIE Project Context
 
+## Step 81 maneuver execution · 2026-12-05
+
+Step 80 comparative evidence is preserved. NavFn + RPP stays the working baseline. The opt-in State Lattice + RPP candidate uses existing execution authority at required direction transitions. The State 303 heading correction and native segmented acceptance remain open. [Evidence and Jazzy procedure](docs/handoffs/SIE_STEP81_MANEUVER_EXECUTION.md)
+
 ## Step 80.4 integrated maneuver fixture · 2026-12-05
 
 The prior Pi comparison demonstrated reverse with State Lattice + RPP and a pure-rotation progress failure. Step 80.4 verifies the host reverse and cusp execution path with the existing supervisor and mock UART. Native integrated Jazzy profiles remain open. [Evidence, limits and Pi command](docs/handoffs/SIE_STEP80_4_INTEGRATED_MANEUVERS.md)
