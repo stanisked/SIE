@@ -1,5 +1,9 @@
 # Step 80 spatial experience and navigation capability
 
+## Step 80.4 integrated maneuver fixture · 2026-12-05
+
+The prior Pi comparison demonstrated reverse with State Lattice + RPP and a pure-rotation progress failure. Step 80.4 verifies the host reverse and cusp execution path with the existing supervisor and mock UART. Native integrated Jazzy profiles remain open. [Evidence, limits and Pi command](SIE_STEP80_4_INTEGRATED_MANEUVERS.md)
+
 Date 2026-12-05. Baseline `d54335da6c43c71c62e483d2bc940576b9ff6253`.
 Seventh mission `sie_exploration.r4F1gY` remains
 `PASS / OPERATOR_CANCELLED`, `EXPLORATION_INCOMPLETE`.

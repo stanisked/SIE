@@ -1,5 +1,9 @@
 # SIE cart + Shadow: verified working baseline
 
+## Step 80.4 integrated maneuver fixture · 2026-12-05
+
+The prior Pi comparison demonstrated reverse with State Lattice + RPP and a pure-rotation progress failure. Step 80.4 verifies the host reverse and cusp execution path with the existing supervisor and mock UART. Native integrated Jazzy profiles remain open. [Evidence, limits and Pi command](SIE_STEP80_4_INTEGRATED_MANEUVERS.md)
+
 ## Step 80 spatial experience checkpoint · 2026-12-05
 
 Seventh mission `r4F1gY` remains `PASS / OPERATOR_CANCELLED`, `EXPLORATION_INCOMPLETE`. Step 80 adds an opt-in maneuver experience and departure strategy candidate. The existing NavFn + RPP runtime profile remains the default. State Lattice + reverse-capable RPP is an isolated verification profile. Pi Jazzy plugin results and physical acceptance remain open. ARCH-014 and all existing physical protections apply. [Evidence and Jazzy procedure](SIE_STEP80_SPATIAL_EXPERIENCE.md)
