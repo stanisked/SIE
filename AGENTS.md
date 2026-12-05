@@ -1,5 +1,13 @@
 # SIE project instructions for Codex
 
+## Continuation checkpoint · 2026-12-06
+
+**FACT — software candidate published; native acceptance OPEN.** Step 84.1–84.2 executable `aef2341f9ef0a6ba874e2bb0f2cf235856db104a`; preceding documentation HEAD `becdcc2d0ea3b98a2a05a9cf9e058272383bd314`. Host Lyrical: 185 PASS / 4 SKIP, mock UART. Strategy process separation reduced the measured maximum odom receipt gap from 1373.3 to 173.6 ms and mock STOP acknowledgement from 1215.4 to 120.8 ms. These are host fixture results, not physical stopping measurements. The original seventh, eighth and ninth missions remain PASS / OPERATOR_CANCELLED, EXPLORATION_INCOMPLETE. Step 83 audit identified ROS callback starvation during strategy calculation and separate geometric/continuation failures. No tenth mission has started.
+
+**NEXT — resume here.** Reconcile the laptop checkout with the published branch without overwriting local work. With traction power disconnected, run the focused Step 84 native Jazzy verification on Pi using the previously working SSH target `elwis@100.70.100.29` (mDNS `piecake.local` failed previously). Review the checksummed evidence and independent DDS teardown before acceptance. Then address Step 84.3 intermediate maneuver continuation from measured SE(2), Step 84.4 return to actual visited SE(2), and Step 84.5 boundary UNKNOWN [75,73] with independent local evidence, without rewriting the map or weakening collision/STOP protection. Do not start mission 10 before these evidenced defects are resolved and native validation reviewed. Preserve firmware Step 79.1, traction, calibration, existing SLAM/Nav2 parameters, ARCH-014 and single execution authority. No powered movement is authorized by this documentation checkpoint.
+
+See [Step 84 handoff](docs/handoffs/SIE_STEP84_SPATIAL_RUNTIME.md).
+
 ## Step 84.1–84.2 nonblocking spatial runtime · 2026-12-05
 
 The spatial strategy profile evaluates immutable observations in a separate process and rechecks the selected departure against current evidence. Production exploration joins map and odom at a real encoder timestamp. Host DDS and mock UART passed 185 regressions, with four skips. The isolated native Pi Jazzy check is prepared. Ninth-mission results remain historical, and no tenth mission has started. [Handoff and Jazzy command](docs/handoffs/SIE_STEP84_SPATIAL_RUNTIME.md)
