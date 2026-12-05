@@ -82,6 +82,7 @@ def test_native_recorded_state303_route_preserves_unsupported_heading_correction
 
 
 def test_mission_keeps_unsupported_goal_deferred_until_relevant_context_changes(monkeypatch):
+    import time
     from dataclasses import replace
     from test_step80_experience import BODY
     from tools.diagnostics.exploration_mission import ExplorationMission, LOCAL_COSTMAP
@@ -92,7 +93,14 @@ def test_mission_keeps_unsupported_goal_deferred_until_relevant_context_changes(
                 data=[0] * 1600)
     cost = dict(frame="odom", stamp_ns=1, width=40, height=40, resolution_m=.05,
                 origin_m=(-1., -1., 0.), orientation_xyzw=(0., 0., 0., 1.), data=[0] * 1600)
+    grid["data"][19 * 40 + 18] = -1
+    well_received = time.monotonic_ns() - 10_000_000
     check = SimpleNamespace(live_map=grid, grids={LOCAL_COSTMAP: cost},
+                            uart_worker=SimpleNamespace(mode="STOPPED", armed=False, transition=False,
+                                                        quiet_feedback=lambda: True),
+                            grid_receipt_s={LOCAL_COSTMAP: time.monotonic()},
+                            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=2)),
+                            scans={1: dict(input_tf="AVAILABLE", receipt_monotonic_ns=well_received)},
                             tf_buffer=SimpleNamespace(lookup_transform=lambda *args: SimpleNamespace(
                                 transform=SimpleNamespace(translation=SimpleNamespace(x=0., y=0.),
                                                           rotation=SimpleNamespace(x=0., y=0., z=0., w=1.)))))
@@ -102,7 +110,8 @@ def test_mission_keeps_unsupported_goal_deferred_until_relevant_context_changes(
         evaluate(o), frontiers=((26, 20),), viewpoints=(Viewpoint((26, 20), (26, 20), 1, 0, 1),)))
     report = {"boot_session_id": "boot"}
     mission = ExplorationMission(check, report, footprint=BODY, capability="lattice", commands=object(),
-                                 locate=lambda _: ((0., 0., 0.), 1), verified_strategies={"FRONTIER_DEPARTURE"})
+                                 locate=lambda _: ((0., 0., 0.), 1), pose_margin=.003,
+                                 verified_strategies={"FRONTIER_DEPARTURE"})
     first = mission.next_goal()
     assert first.startswith("GOAL")
     mission.observe_outcome(dict(event="FOLLOW_PATH_RESULT", outcome="MANEUVER_ROTATION_PRIMITIVE_UNSUPPORTED",
@@ -113,9 +122,8 @@ def test_mission_keeps_unsupported_goal_deferred_until_relevant_context_changes(
     check.live_map = {**grid, "data": changed, "header_stamp_ns": 2}
     assert mission.next_goal() is None
     assert report["exploration_status"] == "WAITING_FOR_RELEVANT_SPATIAL_EVIDENCE"
-    changed = list(cost["data"])
-    changed[20 * 40 + 25] = 1  # fresh relevant cost observation, still traversable
-    check.grids[LOCAL_COSTMAP] = {**cost, "stamp_ns": 3, "data": changed}
+    changed[19 * 40 + 18] = 0  # Relevant under-body global observation now corroborates local support.
+    check.live_map = {**grid, "data": changed, "header_stamp_ns": 3}
     assert mission.next_goal() == first
 
 

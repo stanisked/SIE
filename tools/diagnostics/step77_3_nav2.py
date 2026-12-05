@@ -486,13 +486,24 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     mapper_parameters = yaml.safe_load(mapper_yaml.read_text())["slam_toolbox"]["ros__parameters"]
     if explore:
         from .exploration_mission import ExplorationMission
+        from .step80_experience import encoder_pose_margin
         rpp = controller_config[controller.OWNER]["ros__parameters"]["FollowPath"]
+        local_parameters = controller_config[costmap.OWNER]["ros__parameters"]
+        independent_ld19 = (local_parameters.get("track_unknown_space") is True
+                            and local_parameters.get("obstacle_layer.footprint_clearing_enabled") is False
+                            and local_parameters.get("obstacle_layer.observation_sources") == "ld19"
+                            and local_parameters.get("obstacle_layer.ld19.topic") == slam.SCAN
+                            and local_parameters.get("obstacle_layer.ld19.marking") is True
+                            and local_parameters.get("obstacle_layer.ld19.clearing") is True
+                            and local_parameters.get("obstacle_layer.ld19.inf_is_valid") is False)
         check.exploration = ExplorationMission(
             check, report, travel_reference=mapper_parameters["minimum_travel_distance"],
             lookahead=rpp["lookahead_dist"], approach_distance=rpp["approach_velocity_scaling_dist"],
             journal=write_goal,
             footprint=footprint if maneuver_profile or os.environ.get("SIE_SPATIAL_EXPERIENCE") == "1" else None,
             capability="lattice" if maneuver_profile else "navfn",
+            pose_margin=(encoder_pose_margin(geometry_from_checkout(source), footprint)
+                         if maneuver_profile and independent_ld19 else None),
             verified_strategies=({"FORWARD", "REVERSE", "ARC_LEFT", "FRONTIER_DEPARTURE", "RETURN"}
                                  if maneuver_profile else None))
 

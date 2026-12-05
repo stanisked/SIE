@@ -472,7 +472,9 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                 log({"event": "GOAL_DEFERRED", "goal": goal, "reason": "RECOVERY_PATH_REPEATS_BLOCKED_ROUTE"})
                 continue
             if approach_is_new is not None and not approach_is_new(paths[0], start):
-                log({"event": "GOAL_DEFERRED", "goal": goal, "reason": "APPROACH_REPEATS_NO_VALID_CONTROL"})
+                reason = ("APPROACH_REPEATS_FAILED_DEPARTURE" if maneuver_config is not None
+                          else "APPROACH_REPEATS_NO_VALID_CONTROL")
+                log({"event": "GOAL_DEFERRED", "goal": goal, "reason": reason})
                 continue
             if orient_path is not None:
                 arrival_yaw = orient_path(paths[0])
@@ -482,6 +484,7 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                          "path_end_xy_m": [paths[0].poses[-1].pose.position.x,
                                            paths[0].poses[-1].pose.position.y]})
             attempt = {"submitted_goals": report["submitted_goals"]}
+            report.pop("maneuver_departure", None)
             goal_index += 1
             trace = getattr(check, "motion_trace", None)
             if trace is not None:
@@ -533,6 +536,7 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                              "armed_epoch": attempt.get("armed_epoch"),
                              "action_terminated": attempt.get("follow_path_terminated"),
                              "maneuvers": attempt.get("maneuvers"),
+                             "departure_observation": report.get("maneuver_departure"),
                              "stopped_poses": stopped_poses,
                              "accepted_nonzero_commands": (report["nonzero_velocity_commands"] - delivered_before
                                                            if delivered_before is not None else None)})

@@ -18,9 +18,9 @@ def test_controlled_paths_contain_real_cusp_and_rotation():
     assert path_intent(paths["embedded_rotation"]) == ["FORWARD", "ROTATION", "FORWARD"]
 
 
-@pytest.mark.parametrize(("cusp", "segmented"), [(False, False), (True, False), (True, True)])
+@pytest.mark.parametrize(("cusp", "segmented", "step82"), [(False, False, False), (True, False, False), (True, True, False), (False, True, True)])
 @pytest.mark.skipif(not os.environ.get("SIE_STEP80_DDS"), reason="isolated DDS fixture opt-in")
-def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path, cusp, segmented):
+def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path, cusp, segmented, step82):
     import rclpy
     from geometry_msgs.msg import TwistStamped
     from nav2_msgs.action import FollowPath
@@ -95,8 +95,40 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
             if cusp:
                 poses.insert(1, (.20 if segmented else .03, 0., 0.))
             path.poses = [pose_message(path.header.stamp, p) for p in poses]
+            departure = None
+            if step82:
+                from tools.diagnostics.exploration_mission import ExplorationMission, LOCAL_COSTMAP
+                from tools.diagnostics.step75_6b.recorded_grid import Footprint
+
+                origin = (-1., -1., 0.)
+                layout = dict(width=40, height=40, resolution_m=.05)
+                orientation = (0., 0., 0., 1.)
+                global_data = [0] * 1600
+                global_data[20 * 40 + 22] = -1
+                mock_node.live_map = dict(**layout, frame="map", header_stamp_ns=1,
+                                          origin=dict(position_m=origin, orientation_xyzw=orientation),
+                                          data=global_data)
+                mock_node.uart_worker = binding.worker
+                departure_report = {"boot_session_id": binding.boot}
+                body = Footprint([(-.2, -.15), (.2, -.15), (.2, .15), (-.2, .15)])
+                mission = ExplorationMission(mock_node, departure_report, footprint=body,
+                                             capability="lattice", pose_margin=.003)
+
+                def departure(part, expected, stamp, tolerances):
+                    now = mock_node.get_clock().now().nanoseconds
+                    raw = dict(**layout, frame="odom", stamp_ns=now, origin_m=origin,
+                               orientation_xyzw=orientation, data=[0] * 1600)
+                    mock_node.grids = {LOCAL_COSTMAP: raw}
+                    mock_node.scans = {binding.last_scan_stamp: {
+                        "input_tf": "AVAILABLE", "receipt_monotonic_ns": time.monotonic_ns()}}
+                    mock_node.grid_receipt_s = {LOCAL_COSTMAP: time.monotonic()}
+                    return mission.maneuver_departure(part, expected, stamp, tolerances)
+
             case = binding.follow(client, path, pump, start=(0., 0., 0.) if segmented else None,
-                                  maneuver_config=(.02, .15) if segmented else None)
+                                  maneuver_config=(.02, .15) if segmented else None, departure=departure)
+            if step82:
+                assert departure_report["maneuver_departure"]["initial_unknown"] == [(22, 20)]
+                assert global_data[20 * 40 + 22] == -1
             assert case["outcome"] == "FOLLOW_PATH_SUCCEEDED"
             assert case["follow_path_terminated"] is True
             assert any(r < 0 and l < 0 for r, l in case["accepted_targets"])

@@ -29,7 +29,7 @@ from .step75_5b_graph_probe import inspect_domain
 from .step75_6b import diagnostic
 from .step75_6e import controller, synthetic
 from .step76.fixture import geometry_from_checkout
-from .step80_experience import pose_of
+from .step80_experience import cost_grid, encoder_pose_margin, pose_of, relative, spatial_departure, transform
 from .step80_lattice import configure, controller_candidate
 from .step80_maneuvers import explicit_maneuvers, path_intent, wheel_sign_changes
 
@@ -79,6 +79,9 @@ def run(args):
                          origin={"position_m": [-1.75, -1.75, 0.], "orientation_xyzw": [0., 0., 0., 1.]},
                          data=[(-1 if x >= 115 else 100 if x < 5 or y < 5 or y >= 65 else 0)
                                for y in range(height) for x in range(width)]))
+    if args.step82_departure:
+        unknown = grid.index(-.12, .02)
+        grid.data[unknown[1] * grid.width + unknown[0]] = -1
     pc, _ = diagnostic.effective_config(args.output, grid, footprint)
     cc, _ = controller.settings(args.output, profile, progress_angle_rad=.50)
     if args.primitives:
@@ -198,6 +201,38 @@ def run(args):
                 cases.append({**recorded, "name": "state303_translation_after_heading",
                               "start": recorded["explicit_path"][0],
                               "assumption": "INITIAL_HEADING_ALREADY_ACHIEVED_IN_FIXTURE"})
+        if args.step82_departure:
+            from .exploration_mission import ExplorationMission, LOCAL_COSTMAP
+
+            cases = [dict(name="step82_departure", start=(0., 0., 0.), goal=(.4, 0., 0.),
+                          explicit_path=((0., 0., 0.), (.2, 0., 0.), (.4, 0., 0.)))]
+            goal_check = cc[controller.OWNER]["ros__parameters"]["goal_checker"]
+            maneuver_config = (goal_check["xy_goal_tolerance"], goal_check["yaw_goal_tolerance"])
+            node.grids, node.grid_receipt_s, node.scans = {}, {}, {}
+            node.uart_worker = mock.worker
+            node.live_map = dict(frame="map", header_stamp_ns=1, width=grid.width, height=grid.height,
+                                 resolution_m=grid.resolution, data=grid.data,
+                                 origin=dict(position_m=grid.origin, orientation_xyzw=grid.orientation))
+            departure_report = {"boot_session_id": mock.boot}
+            mission = ExplorationMission(node, departure_report, footprint=footprint, capability="lattice",
+                                         pose_margin=encoder_pose_margin(geometry, footprint))
+
+            def departure(part, expected, stamp, tolerances):
+                as_scan = recorder.inputs.get("scan")
+                as_grid = recorder.inputs.get("costmap")
+                if as_scan is not None and as_grid is not None:
+                    receipt, lidar_stamp = as_scan
+                    current = node.get_clock().now().nanoseconds
+                    node.scans = {key: value for key, value in node.scans.items()
+                                  if 0 <= current - key <= controller.INPUT_MAX_AGE_S * 1e9}
+                    node.scans[lidar_stamp] = dict(receipt_monotonic_ns=round(receipt * 1e9))
+                    for key, sample in node.scans.items():
+                        sample["input_tf"] = ("AVAILABLE" if node.tf_buffer.can_transform(
+                            "odom", "ld19_sensor", Time(nanoseconds=key)) else None)
+                    node.grids[LOCAL_COSTMAP] = recorder.grid
+                    node.grid_receipt_s[LOCAL_COSTMAP] = as_grid[0]
+                return mission.maneuver_departure(part, expected, stamp, tolerances)
+
         readback = diagnostic.verify_parameters(node, pc)
         if follow is not None:
             readback.update({name: diagnostic.verify_node_parameters(
@@ -243,12 +278,17 @@ def run(args):
                 row["recorded_map_sweep"] = case["recorded_sweep"]
             poses = [pose_of(p.pose) for p in paths[0].poses] if paths else []
             row["swept_collision"] = footprint.sweep(grid, [start, *poses]) if poses else None
+            if args.step82_departure and row["swept_collision"] == {
+                    "interval": 0, "cell": list(unknown), "occupancy": -1}:
+                # The actual production evaluator below requires live simulated
+                # LD19 support. The historical strict result remains recorded.
+                row["strict_initial_footprint_hit"] = row["swept_collision"]
             row["path_intent"] = path_intent([start, *poses])
             executable = ("explicit_path" in case or
                           (row.get("status"), row.get("error_code")) == (GoalStatus.STATUS_SUCCEEDED, 0))
             before = costs(processes)
             if (mock is not None and follow is not None and poses and executable
-                    and row["swept_collision"] is None):
+                    and (row["swept_collision"] is None or row.get("strict_initial_footprint_hit"))):
                 begun = time.monotonic()
                 try:
                     row["mock_execution"] = mock.follow(follow, paths[0], pump, start=start,
@@ -276,6 +316,22 @@ def run(args):
                 row["simulated_center_travel_m"] = sum(
                     math.dist(a[:2], b[:2]) for a, b in zip(trajectory, trajectory[1:]))
                 row["follow"] = result.get("follow_path")
+                if args.step82_departure:
+                    row["departure_observation"] = departure_report.get("maneuver_departure")
+                    actual_odom = [transform(start_proof["odom_pose"], relative(start, pose))
+                                   for pose in trajectory]
+                    actual = spatial_departure(
+                        footprint, grid, cost_grid(recorder.grid), trajectory, actual_odom,
+                        margin=mission.pose_margin, initial_unknown=True)
+                    row["executed_departure_sweep"] = {key: actual[key] for key in ("global", "local")}
+                    observation = row["departure_observation"] or {}
+                    row["departure_accepted"] = bool(
+                        row.get("strict_initial_footprint_hit")
+                        and tuple(unknown) in observation.get("initial_unknown", ())
+                        and row["outcome"] == "FOLLOW_PATH_SUCCEEDED"
+                        and result.get("follow_path_terminated") and result.get("priority_stop_verified")
+                        and result.get("stop_spatial_proof") and result.get("accepted_targets")
+                        and not any(row["executed_departure_sweep"].values()))
                 if args.step81_spin:
                     from .step81_spin import fixture_accepted
                     row["route_accepted"] = fixture_accepted(row, original=case is recorded)
@@ -340,10 +396,12 @@ def run(args):
         try:
             stack.close()
         finally:
-            finish(node, transitions, processes, args.output, observe_graph=not args.step81_spin)
+            finish(node, transitions, processes, args.output, observe_graph=not (args.step81_spin or args.step82_departure))
     if any(row.get("outcome") == "INVALID_FIXTURE" for row in results):
         return 2
     if args.step81_spin and (len(results) != 2 or not all(row.get("route_accepted") for row in results)):
+        return 3
+    if args.step82_departure and (len(results) != 1 or not results[0].get("departure_accepted")):
         return 3
     return 0
 
@@ -388,6 +446,7 @@ def main():
     parser.add_argument("--mock-uart", action="store_true")
     parser.add_argument("--step81-route", type=Path)
     parser.add_argument("--step81-spin", action="store_true")
+    parser.add_argument("--step82-departure", action="store_true")
     parser.add_argument("--controller", choices=("rpp", "shim", "mppi"), default="rpp")
     parser.add_argument("--cases", type=Path, help="Common stamped-state XY/yaw start and goal pairs")
     args = parser.parse_args()
@@ -402,6 +461,9 @@ def main():
         parser.error("Step 81 requires the isolated lattice RPP mock fixture")
     if args.step81_spin and not args.step81_route:
         parser.error("Step 81.1 requires the verified State 303 route")
+    if args.step82_departure and (not args.mock_uart or args.controller != "rpp"
+                                 or args.step81_route or args.cases):
+        parser.error("Step 82 uses one departure in the isolated lattice RPP mock fixture")
     args.output.mkdir()
     raise SystemExit(run(args))
 
