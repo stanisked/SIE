@@ -501,3 +501,126 @@ The Graphify snapshot used a clean Git archive of packaging commit
 and 25,989 edges. Graph SHA-256
 `97633b5d9dc01074dc6834956e8de54402b2e88c51e134606945bbcebc8d7b21`.
 Local graph `../graphify-step81-mission-6b78a97b850e/source/graphify-out/graph.json`.
+
+## Step 82 consistent spatial departure
+
+**FACT.** The eighth mission package `sie_exploration.uUWRW5` passed
+41/41 checksums. Its manifest SHA-256 is
+`fe281b50f4c41d44be3480f6fa1aa4f7f092946857911f408008c57a0047391c`.
+Baseline `7d99c9a5260b6848ea80edbfe5ea6a5965399823`. Boot
+`2AF2C60B88871D6D`. The original result remains
+`PASS / OPERATOR_CANCELLED`, with exploration incomplete. The last
+confirmed STOP was epoch 320 at map pose
+`[0.2458595769597131, -0.013292808472925568, 0.13996141966155837]`.
+Initial and final grids each recorded 1,720 free cells. Seven
+`MANEUVER_DEPARTURE_BLOCKED` outcomes preceded six strategy
+deferrals with the old `APPROACH_REPEATS_NO_VALID_CONTROL` label.
+
+**Replay.** The retained full global grid and original native plans
+5–10 and 12–17 reproduce `interval: 0, cell: [70,74], occupancy: -1`
+in every strict sweep. The eighth-mission journal records a contemporaneous
+local no-hit for the retained departure refusal, but the only full
+local costmap archive is from startup. Conditional on independently
+supported local clearance, 12/12 original departures pass the existing
+0.30 m swept lookahead and 4/12 complete routes pass the global sweep
+(goals 5, 6, 7, 10). The regression uses an explicitly synthetic
+local grid for that conditional comparison. The retained physical
+maps and paths were left intact. These counts establish recorded
+geometry and software behavior. Physical execution of those routes
+remains open.
+
+**DECISION.** Strategic probes and native-route departure checks share
+`ExplorationMission.evaluate_departure()` and `spatial_departure()`.
+The opt-in lattice profile grants a global UNKNOWN exception only with
+fresh, quiet encoder feedback in a stopped execution state, same-stamp
+map and odom poses, a current odom costmap and a fresh raw LD19 scan
+with input TF. The costmap must track UNKNOWN and use LD19 marking
+and clearing with footprint clearing disabled. The checked local sweep
+must remain clear. A recent scan and a current observation-backed grid
+provide independent support. They do not prove every cell was
+re-observed in the newest scan.
+
+The initial eligible cells intersect the footprint even after erosion by
+the encoder-resolution margin, 3.107 mm for the current calibration.
+Sweeps use the corresponding expanded envelope. This margin accounts for
+one tick per wheel projected into translation and yaw at the footprint
+edge. It is not a measurement of absolute SLAM error. The continuous
+sweep retires eligible cells on exit and refuses new UNKNOWN, re-entry,
+occupied or out-of-bounds cells. During active Spin only the previously
+eligible cells can carry forward, with the original map/odom reference
+and current local obstacle checks. Occupancy values are unchanged.
+Native RPP and Spin collision checking, execution ownership and all
+physical protections continue to apply.
+
+Initial-footprint support refusals are journaled separately from genuine
+native `NO_VALID_CONTROL`. A pre-action support refusal does not establish
+a failed maneuver preference. The goal journal retains the global and
+local hits, map/odom pose, observation stamps and eligible initial cells.
+
+**OPEN.** There were 76 transitions into
+`WAITING_FOR_MAP_POSE_AT_ENCODER_STAMP`. Matching TF receipts show
+encoder-to-map-horizon gaps as large as approximately 2.36 s in the
+eighth mission. Freshness limits and the production encoder-time
+lookup were preserved. This change addresses the independent geometric
+deadlock. Neither the dormant TF gaps nor apartment-wide physical
+exploration are closed. ARCH-014 remediation remains PARTIAL and
+compliance OPEN.
+
+### Verification
+
+Host ROS 2 Lyrical focused regressions with localhost DDS and mock UART
+passed 173 tests, with 4 environment-dependent skips. The eighth-mission
+replay and a real DDS FollowPath exchange using a scripted action server
+passed. The latter exercised the production departure callback through
+the existing supervisor, accepted reverse CVEL targets and confirmed
+terminal STOP. This is separate from the native Jazzy plugin check.
+The Pi declined unattended SSH, so no Pi execution result is recorded
+for Step 82.
+
+Run the one-case native Jazzy check from the published laptop checkout.
+Use an unused Pi domain for this isolated fixture. It uses native
+RPP and a simulated LD19 feeding the native local costmap, and mock
+UART throughout. The fixture retains the old strict initial hit and
+requires actual action completion, nonzero mock ACKs, STOP and a clear
+executed sweep. It takes an independent DDS inventory after process
+exit and writes its checksummed evidence path.
+
+```bash
+SIE_PI_SSH_TARGET=elwis@piecake.local bash tools/diagnostics/step75_5a_tf_audit/verify-goal-recovery-jazzy.sh --laptop 198 step82
+```
+
+### Graphify provenance
+
+Graphify was rebuilt from a clean Git archive of executable
+`392b335420d9636fc1c4c134fb398bced7300e69` using
+`graphify update <archive> --no-cluster`. It extracted 9,944 nodes and
+27,098 edges. Graph SHA-256
+`37914c2100d70fcda2463602a097547f8d933b043cb43aaa76fc65fb97856e99`.
+The local artifact is
+`../graphify-step82-392b335420d9/source/graphify-out/graph.json`
+relative to the repo root. Directed queries confirmed both call paths to
+`spatial_departure()` through `evaluate_departure()`. The extractor
+reported 21 partially parsed files outside this change. The geometry
+and execution claims were checked against source and the regressions.
+
+### Ninth supervised exploration
+
+Use the existing profile and [hardware preflight](#step-812-native-acceptance-and-eighth-mission).
+Keep the independent traction cutoff within reach and inspect the
+starting area for obstacles below the LD19 plane. The command stages
+the reviewed Git checkout. Only the operator can enable traction
+and authorize the session with one `START`. SIE chooses goals and
+executes maneuvers thereafter.
+
+```bash
+SIE_PI_SSH_TARGET=elwis@piecake.local \
+SIE_MANEUVER_EXECUTION=1 SIE_ROTATION_PRIMITIVES=1 SIE_SPATIAL_EXPERIENCE=1 \
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh explore-apartment
+```
+
+Keep `STOP` and `CANCEL` available, and cut traction independently
+if motion becomes unsafe. Preserve the printed checksummed experiment
+package and the unified occupancy map. Evaluate actual departures and
+coverage separately from launcher shutdown status. The NavFn + RPP
+rollback command is in the previous procedure. This preparation
+does not require flashing, parameter changes, or physical movement.
