@@ -117,7 +117,7 @@ uint32_t nowMs = 100;
 uint64_t continuousNowMs() { return nowMs; }
 void xSemaphoreTake(int, int) {}
 void xSemaphoreGive(int) {}
-void applyContinuousOutputs() {}
+void applyContinuousOutputs(bool) {}
 bool motionOrSquareIsBusy() { return legacyBusy; }
 bool continuousIndependentGuardsClear() { return !steeredSafetyLatched.load(); }
 #endif
