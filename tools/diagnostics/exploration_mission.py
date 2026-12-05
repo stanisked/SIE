@@ -1,7 +1,7 @@
 """Autonomous R38 command provider for the existing Nav2 supervisor."""
 
 from hashlib import sha256
-from dataclasses import asdict
+from dataclasses import asdict, replace
 import json
 import math
 
@@ -22,7 +22,7 @@ from sie.world_state.updater import WorldStateManager
 
 from .step75_6b.recorded_grid import Grid, planar_yaw
 from .step80_experience import (cost_grid, departure_context, departure_model, pose_of, prefix, probe,
-                                relative, swept_observation_blocked, transform)
+                                relative, swept_observation_blocked, swept_region, transform)
 from rclpy.time import Time
 from tf2_ros import TransformException
 from .step77_4_motion import LineCommands, MissionComplete, localization
@@ -48,6 +48,7 @@ class ExplorationMission:
         self.maneuver_start = None
         self.actual_departure = None
         self.deferred = set()
+        self.route_deferrals = set()
         self.progress_key = self.progress = None
         self.world = WorldStateManager()
         self.report = report
@@ -121,6 +122,8 @@ class ExplorationMission:
             odom = [transform(anchor.se2, relative(start, point)) for point in route]
             self.actual_departure = departure_context(
                 grid, anchor, odom, self.footprint, self.continuity())
+            if self.capability == "lattice":
+                self.actual_departure = replace(self.actual_departure, global_support=self.global_support(route))
             return not failed_departure(self.actual_departure, self.world.maneuvers)
         if cost is None:
             self.planned_approach = None
@@ -353,6 +356,38 @@ class ExplorationMission:
         except (TransformException, ValueError):
             return None
 
+    def global_support(self, route):
+        return tuple(sorted((tuple(round(value, 6) for value in self.grid.center(*cell)), self.grid.cell(*cell))
+                            for cell in swept_region(self.grid, route, self.footprint)))
+
+    def maneuver_departure(self, part, expected, stopped_stamp, tolerances):
+        from .step75_6e.controller import COSTMAP_MAX_AGE_S
+        from .step81_route import departure_hits
+
+        localized = self.locate(self.check)
+        if localized is None:
+            return "MANEUVER_LOCALIZATION_UNAVAILABLE"
+        stamped = StampedPose("map", localized[1], localized[0])
+        if (math.dist(stamped.se2[:2], expected[:2]) > tolerances[0]
+                or abs(math.remainder(stamped.se2[2] - expected[2], math.tau)) > tolerances[1]):
+            return "MANEUVER_LOCALIZATION_CHANGED"
+        current = self.strategic_observation(stamped)
+        if current is None:
+            return "MANEUVER_OBSERVATION_UNAVAILABLE"
+        local, anchor = current
+        now = self.check.get_clock().now().nanoseconds
+        if (not 0 <= now - local.stamp <= COSTMAP_MAX_AGE_S * 1e9
+                or stopped_stamp is not None and local.stamp <= stopped_stamp):
+            return "MANEUVER_OBSERVATION_UNAVAILABLE"
+        live = Grid(self.check.live_map) if self.check.live_map is not None else None
+        if live is None:
+            return "MANEUVER_OBSERVATION_UNAVAILABLE"
+        live.require_axis_aligned_costmap()
+        points = [pose_of(p.pose) for p in part.path.poses]
+        hits = departure_hits(self.footprint, live, local, stamped.se2, anchor.se2, points, self.lookahead)
+        self.report["maneuver_departure"] = dict(stamp_ns=stamped.stamp_ns, local_stamp_ns=local.stamp, hits=hits)
+        return "MANEUVER_DEPARTURE_BLOCKED" if any(hits.values()) else None
+
     def choose_strategy(self, observation, progress, *, recovery=False, blocked_goals=()):
         start = StampedPose("map", observation.pose_stamp_ns, observation.pose)
         current = self.strategic_observation(start)
@@ -376,6 +411,11 @@ class ExplorationMission:
             support = departure_context(local, anchor, odom_route, self.footprint, continuity)
             if pose in refused_goals or pose[:2] in blocked_goals:
                 return
+            if self.capability == "lattice":
+                route = [transform(start.se2, point) for point in proxy]
+                support = replace(support, global_support=self.global_support(route))
+                if (pose, support.support_key) in self.route_deferrals:
+                    return
             if local_probe:
                 if any((value is None or value >= 253) and cell not in initial_cells
                        for cell, value in support.cells):
@@ -498,7 +538,15 @@ class ExplorationMission:
             outcome = (Outcome.CRITICAL_ACTUATOR_FAULT if row.get("controller_fault")
                        else Outcome.EXECUTION_INTERRUPTED)
         elif event == "FOLLOW_PATH_RESULT":
-            if native == "FOLLOW_PATH_SUCCEEDED":
+            if self.capability == "lattice" and native in {
+                    "MANEUVER_ROTATION_PRIMITIVE_UNSUPPORTED", "MANEUVER_DEPARTURE_BLOCKED",
+                    "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED"}:
+                if self.selected is not None:
+                    self.route_deferrals.add((self.selected.goal, self.selected.support.support_key))
+                outcome = (Outcome.ROUTE_UNSUPPORTED if native == "MANEUVER_ROTATION_PRIMITIVE_UNSUPPORTED"
+                           else Outcome.DEPARTURE_BLOCKED if native == "MANEUVER_DEPARTURE_BLOCKED"
+                           else Outcome.INSUFFICIENT_PROGRESS)
+            elif native == "FOLLOW_PATH_SUCCEEDED":
                 outcome = Outcome.SUCCEEDED
             elif native == "MOTION_BLOCKED":
                 outcome = Outcome.MOTION_BLOCKED_AFTER_TRACTION

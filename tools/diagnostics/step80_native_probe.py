@@ -159,6 +159,18 @@ def run(args):
         if mock is not None and not args.cases:
             cases.extend({"name": name, "start": path[0], "goal": path[-1], "explicit_path": path}
                          for name, path in explicit_maneuvers(primitive_info["metadata"]["heading_angles"]).items())
+        maneuver_config = None
+        if args.step81_route:
+            goal_check = cc[controller.OWNER]["ros__parameters"]["goal_checker"]
+            maneuver_config = (goal_check["xy_goal_tolerance"], goal_check["yaw_goal_tolerance"])
+            recorded = json.loads(args.step81_route.read_text())
+            cases = [case for case in cases if case["name"] in {"forward", "reverse", "cusp"}]
+            cases.append(recorded)
+            # Conditional component check at the *end* of the original
+            # heading correction. The full route above retains that correction.
+            cases.append({**recorded, "name": "state303_translation_after_heading",
+                          "start": recorded["explicit_path"][0],
+                          "assumption": "INITIAL_HEADING_ALREADY_ACHIEVED_IN_FIXTURE"})
         readback = diagnostic.verify_parameters(node, pc)
         if follow is not None:
             readback.update({name: diagnostic.verify_node_parameters(
@@ -210,7 +222,8 @@ def run(args):
                     and row["swept_collision"] is None):
                 begun = time.monotonic()
                 try:
-                    row["mock_execution"] = mock.follow(follow, paths[0], pump, start=start)
+                    row["mock_execution"] = mock.follow(follow, paths[0], pump, start=start,
+                                                        maneuver_config=maneuver_config)
                 except InvalidFixture as exc:
                     row.update(outcome="INVALID_FIXTURE", error=str(exc))
                     results.append(row)
@@ -331,6 +344,7 @@ def main():
     parser.add_argument("--primitives", type=Path)
     parser.add_argument("--recorded", type=Path)
     parser.add_argument("--mock-uart", action="store_true")
+    parser.add_argument("--step81-route", type=Path)
     parser.add_argument("--controller", choices=("rpp", "shim", "mppi"), default="rpp")
     parser.add_argument("--cases", type=Path, help="Common stamped-state XY/yaw start and goal pairs")
     args = parser.parse_args()
@@ -341,6 +355,8 @@ def main():
         parser.error("Provide recorded start and goal pairs with --cases")
     if args.mock_uart and (not args.primitives or args.recorded):
         parser.error("Mock UART requires the lattice profile and the simulated room")
+    if args.step81_route and (not args.mock_uart or args.controller != "rpp"):
+        parser.error("Step 81 requires the isolated lattice RPP mock fixture")
     args.output.mkdir()
     raise SystemExit(run(args))
 

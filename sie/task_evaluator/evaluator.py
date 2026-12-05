@@ -143,7 +143,7 @@ def failed_departure(context, history):
         return fact.outcome in {Outcome.CONTROLLER_REFUSED_BEFORE_MOTION,
                                 Outcome.CONTROLLER_REFUSAL_PROGRESS_UNKNOWN,
                                 Outcome.MOTION_BLOCKED_AFTER_TRACTION,
-                                Outcome.INSUFFICIENT_PROGRESS}
+                                Outcome.INSUFFICIENT_PROGRESS, Outcome.ROUTE_UNSUPPORTED, Outcome.DEPARTURE_BLOCKED}
     return False
 
 

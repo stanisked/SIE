@@ -14,6 +14,8 @@ class Outcome(str, Enum):
     LOCALIZATION_TEMPORARILY_UNAVAILABLE = "LOCALIZATION_TEMPORARILY_UNAVAILABLE"
     CRITICAL_ACTUATOR_FAULT = "CRITICAL_ACTUATOR_FAULT"
     EXECUTION_INTERRUPTED = "EXECUTION_INTERRUPTED"
+    ROUTE_UNSUPPORTED = "ROUTE_UNSUPPORTED"
+    DEPARTURE_BLOCKED = "DEPARTURE_BLOCKED"
 
 
 @dataclass(frozen=True)
@@ -33,10 +35,11 @@ class DepartureContext:
     cells: tuple
     footprint: tuple
     continuity: str
+    global_support: tuple = ()
 
     @property
     def support_key(self):
-        return self.motion, self.resolution_m, self.cells, self.footprint, self.continuity
+        return self.motion, self.resolution_m, self.cells, self.footprint, self.continuity, self.global_support
 
 
 @dataclass(frozen=True)

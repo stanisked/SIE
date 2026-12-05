@@ -430,6 +430,18 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         evidence, profile,
         ld19_expected_update_s=LD19_EXPECTED_UPDATE_S if supervised else None,
         progress_angle_rad=NAVIGATION_PROGRESS_ANGLE_RAD if supervised else None)
+    maneuver_profile = explore and os.environ.get("SIE_MANEUVER_EXECUTION") == "1"
+    if maneuver_profile:
+        from .step80_lattice import configure
+        from .step76.fixture import geometry_from_checkout
+
+        primitives = (Path(get_package_prefix("nav2_smac_planner")) / "share/nav2_smac_planner"
+                      / "sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json")
+        _, controller_config, primitive_info = configure(
+            {"planner_server": {"ros__parameters": {}}}, controller_config, primitives,
+            controller_config[costmap.OWNER]["ros__parameters"]["resolution"], geometry_from_checkout(source))
+        record_snapshot("maneuver_profile.json", primitive_info)
+        controller_yaml.write_text(yaml.safe_dump(controller_config))
     for package, name in (("nav2_planner", "planner_server"), ("nav2_controller", "controller_server")):
         executable(package, name)
     require(all(port.is_char_device() for port in (PORT, LD19_PORT)) and PORT.resolve() != LD19_PORT.resolve(),
@@ -477,7 +489,11 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         check.exploration = ExplorationMission(
             check, report, travel_reference=mapper_parameters["minimum_travel_distance"],
             lookahead=rpp["lookahead_dist"], approach_distance=rpp["approach_velocity_scaling_dist"],
-            journal=write_goal, footprint=footprint if os.environ.get("SIE_SPATIAL_EXPERIENCE") == "1" else None)
+            journal=write_goal,
+            footprint=footprint if maneuver_profile or os.environ.get("SIE_SPATIAL_EXPERIENCE") == "1" else None,
+            capability="lattice" if maneuver_profile else "navfn",
+            verified_strategies=({"FORWARD", "REVERSE", "ARC_LEFT", "FRONTIER_DEPARTURE", "RETURN"}
+                                 if maneuver_profile else None))
 
     live_tf = None
     if supervised:
@@ -640,9 +656,14 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         report["slam_scan_geometry"]["dds_subscribers"] = [
             slam.endpoint_record(ep) for ep in check.get_subscriptions_info_by_topic(topic)]
     require(map_observed, "LIVE_SLAM_MAP_NOT_OBSERVED")
-    _, planner_yaml = planner.effective_config(evidence,
+    planner_config, planner_yaml = planner.effective_config(evidence,
                                                SimpleNamespace(resolution=check.map_summaries[-1]["resolution_m"]),
                                                footprint)
+    if maneuver_profile:
+        planner_config, _, _ = configure(
+            planner_config, controller_config, primitives, check.map_summaries[-1]["resolution_m"],
+            geometry_from_checkout(source))
+        planner_yaml.write_text(yaml.safe_dump(planner_config))
     activate(check, processes, started, lifecycle, pump, "planner", planner.PLANNER,
              [executable("nav2_planner", "planner_server"), "--ros-args", "--params-file", str(planner_yaml)])
     follow_topic = controller.ACTION
@@ -701,10 +722,14 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         from .step77_4_motion import exercise
         if explore:
             mission = check.exploration
+            goal_check = controller_config[controller.OWNER]["ros__parameters"]["goal_checker"]
             exercise(check, owner, pump, report, read_command=mission.read,
                      poll_command=mission.poll, journal=write_goal, on_outcome=mission.observe_outcome,
                      orient_path=mission.orient_path, recovery_epoch=mission.recovery_epoch,
-                     recovery_path_is_new=mission.recovery_path_is_new, approach_is_new=mission.approach_is_new)
+                     recovery_path_is_new=mission.recovery_path_is_new, approach_is_new=mission.approach_is_new,
+                     maneuver_config=((goal_check["xy_goal_tolerance"], goal_check["yaw_goal_tolerance"])
+                                      if maneuver_profile else None),
+                     maneuver_departure=mission.maneuver_departure if maneuver_profile else None)
             if report.get("motion_outcome") == "OPERATOR_CANCELLED":
                 mission.status("OPERATOR_CANCELLED")
         else:

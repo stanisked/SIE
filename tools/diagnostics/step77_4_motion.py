@@ -276,9 +276,62 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
     return stop_reason
 
 
+def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, start,
+                           tolerances, departure, recovery):
+    from .step81_route import UnsupportedRoute, run_segments, segments
+
+    try:
+        parts = segments(path, start)
+    except UnsupportedRoute as exc:
+        return f"MANEUVER_{exc}"
+
+    def move(part, index, current):
+        step = {"submitted_goals": attempt["submitted_goals"], "maneuver_segment_start": current,
+                "maneuver_segment_path": [(p.pose.position.x, p.pose.position.y) for p in part.path.poses]}
+        # Clear the preceding segment's completion proof before new ownership.
+        attempt.clear()
+        attempt.update(step)
+        try:
+            outcome = execute_follow_path(check, owner, pump, step, action, part.path, guard,
+                                          **(recovery if index == 0 else {}))
+        finally:
+            attempt.update(step)
+            if step.get("priority_stop_verified"):
+                stopped = settle(owner, pump, recovery=bool(step.get("motion_block")))
+                step["post_stop_controller"] = attempt["post_stop_controller"] = stopped
+        return outcome, step
+
+    def observe():
+        current = None
+        stopped_after = check.get_clock().now().nanoseconds
+
+        def fresh():
+            nonlocal current
+            current = localization(check)
+            return current is not None and current[1] > stopped_after
+
+        return current if pump(controller.INPUT_MAX_AGE_S, fresh) else None
+
+    def recheck(part, expected, stopped_stamp):
+        reason = None
+        def ready():
+            nonlocal reason
+            reason = departure(part, expected, stopped_stamp, tolerances)
+            return reason not in {"MANEUVER_OBSERVATION_UNAVAILABLE", "MANEUVER_LOCALIZATION_UNAVAILABLE"}
+
+        pump(controller.COSTMAP_MAX_AGE_S, ready)
+        return reason
+
+    outcome, proof = run_segments(parts, start, move, observe,
+                                  observe_departure=recheck if departure is not None else None,
+                                  xy_tolerance=tolerances[0], yaw_tolerance=tolerances[1])
+    attempt["maneuvers"] = proof
+    return outcome
+
+
 def exercise(check, owner, pump, report, *, read_command=None, poll_command=None, journal=None,
              on_outcome=None, orient_path=None, recovery_epoch=None, recovery_path_is_new=None,
-             approach_is_new=None):
+             approach_is_new=None, maneuver_config=None, maneuver_departure=None):
     """Run an explicitly authorized session using the supplied command source."""
     if read_command is None or poll_command is None:
         commands = LineCommands(sys.stdin.fileno())
@@ -391,7 +444,12 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
             stopped_poses = None
             try:
                 recovery = {"recovery_epoch": planned_recovery_epoch} if block_pending else {}
-                outcome = execute_follow_path(check, owner, active_pump, attempt, action, paths[0], guard, **recovery)
+                if maneuver_config is None:
+                    outcome = execute_follow_path(check, owner, active_pump, attempt, action, paths[0], guard, **recovery)
+                else:
+                    outcome = execute_maneuver_route(
+                        check, owner, active_pump, attempt, action, paths[0], guard, start,
+                        maneuver_config, maneuver_departure, recovery)
             except (ValueError, RuntimeError, OSError) as exc:
                 log({"event": "FOLLOW_PATH_INTERRUPTED", "goal": goal, "reason": str(exc),
                                  "stop_reason": attempt.get("stop_request_reason"),
@@ -416,14 +474,17 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
             if outcome == "MOTION_BLOCKED":
                 # A post-settle ROS time is a lower bound for the next localization
                 # observation, even if no map transform exists at this instant.
-                log({"event": "MOTION_BLOCK_STOPPED", "goal": goal, "start": start,
+                log({"event": "MOTION_BLOCK_STOPPED", "goal": goal,
+                     "start": attempt.get("maneuver_segment_start", start),
                      "block": attempt["motion_block"], "stop": stopped,
-                     "path_xy": [(pose.pose.position.x, pose.pose.position.y) for pose in paths[0].poses],
+                     "path_xy": attempt.get("maneuver_segment_path") or
+                         [(pose.pose.position.x, pose.pose.position.y) for pose in paths[0].poses],
                      "pose_after_ns": check.get_clock().now().nanoseconds})
             log({"event": "FOLLOW_PATH_RESULT", "goal": goal, "outcome": outcome,
                              "action": attempt.get("follow_path"), "stop": attempt.get("post_stop_controller"),
                              "armed_epoch": attempt.get("armed_epoch"),
                              "action_terminated": attempt.get("follow_path_terminated"),
+                             "maneuvers": attempt.get("maneuvers"),
                              "stopped_poses": stopped_poses,
                              "accepted_nonzero_commands": (report["nonzero_velocity_commands"] - delivered_before
                                                            if delivered_before is not None else None)})

@@ -18,9 +18,9 @@ def test_controlled_paths_contain_real_cusp_and_rotation():
     assert path_intent(paths["embedded_rotation"]) == ["FORWARD", "ROTATION", "FORWARD"]
 
 
-@pytest.mark.parametrize("cusp", [False, True])
+@pytest.mark.parametrize(("cusp", "segmented"), [(False, False), (True, False), (True, True)])
 @pytest.mark.skipif(not os.environ.get("SIE_STEP80_DDS"), reason="isolated DDS fixture opt-in")
-def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path, cusp):
+def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path, cusp, segmented):
     import rclpy
     from geometry_msgs.msg import TwistStamped
     from nav2_msgs.action import FollowPath
@@ -60,15 +60,18 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
             def follow(handle):
                 deadline = time.monotonic() + 6
                 reverse = not cusp
+                target = handle.request.path.poses[-1].pose.position.x
                 while time.monotonic() < deadline:
                     if handle.is_cancel_requested:
                         handle.canceled()
                         return FollowPath.Result()
                     if binding.odom is not None:
                         x = binding.odom[0][0]
-                        if x > .03:
+                        if not segmented and x > .03:
                             reverse = True
-                        if reverse and x < -.025:
+                        if segmented:
+                            reverse = target < 0.
+                        if (segmented and abs(x-target) < .012) or (not segmented and reverse and x < -.025):
                             handle.succeed()
                             return FollowPath.Result()
                     command = TwistStamped()
@@ -90,9 +93,10 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
             path.header.stamp = mock_node.get_clock().now().to_msg()
             poses = [(0., 0., 0.), (-.25, 0., 0.)]
             if cusp:
-                poses.insert(1, (.03, 0., 0.))
+                poses.insert(1, (.20 if segmented else .03, 0., 0.))
             path.poses = [pose_message(path.header.stamp, p) for p in poses]
-            case = binding.follow(client, path, pump)
+            case = binding.follow(client, path, pump, start=(0., 0., 0.) if segmented else None,
+                                  maneuver_config=(.02, .15) if segmented else None)
             assert case["outcome"] == "FOLLOW_PATH_SUCCEEDED"
             assert case["follow_path_terminated"] is True
             assert any(r < 0 and l < 0 for r, l in case["accepted_targets"])
@@ -100,7 +104,11 @@ def test_dds_reverse_through_supervisor_mock_wire_and_stopped_odometry(tmp_path,
             if cusp:
                 assert len(case["target_epochs"]) == 2
                 assert case["target_epochs"][1] > case["target_epochs"][0]
-                assert case["reversal_rearms"] == 1
+                assert case["reversal_rearms"] == (0 if segmented else 1)
+                if segmented:
+                    assert [row["direction"] for row in case["maneuvers"]] == ["FORWARD", "REVERSE"]
+                    assert case["maneuvers"][0]["post_stop_controller"]["mode"] == "STOPPED"
+                    assert case["maneuvers"][0]["stopped_pose"][0] > .18
             else:
                 assert case["target_epochs"] == [case["armed_epoch"]]
                 assert case["reversal_rearms"] == 0
