@@ -1,9 +1,8 @@
 # SIE cart + Shadow: verified working baseline
 
-## Step 81.2 spatially validated continuation · 2026-12-05
+## Step 81.2 native acceptance · 2026-12-05
 
-Jazzy accepted the cusp and completed State 303 Spin with a measured +2.302° residual error. The original run refused continuation and recorded an occupied DDS graph. The opt-in candidate uses the verified stopped pose to check the original next maneuver and preserves terminal task orientation requirements. Native acceptance of the full route remains OPEN. [Evidence and Jazzy command](SIE_STEP81_MANEUVER_EXECUTION.md#step-812-spatially-validated-continuation)
-
+Jazzy accepted the original State 303 rotation, reverse and forward sequence using mock UART. The original cusp passed and the independent final DDS graph was empty. The eighth supervised exploration is prepared with opt-in State Lattice, RPP, Spin, maneuver execution and Spatial Experience. NavFn + RPP remains the rollback profile. Physical validation is pending separate operator authorization. [Verified evidence and operator procedure](SIE_STEP81_MANEUVER_EXECUTION.md#step-812-native-acceptance-and-eighth-mission)
 
 ## Step 81.1 explicit rotation · 2026-12-05
 

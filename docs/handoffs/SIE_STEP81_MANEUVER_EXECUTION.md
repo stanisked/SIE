@@ -364,3 +364,140 @@ the probe name and returned EMPTY after that process exited. A sandboxed
 attempt yielded an invalid cross-process discovery result because UDP
 sockets were denied. The final run allowed localhost DDS. These results
 do not qualify native Jazzy RPP execution.
+
+## Step 81.2 native acceptance and eighth mission
+
+**ACCEPTED_NATIVE_MOCK_UART** on Jazzy arm64 in domain 198 with Nav2
+1.3.14 and `rmw_fastrtps_cpp`. Pi evidence
+`sie-jazzy-goal-recovery.9IL0Hv` names staged Git source
+`a0ac2443ea5255ec76737973ea04a4d18914a500` and maneuver implementation
+`2e2a3bc15b93194a1a429dfd9eee0aa2a507722b`. All 53 manifest entries
+verified. Manifest SHA-256
+`40b934ab75ff17ba02628fcfc4c37c1284769cc485334488ce7e114657b46cad`.
+117 regression tests passed and 4 were skipped. Both independent
+teardown tests passed. Native probe and independent teardown exited 0.
+Planner, Controller and Behavior Server finalized and exited on SIGINT
+with code 0. The independent graph observed after probe exit was EMPTY.
+
+| Original State 303 segment | Settled result | Accepted CVEL | Armed → STOP epoch |
+| --- | --- | ---: | --- |
+| Spin | +7.449° from the uncorrected heading. Request +5.930°, overshoot +1.518°, drift 0.046 mm, wheels +19/−19 ticks. | 5 | 7 → 8 |
+| Reverse | 58.97 mm net motion on the original 72.37 mm leg. Cusp position error 13.39 mm. | 9 | 9 → 10 |
+| Forward | 122.66 mm net motion. Final position error 6.74 mm and heading error −1.076°. | 13 | 11 → 12 |
+
+All three actions terminated successfully. Each boundary had STOPPED,
+valid stationary encoder feedback and zero applied PWM. The first
+reverse command had `linear.x=-0.120555 m/s` and was selected from
+the measured stopped pose. All accepted wheel targets had the intended
+signs. Stamped poses agree with the synthetic encoder journal, and
+independent TF agreed at the scenario start and end. The synthetic
+executed sweep was clear for all segments. Offline placement of the
+executed trajectory on the retained State 303 global and local grids
+also gave clear sweeps. Physical execution and new room coverage remain
+unverified.
+
+The original cusp remained accepted. Its order was FORWARD in epoch 3,
+STOP in 4, REVERSE in 5 and STOP in 6. Intermediate and final XY errors
+were 17.30 mm and 17.18 mm. Swept checks were clear. Preserve the earlier
+7u6g33 refusal and its occupied DDS report as historical evidence.
+
+### Eighth mission deployment
+
+Packaging commit `6b78a97b850e53f9578cbf08150ed4b736e8a25f` adds
+`step81_spin.py` to the existing exploration archive. The native
+verification archive already included it. A local staging run with
+stubbed SSH and SCP reproduced the missing file before the correction.
+After the correction it verified the staged checksum, archive imports
+and both profile flag sets. Production config generation used the
+checksum-matched 1.3.14 differential primitives. RPP and Spin settings
+matched the verified native run. The production rolling costmap retains
+raw LD19 and its 0.35 s observation period. The default profile still
+generates NavFn + RPP. No accepted native tests were rerun.
+
+Use the existing ESP32 Step 79.1 application and traction settings.
+The approved image SHA-256 is
+`37183f7d1f7d3704b91317b3cb3d319c170d54260a3eeab4263cf4c9d1fff38a`.
+The previous physical mission reported `motion_recovery_capability=true`.
+The production launcher retains automatic read-only STATUS/boot identity,
+controller disarm and zero-output checks, encoder feedback and one UART
+owner. FollowPath and Spin use distinct ROS inputs selected by the
+supervisor on that owner. No firmware upload is part of this mission.
+The image checksum identifies the approved application file. STATUS
+validates protocol and build identity rather than reading a flash digest.
+
+**Preflight while traction power is disconnected**
+
+1. Confirm the installed firmware is the recorded Step 79.1 application.
+   Stop competing motion runners. Keep the independent traction cutoff in
+   reach. Inspect the accessible rooms, thresholds and doorways for hazards,
+   including obstacles below the LD19 scan plane. Use the existing
+   configured ROS discovery environment.
+2. On Pi, source the normal ROS Jazzy and LD19 overlays. Check the
+   installed packages and the primitive file below. Check that the serial
+   getty is inactive and neither port has an owner. The production
+   launcher also acquires and verifies its existing device lease.
+
+```bash
+source /opt/ros/jazzy/setup.bash
+source "$HOME/siee_lidar_ws/install/local_setup.bash"
+dpkg-query -W ros-jazzy-nav2-{msgs,planner,controller,costmap-2d,smac-planner,navfn-planner,regulated-pure-pursuit-controller,behaviors} ros-jazzy-slam-toolbox
+ros2 pkg prefix ldlidar_stl_ros2
+primitive="$(ros2 pkg prefix --share nav2_smac_planner)/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
+printf '%s  %s\n' 105b37351d15e340cc2921fa8878c8ea727a65cd7e89c39c977be0654be3b2a9 "$primitive" | sha256sum --strict -c
+systemctl is-active serial-getty@ttyAMA0.service
+fuser -v -- /dev/ttyAMA0 /dev/serial/by-id/usb-Silicon_Labs_CP2102_USB_to_UART_Bridge_Controller_0001-if00-port0
+```
+
+The expected profiles use Nav2 1.3.14 and the existing SLAM Toolbox
+2.8.5 stack. For the last two checks expect an inactive service and
+no device-owner PIDs. Confirm the current Pi packages during this
+preflight. Unattended SSH was refused from Codex. The accepted Jazzy
+fixture and local archive checks establish the software provenance.
+
+**Launch from the laptop checkout on the published branch**
+
+```bash
+SIE_PI_SSH_TARGET=elwis@piecake.local \
+SIE_MANEUVER_EXECUTION=1 SIE_ROTATION_PRIMITIVES=1 SIE_SPATIAL_EXPERIENCE=1 \
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh explore-apartment
+```
+
+Wait for the existing START prompt. Only after separate operator
+authorization and with the cutoff in reach, enable traction power and
+enter START once. SIE selects the goals and recovery maneuvers. Observe
+the mission and use STOP or CANCEL if needed. Use the independent
+cutoff immediately if unsafe motion occurs. Waiting for relevant
+observations is a live mission state. The objective remains exploration
+of all accessible rooms and export of one unified occupancy grid.
+
+After termination, disconnect traction and preserve the printed
+`sie_exploration.*` directory. Run `sha256sum --strict -c SHA256SUMS.txt`
+inside it. Review `qualification.json` for the mission outcome, STOP and
+device release. Review `unified_occupancy_grid.json` against actual
+coverage. A clean launcher result on CANCEL does not complete exploration.
+
+**Rollback.** Confirm STOP and UART release, then launch under separate
+session authorization with the baseline profile:
+
+```bash
+SIE_PI_SSH_TARGET=elwis@piecake.local \
+SIE_MANEUVER_EXECUTION=0 SIE_ROTATION_PRIMITIVES=0 SIE_SPATIAL_EXPERIENCE=0 \
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh explore-apartment
+```
+
+This restores NavFn + RPP and the baseline mission selection path.
+Firmware, calibration, geometry and physical protections stay in place.
+No physical motion or Pi deployment was initiated during preparation.
+
+### Verification provenance
+
+The preserved local Step 79.1 image package verified 3/3 manifest
+entries. The currently installed Pi image was not read back during this
+task. The package checksum and the previous mission recovery report
+are available for the operator preflight.
+
+The Graphify snapshot used a clean Git archive of packaging commit
+`6b78a97b850e53f9578cbf08150ed4b736e8a25f`. It contains 9,915 nodes
+and 25,989 edges. Graph SHA-256
+`97633b5d9dc01074dc6834956e8de54402b2e88c51e134606945bbcebc8d7b21`.
+Local graph `../graphify-step81-mission-6b78a97b850e/source/graphify-out/graph.json`.
