@@ -6,7 +6,7 @@ if [[ "${1:-}" == --laptop ]]; then
     domain="${2:?Specify an unused ROS domain on the Pi}"
     [[ "$domain" =~ ^[0-9]+$ ]]
     suite="${3:-recovery}"
-    [[ "$suite" == recovery || "$suite" == step80 || "$suite" == step80-integrated || "$suite" == step81 ]]
+    [[ "$suite" == recovery || "$suite" == step80 || "$suite" == step80-integrated || "$suite" == step81 || "$suite" == step81-spin ]]
     commit=$(git rev-parse HEAD)
     stage=$(mktemp -d)
     trap 'rm -rf -- "$stage"' EXIT
@@ -23,7 +23,7 @@ if [[ "${1:-}" == --laptop ]]; then
             "${SIE_STEP80_EVIDENCE:-$HOME/SIEE_evidence/sie_exploration.r4F1gY}" "$stage/$recorded"
         read -r recorded_digest _ < <(sha256sum "$stage/$recorded")
         scp "$stage/$recorded" "$host:$recorded"
-    elif [[ "$suite" == step81 ]]; then
+    elif [[ "$suite" == step81* ]]; then
         recorded="${bundle%.tar.gz}-state303.json"
         PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" python3 -m tools.diagnostics.step81_recorded \
             "${SIE_STEP81_EVIDENCE:-$HOME/SIEE_evidence/sie-jazzy-goal-recovery.Ke9vNP}" "$stage/$recorded"
@@ -38,7 +38,7 @@ checkout=$(mktemp -d "$HOME/sie-jazzy-fixture.XXXXXX")
 tar -xzf "$1" -C "$checkout"
 if [[ "$6" != - ]]; then
     printf '%s  %s\n' "$7" "$6" | sha256sum -c --strict
-    if [[ "$5" == step81 ]]; then
+    if [[ "$5" == step81* ]]; then
         mv -- "$6" "$checkout/state303-route.json"
     else
         mv -- "$6" "$checkout/recorded-states.json"
@@ -82,7 +82,7 @@ elif [[ "${SIE_JAZZY_SUITE:-recovery}" == step80-integrated ]]; then
     /usr/bin/python3 -c 'import inspect, tf2_ros; print(inspect.getsource(tf2_ros.StaticTransformBroadcaster.sendTransform))' > "$out/installed-static-broadcaster.txt"
     dpkg-query -W ros-jazzy-tf2-ros-py >> "$out/source-and-environment.txt"
     tests+=(ros2/sie_ros2/test/test_step80_{experience,lattice,mock_navigation}.py)
-elif [[ "${SIE_JAZZY_SUITE:-recovery}" == step81 ]]; then
+elif [[ "${SIE_JAZZY_SUITE:-recovery}" == step81* ]]; then
     export SIE_STEP80_DDS=1 SIE_STEP81_ROUTE="$PWD/state303-route.json"
     tests+=(ros2/sie_ros2/test/test_step81_route.py ros2/sie_ros2/test/test_step80_mock_navigation.py)
 fi
@@ -168,17 +168,26 @@ if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80-integrated ]]; then
     /usr/bin/python3 -m tools.diagnostics.step80_report "$out"
 fi
 
-if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81 ]]; then
+if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81* ]]; then
     cp -- state303-route.json "$out/"
     rc=0
     dpkg-query -W ros-jazzy-nav2-{smac-planner,planner,controller,regulated-pure-pursuit-controller} \
         > "$out/nav2-versions.txt" || rc=1
+    extra=()
+    if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81-spin ]]; then
+        extra+=(--step81-spin)
+        dpkg-query -W ros-jazzy-nav2-behaviors >> "$out/nav2-versions.txt" || rc=1
+        if ! awk '$2 !~ /^1\.3\.14(-|$)/ { bad=1 } END { exit bad }' "$out/nav2-versions.txt"; then
+            echo "Step 81.1 fixture requires Nav2 1.3.14 for the pinned comparison." >> "$out/nav2-versions.txt"
+            rc=1
+        fi
+    fi
     if [[ "$rc" == 0 ]] && share=$(ros2 pkg prefix --share nav2_smac_planner); then
         primitive="$share/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
         if printf '%s  %s\n' 105b37351d15e340cc2921fa8878c8ea727a65cd7e89c39c977be0654be3b2a9 "$primitive" \
                 | sha256sum -c --strict | tee "$out/primitive-checksum.txt"; then
             /usr/bin/python3 -m tools.diagnostics.step80_native_probe "$out/rpp" \
-                --mock-uart --primitives "$primitive" --step81-route "$out/state303-route.json" \
+                --mock-uart --primitives "$primitive" --step81-route "$out/state303-route.json" "${extra[@]}" \
                 > "$out/rpp.log" 2>&1 || rc=$?
         else
             rc=1
@@ -186,12 +195,13 @@ if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81 ]]; then
     else
         rc=1
     fi
+    printf '%s\n' "$rc" > "$out/step81-probe-exit.txt"
     printf 'Step 81 probe exit %s. See rpp/comparison.json for maneuver outcomes.\n' "$rc" | tee "$out/profile-status.txt"
 fi
 
 (
     cd "$out"
-    if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80* || "${SIE_JAZZY_SUITE:-recovery}" == step81 ]]; then
+    if [[ "${SIE_JAZZY_SUITE:-recovery}" == step80* || "${SIE_JAZZY_SUITE:-recovery}" == step81* ]]; then
         find . -path ./build -prune -o -type f ! -name SHA256SUMS.txt -print0 \
             | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
     else
@@ -199,3 +209,7 @@ fi
     fi
     sha256sum -c --strict SHA256SUMS.txt
 )
+
+if [[ "${SIE_JAZZY_SUITE:-recovery}" == step81-spin ]]; then
+    exit "$rc"
+fi

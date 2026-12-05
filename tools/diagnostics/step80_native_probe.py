@@ -151,6 +151,44 @@ def run(args):
             follow = ActionClient(node, FollowPath, controller.ACTION)
             if not pump(10, lambda: follow.server_is_ready() and not recorder.stale()):
                 raise RuntimeError("PROBE_CONTROLLER_INPUT_UNAVAILABLE")
+        rotation = departure = None
+        spin_params = {}
+        if args.step81_spin:
+            from geometry_msgs.msg import TwistStamped
+            from . import step81_spin
+            from .step77_4_motion import localization
+            from .step80_experience import cost_grid, relative, transform
+            from .step81_route import departure_hits, rotation_target
+
+            local_settings = cc[controller.local_costmap.OWNER]["ros__parameters"]
+            spin_params = step81_spin.parameters(cc[controller.OWNER]["ros__parameters"], local_settings)
+            start_server(node, processes, "rotation", "nav2_behaviors", "behavior_server",
+                         spin_params, args.output, transitions.setdefault("behavior_server", []),
+                         step81_spin.REMAPS, pump=pump)
+            rotation = step81_spin.NativeRotation(node, mock.binding, geometry)
+
+            def record_spin(message):
+                recorder.write("spin_velocity.jsonl", dict(phase=recorder.phase, linear_x=message.twist.linear.x,
+                               angular_z=message.twist.angular.z,
+                               stamp_ns=Time.from_msg(message.header.stamp).nanoseconds))
+
+            recorder.subscriptions.append(node.create_subscription(TwistStamped, step81_spin.TOPIC, record_spin, 30))
+
+            def departure(part, expected, stopped_stamp, tolerances):
+                localized = localization(node)
+                if localized is None or mock.map_sample is None or mock.map_sample[2] != localized[1]:
+                    return "MANEUVER_LOCALIZATION_UNAVAILABLE"
+                current = localized[0]
+                if (recorder.stale() or recorder.grid is None
+                        or stopped_stamp is not None and recorder.grid["stamp_ns"] <= stopped_stamp):
+                    return "MANEUVER_OBSERVATION_UNAVAILABLE"
+                local = cost_grid(recorder.grid)
+                odom = transform(mock.map_sample[0], relative(mock.map_sample[1], current))
+                points = ([rotation_target(current, part)] if part.direction == "ROTATION"
+                          else [pose_of(p.pose) for p in part.path.poses])
+                hits = departure_hits(footprint, grid, local, current, odom, points)
+                return "MANEUVER_DEPARTURE_BLOCKED" if any(hits.values()) else None
+
         cases = (json.loads(args.cases.read_text()) if args.cases else [
             {"name": name, "start": [0., 0., 0.], "goal": goal}
             for name, goal in (("forward", [.75, 0., 0.]), ("arc", [.65, .35, math.pi / 4]),
@@ -164,18 +202,22 @@ def run(args):
             goal_check = cc[controller.OWNER]["ros__parameters"]["goal_checker"]
             maneuver_config = (goal_check["xy_goal_tolerance"], goal_check["yaw_goal_tolerance"])
             recorded = json.loads(args.step81_route.read_text())
-            cases = [case for case in cases if case["name"] in {"forward", "reverse", "cusp"}]
+            retained = {"cusp"} if args.step81_spin else {"forward", "reverse", "cusp"}
+            cases = [case for case in cases if case["name"] in retained]
             cases.append(recorded)
+            if args.step81_spin and any(recorded["recorded_sweep"].values()):
+                raise RuntimeError("STATE303_RECORDED_SWEEP_BLOCKED")
             # Conditional component check at the *end* of the original
             # heading correction. The full route above retains that correction.
-            cases.append({**recorded, "name": "state303_translation_after_heading",
-                          "start": recorded["explicit_path"][0],
-                          "assumption": "INITIAL_HEADING_ALREADY_ACHIEVED_IN_FIXTURE"})
+            if not args.step81_spin:
+                cases.append({**recorded, "name": "state303_translation_after_heading",
+                              "start": recorded["explicit_path"][0],
+                              "assumption": "INITIAL_HEADING_ALREADY_ACHIEVED_IN_FIXTURE"})
         readback = diagnostic.verify_parameters(node, pc)
         if follow is not None:
             readback.update({name: diagnostic.verify_node_parameters(
                 node, name, dict(controller.flatten(entry["ros__parameters"])))
-                for name, entry in cc.items()})
+                for name, entry in (cc | spin_params).items()})
         diagnostic.json_file(args.output / "parameter_readback.json", readback)
         for case in cases:
             start, goal = case["start"], case["goal"]
@@ -212,6 +254,8 @@ def run(args):
                 row["path_source"] = "NATIVE_COMPUTE_PATH"
                 row["planner_wall_seconds"] = time.monotonic() - begun
             row["start_spatial_proof"] = start_proof
+            if args.step81_spin and case is recorded:
+                row["recorded_map_sweep"] = case["recorded_sweep"]
             poses = [pose_of(p.pose) for p in paths[0].poses] if paths else []
             row["swept_collision"] = footprint.sweep(grid, [start, *poses]) if poses else None
             row["path_intent"] = path_intent([start, *poses])
@@ -223,7 +267,8 @@ def run(args):
                 begun = time.monotonic()
                 try:
                     row["mock_execution"] = mock.follow(follow, paths[0], pump, start=start,
-                                                        maneuver_config=maneuver_config)
+                                                        maneuver_config=maneuver_config,
+                                                        rotation=rotation, departure=departure)
                 except InvalidFixture as exc:
                     row.update(outcome="INVALID_FIXTURE", error=str(exc))
                     results.append(row)
@@ -246,6 +291,9 @@ def run(args):
                 row["simulated_center_travel_m"] = sum(
                     math.dist(a[:2], b[:2]) for a, b in zip(trajectory, trajectory[1:]))
                 row["follow"] = result.get("follow_path")
+                if args.step81_spin:
+                    from .step81_spin import fixture_accepted
+                    row["route_accepted"] = fixture_accepted(row, original=case is recorded)
             elif (mock is None and follow is not None and poses and executable
                   and row["swept_collision"] is None):
                 request = FollowPath.Goal()
@@ -308,7 +356,15 @@ def run(args):
             stack.close()
         finally:
             finish(node, transitions, processes, args.output)
-    return 2 if any(row.get("outcome") == "INVALID_FIXTURE" for row in results) else 0
+    if any(row.get("outcome") == "INVALID_FIXTURE" for row in results):
+        return 2
+    if args.step81_spin:
+        shutdown = json.loads((args.output / "shutdown.json").read_text())
+        if (len(results) != 2 or not all(row.get("route_accepted") for row in results)
+                or not shutdown["servers_exited_cleanly"]
+                or shutdown["graph_after_context_shutdown"]["result"] != "EMPTY"):
+            return 3
+    return 0
 
 
 def finish(node, transitions, processes, output):
@@ -345,6 +401,7 @@ def main():
     parser.add_argument("--recorded", type=Path)
     parser.add_argument("--mock-uart", action="store_true")
     parser.add_argument("--step81-route", type=Path)
+    parser.add_argument("--step81-spin", action="store_true")
     parser.add_argument("--controller", choices=("rpp", "shim", "mppi"), default="rpp")
     parser.add_argument("--cases", type=Path, help="Common stamped-state XY/yaw start and goal pairs")
     args = parser.parse_args()
@@ -357,6 +414,8 @@ def main():
         parser.error("Mock UART requires the lattice profile and the simulated room")
     if args.step81_route and (not args.mock_uart or args.controller != "rpp"):
         parser.error("Step 81 requires the isolated lattice RPP mock fixture")
+    if args.step81_spin and not args.step81_route:
+        parser.error("Step 81.1 requires the verified State 303 route")
     args.output.mkdir()
     raise SystemExit(run(args))
 

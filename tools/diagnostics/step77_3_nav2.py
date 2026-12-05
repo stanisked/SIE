@@ -431,6 +431,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         ld19_expected_update_s=LD19_EXPECTED_UPDATE_S if supervised else None,
         progress_angle_rad=NAVIGATION_PROGRESS_ANGLE_RAD if supervised else None)
     maneuver_profile = explore and os.environ.get("SIE_MANEUVER_EXECUTION") == "1"
+    spin_profile = maneuver_profile and os.environ.get("SIE_ROTATION_PRIMITIVES") == "1"
     if maneuver_profile:
         from .step80_lattice import configure
         from .step76.fixture import geometry_from_checkout
@@ -679,6 +680,20 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         controller_command[:0] = ["env", f"LD_PRELOAD={preload}", f"SIE_NAV2_TRACE_SOCKET={trace.address}"]
     activate(check, processes, started, lifecycle, pump, "controller", controller.OWNER, controller_command)
 
+    rotation = None
+    if spin_profile:
+        from . import step81_spin
+
+        spin_yaml = evidence / "effective_spin.yaml"
+        spin_yaml.write_text(yaml.safe_dump(step81_spin.parameters(
+            controller_config[controller.OWNER]["ros__parameters"],
+            controller_config[costmap.OWNER]["ros__parameters"])))
+        lifecycle[step81_spin.OWNER] = []
+        activate(check, processes, started, lifecycle, pump, "rotation", step81_spin.OWNER,
+                 [executable("nav2_behaviors", "behavior_server"), "--ros-args",
+                  *step81_spin.REMAPS, "--params-file", str(spin_yaml)])
+        rotation = step81_spin.NativeRotation(check, binding, geometry_from_checkout(source))
+
     def ready():
         actions = dict(get_action_names_and_types(check))
         local = check.grids.get(costmap.TOPIC)
@@ -729,7 +744,7 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
                      recovery_path_is_new=mission.recovery_path_is_new, approach_is_new=mission.approach_is_new,
                      maneuver_config=((goal_check["xy_goal_tolerance"], goal_check["yaw_goal_tolerance"])
                                       if maneuver_profile else None),
-                     maneuver_departure=mission.maneuver_departure if maneuver_profile else None)
+                     maneuver_departure=mission.maneuver_departure if maneuver_profile else None, rotation=rotation)
             if report.get("motion_outcome") == "OPERATOR_CANCELLED":
                 mission.status("OPERATOR_CANCELLED")
         else:

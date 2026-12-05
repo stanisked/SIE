@@ -69,6 +69,7 @@ class MockNavigation:
         self.node = node
         self.recorder = recorder
         self.mount = mount["translation_xyz_m"]
+        self.geometry = geometry
         self.odom = None
         self.map_from_odom = (0., 0., 0.)
         self.last_scan_stamp = None
@@ -97,6 +98,7 @@ class MockNavigation:
             covariance=Covariance(), timing=ReceiptClock(.35, .1),
             acquisition_hz=10, max_interval_us=350000, emit=self.on_event,
             command_topic=recorder.velocity_topic)
+        self.binding = binding
         binding.owner.manual_recovery = True
         self.worker = UartWorker(binding.owner, lambda: rclpy.spin_once(node, timeout_sec=.005))
         stack.callback(self.worker.close)
@@ -216,7 +218,7 @@ class MockNavigation:
         if self.worker.failure is not None:
             raise self.worker.failure
 
-    def follow(self, action, path, pump, *, start=None, maneuver_config=None):
+    def follow(self, action, path, pump, *, start=None, maneuver_config=None, rotation=None, departure=None):
         report = {"submitted_goals": 0}
         report["start_spatial_proof"] = self.spatial_proof(pump, start=start)
         begin = len(self.events)
@@ -238,7 +240,7 @@ class MockNavigation:
 
                 first_proof = report["start_spatial_proof"]
                 outcome = execute_maneuver_route(self.node, self.worker, fixture_pump, report, action, path,
-                                                 self.check, start, maneuver_config, None, {})
+                                                 self.check, start, maneuver_config, departure, {}, rotation=rotation)
                 report["start_spatial_proof"] = first_proof
         except OperatorCancel:
             if not (report.get("priority_stop_verified") and report.get("follow_path_terminated")):
@@ -260,6 +262,7 @@ class MockNavigation:
         latency = {"median": statistics.median(ack_ms), "max": max(ack_ms)} if ack_ms else None
         report.update(outcome=outcome, accepted_targets=[row["targets"] for row in delivered],
                       target_epochs=list(dict.fromkeys(row["epoch"] for row in delivered)),
+                      accepted_target_epochs=[row["epoch"] for row in delivered],
                       reversal_rearms=sum(row["event"] == "reversal_rearmed" for row in self.events[begin:]),
                       stop_requests=[row["reason"] for row in self.events[begin:] if row["event"] == "stop_selected"],
                       settled_pose=(proof["map_pose"], proof["stamp_ns"]) if proof else None, mock_boot=self.boot,

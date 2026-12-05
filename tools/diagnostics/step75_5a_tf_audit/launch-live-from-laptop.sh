@@ -102,7 +102,7 @@ tar --no-same-owner --no-same-permissions -xzf "$stage/bundle.tar.gz" -C "$stage
 if [[ "$3" == explore-apartment ]]; then
   printf "%s\n" "$2" > "$stage/bundle-sha256.txt"
   printf "Exploration deployment directory: %s\n" "$stage"
-  export SIE_SPATIAL_EXPERIENCE="$7" SIE_MANEUVER_EXECUTION="$8"
+  export SIE_SPATIAL_EXPERIENCE="$7" SIE_MANEUVER_EXECUTION="$8" SIE_ROTATION_PRIMITIVES="$9"
   exec bash "$stage/tools/diagnostics/step75_5a_tf_audit/live-on-pi.sh" "$3"
 fi
 if [[ "$3" == nav2-unified-motor-off || "$3" == nav2-supervised-motion || "$3" == nav2-traction-trace ]]; then
@@ -118,7 +118,9 @@ experience=0
 [[ ${SIE_SPATIAL_EXPERIENCE:-0} == 1 ]] && experience=1
 maneuvers=0
 [[ ${SIE_MANEUVER_EXECUTION:-0} == 1 ]] && maneuvers=1
-ssh -t "$host" "bash -c '$remote_script' -- '$remote_name' '$digest' '$mode' '$boot' '$head' '$sweep_id' '$experience' '$maneuvers'"
+rotation=0
+[[ ${SIE_ROTATION_PRIMITIVES:-0} == 1 ]] && rotation=1
+ssh -t "$host" "bash -c '$remote_script' -- '$remote_name' '$digest' '$mode' '$boot' '$head' '$sweep_id' '$experience' '$maneuvers' '$rotation'"
 if [[ "$mode" == ld19-mount-sweep ]]; then
   umask 077
   local_root="${XDG_STATE_HOME:-$HOME/.local/state}/sie/evidence"

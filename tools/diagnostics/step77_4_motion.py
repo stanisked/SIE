@@ -6,7 +6,7 @@ import select
 import sys
 
 from action_msgs.msg import GoalStatus
-from nav2_msgs.action import ComputePathToPose, FollowPath
+from nav2_msgs.action import ComputePathToPose, FollowPath, Spin
 from rclpy.action import ActionClient
 from rclpy.time import Time
 from tf2_ros import TransformException
@@ -138,14 +138,16 @@ def settle(owner, pump, *, recovery=False):
     return owner.last_status
 
 
-def execute_follow_path(check, owner, pump, report, action, path, guard, *, recovery_epoch=None):
+def execute_follow_path(check, owner, pump, report, action, path, guard, *, recovery_epoch=None, spin_goal=None, spin_check=None):
     """Keep stepping the existing owner while waiting on Nav2 actions."""
     handle = result = request = None
     worker_stopped = False
     previous_block = getattr(owner, "motion_blocked", None)
-    stop_reason = "FOLLOW_PATH_INTERRUPTED"
+    label = "SPIN" if spin_goal is not None else "FOLLOW_PATH"
+    interrupted = f"{label}_INTERRUPTED"
+    stop_reason = interrupted
     if not pump(planner.ACTION_COMMUNICATION_S, action.server_is_ready):
-        return "FOLLOW_PATH_UNAVAILABLE"
+        return f"{label}_UNAVAILABLE"
     if owner.mode == "LEGACY" and not pump(planner.ACTION_COMMUNICATION_S, owner.quiet_feedback):
         report["follow_path"] = {"submitted": False, "reason": "FRESH_QUIET_FEEDBACK_MISSING"}
         return "FRESH_QUIET_FEEDBACK_MISSING"
@@ -156,17 +158,19 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
         if owner.mode == "LEGACY":
             owner.claim()
             settle(owner, pump)
-        goal = FollowPath.Goal()
-        goal.path = path
-        goal.controller_id = "FollowPath"
-        goal.goal_checker_id = "goal_checker"
-        if hasattr(goal, "progress_checker_id"):
-            goal.progress_checker_id = "progress_checker"
+        goal = spin_goal
+        if goal is None:
+            goal = FollowPath.Goal()
+            goal.path = path
+            goal.controller_id = "FollowPath"
+            goal.goal_checker_id = "goal_checker"
+            if hasattr(goal, "progress_checker_id"):
+                goal.progress_checker_id = "progress_checker"
         check.last_disarmed_velocity = None
         request = action.send_goal_async(goal)
         report["submitted_goals"] += 1
         if not pump(planner.ACTION_COMMUNICATION_S, request.done):
-            stop_reason = "FOLLOW_PATH_GOAL_RESPONSE_TIMEOUT"
+            stop_reason = f"{label}_GOAL_RESPONSE_TIMEOUT"
         else:
             handle = request.result()
         if handle is not None and handle.accepted:
@@ -182,7 +186,7 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
         if result is None:
             report["follow_path"] = {"accepted": False}
             if handle is not None:
-                stop_reason = "FOLLOW_PATH_REJECTED"
+                stop_reason = f"{label}_REJECTED"
         else:
             ready = pump(5, nav2_ready)
             if not ready:
@@ -195,6 +199,12 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
                     stop_reason = "ENCODER_QUIET_FEEDBACK_UNAVAILABLE_BEFORE_ARM"
             elif not result.done():
                 guard()
+                if spin_check is not None:
+                    refusal = spin_check()
+                    if refusal:
+                        stop_reason = refusal
+                        ready = False
+            if ready and not result.done():
                 if recovery_epoch is None:
                     ready = owner.rearm()
                 elif localization(check) is None:
@@ -204,10 +214,15 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
                     ready = owner.rearm(recovery_epoch=recovery_epoch)
                 if ready:
                     report["armed_epoch"] = owner.epoch
-                elif stop_reason == "FOLLOW_PATH_INTERRUPTED":
+                elif stop_reason == interrupted:
                     stop_reason = "CONTINUOUS_ARM_NOT_READY"
             while ready and not result.done():
                 guard()
+                if spin_check is not None:
+                    refusal = spin_check()
+                    if refusal:
+                        stop_reason = refusal
+                        break
                 state, reason = owner.drive_state()
                 if state != "ACTIVE" and not (state == "STOPPING" and reason == REVERSAL_REASON):
                     worker_stopped = True
@@ -218,19 +233,23 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
                 response = result.result()
                 report["follow_path"] = {"status": response.status, "error_code": response.result.error_code,
                                          "error_msg": getattr(response.result, "error_msg", "")}
-                if response.result.error_code == FollowPath.Result.NO_VALID_CONTROL:
+                if spin_goal is None and response.result.error_code == FollowPath.Result.NO_VALID_CONTROL:
                     capture = getattr(check, "record_collision_context", None)
                     if capture is not None:
                         try:
                             capture(path, response.result.error_code)
                         except (OSError, ValueError, TypeError, KeyError) as exc:
                             report["collision_context_error"] = str(exc)
-                if stop_reason == "FOLLOW_PATH_INTERRUPTED":
-                    if response.result.error_code == FollowPath.Result.CONTROLLER_TIMED_OUT:
+                if stop_reason == interrupted:
+                    if spin_goal is None and response.result.error_code == FollowPath.Result.CONTROLLER_TIMED_OUT:
                         stop_reason = "NAV2_LOCAL_COSTMAP_UPDATE_TIMEOUT"
+                    elif spin_goal is not None and response.result.error_code == Spin.Result.COLLISION_AHEAD:
+                        stop_reason = "MANEUVER_DEPARTURE_BLOCKED"
+                    elif spin_goal is not None and response.result.error_code == Spin.Result.TF_ERROR:
+                        stop_reason = "MANEUVER_LOCALIZATION_UNAVAILABLE"
                     else:
-                        stop_reason = ("FOLLOW_PATH_SUCCEEDED" if response.status == GoalStatus.STATUS_SUCCEEDED
-                                       and response.result.error_code == 0 else "FOLLOW_PATH_FAILED")
+                        stop_reason = (f"{label}_SUCCEEDED" if response.status == GoalStatus.STATUS_SUCCEEDED
+                                       and response.result.error_code == 0 else f"{label}_FAILED")
     except (OperatorCancel, KeyboardInterrupt):
         stop_reason = "OPERATOR_STOP"
         raise
@@ -257,7 +276,7 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
                     raise
                 report["priority_stop_verified"] = owner.drive_state() == ("STOPPED", selected_reason)
         finally:
-            if stop_reason == "FOLLOW_PATH_INTERRUPTED":
+            if stop_reason == interrupted:
                 print("Motion interrupted. Use the independent traction cutoff now.", flush=True)
             terminated, acknowledged = planner.finish_action(check, request, handle, result)
             if acknowledged is not None:
@@ -277,11 +296,11 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
 
 
 def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, start,
-                           tolerances, departure, recovery):
+                           tolerances, departure, recovery, *, rotation=None):
     from .step81_route import UnsupportedRoute, run_segments, segments
 
     try:
-        parts = segments(path, start)
+        parts = segments(path, start, allow_rotation=rotation is not None)
     except UnsupportedRoute as exc:
         return f"MANEUVER_{exc}"
 
@@ -292,13 +311,22 @@ def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, sta
         attempt.clear()
         attempt.update(step)
         try:
-            outcome = execute_follow_path(check, owner, pump, step, action, part.path, guard,
-                                          **(recovery if index == 0 else {}))
+            if part.direction == "ROTATION":
+                outcome = rotation.execute(check, owner, pump, step, part, guard, departure, tolerances,
+                                           recovery if index == 0 else {})
+            else:
+                outcome = execute_follow_path(check, owner, pump, step, action, part.path, guard,
+                                              **(recovery if index == 0 else {}))
         finally:
             attempt.update(step)
             if step.get("priority_stop_verified"):
                 stopped = settle(owner, pump, recovery=bool(step.get("motion_block")))
                 step["post_stop_controller"] = attempt["post_stop_controller"] = stopped
+                if "rotation_start" in step:
+                    initial, totals, requested = step["rotation_start"]
+                    if owner.totals is not None:
+                        step["rotation_encoder"] = (initial, tuple(b - a for a, b in zip(totals, owner.totals)),
+                                                    requested)
         return outcome, step
 
     def observe():
@@ -324,14 +352,15 @@ def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, sta
 
     outcome, proof = run_segments(parts, start, move, observe,
                                   observe_departure=recheck if departure is not None else None,
-                                  xy_tolerance=tolerances[0], yaw_tolerance=tolerances[1])
+                                  xy_tolerance=tolerances[0], yaw_tolerance=tolerances[1],
+                                  geometry=rotation.geometry if rotation is not None else None)
     attempt["maneuvers"] = proof
     return outcome
 
 
 def exercise(check, owner, pump, report, *, read_command=None, poll_command=None, journal=None,
              on_outcome=None, orient_path=None, recovery_epoch=None, recovery_path_is_new=None,
-             approach_is_new=None, maneuver_config=None, maneuver_departure=None):
+             approach_is_new=None, maneuver_config=None, maneuver_departure=None, rotation=None):
     """Run an explicitly authorized session using the supplied command source."""
     if read_command is None or poll_command is None:
         commands = LineCommands(sys.stdin.fileno())
@@ -449,7 +478,7 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                 else:
                     outcome = execute_maneuver_route(
                         check, owner, active_pump, attempt, action, paths[0], guard, start,
-                        maneuver_config, maneuver_departure, recovery)
+                        maneuver_config, maneuver_departure, recovery, rotation=rotation)
             except (ValueError, RuntimeError, OSError) as exc:
                 log({"event": "FOLLOW_PATH_INTERRUPTED", "goal": goal, "reason": str(exc),
                                  "stop_reason": attempt.get("stop_request_reason"),

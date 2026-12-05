@@ -361,14 +361,14 @@ class ExplorationMission:
                             for cell in swept_region(self.grid, route, self.footprint)))
 
     def maneuver_departure(self, part, expected, stopped_stamp, tolerances):
-        from .step75_6e.controller import COSTMAP_MAX_AGE_S
-        from .step81_route import departure_hits
+        from .step75_6e.controller import COSTMAP_MAX_AGE_S, INPUT_MAX_AGE_S
+        from .step81_route import departure_hits, rotation_target
 
         localized = self.locate(self.check)
         if localized is None:
             return "MANEUVER_LOCALIZATION_UNAVAILABLE"
         stamped = StampedPose("map", localized[1], localized[0])
-        if (math.dist(stamped.se2[:2], expected[:2]) > tolerances[0]
+        if expected is not None and (math.dist(stamped.se2[:2], expected[:2]) > tolerances[0]
                 or abs(math.remainder(stamped.se2[2] - expected[2], math.tau)) > tolerances[1]):
             return "MANEUVER_LOCALIZATION_CHANGED"
         current = self.strategic_observation(stamped)
@@ -384,7 +384,20 @@ class ExplorationMission:
             return "MANEUVER_OBSERVATION_UNAVAILABLE"
         live.require_axis_aligned_costmap()
         points = [pose_of(p.pose) for p in part.path.poses]
-        hits = departure_hits(self.footprint, live, local, stamped.se2, anchor.se2, points, self.lookahead)
+        rotating = part.direction == "ROTATION"
+        if rotating:
+            # Spin does not use Controller Server's costmap-current gate.
+            # A recently published rolling grid alone can contain stale data.
+            for scan_stamp, scan in reversed(self.check.scans.items()):
+                if now - scan_stamp > INPUT_MAX_AGE_S * 1e9:
+                    return "MANEUVER_OBSERVATION_UNAVAILABLE"
+                if scan["input_tf"] == "AVAILABLE" and scan_stamp <= local.stamp:
+                    break
+            else:
+                return "MANEUVER_OBSERVATION_UNAVAILABLE"
+            points = [rotation_target(stamped.se2, part)]
+        hits = departure_hits(self.footprint, live, local, stamped.se2, anchor.se2, points,
+                              None if rotating else self.lookahead)
         self.report["maneuver_departure"] = dict(stamp_ns=stamped.stamp_ns, local_stamp_ns=local.stamp, hits=hits)
         return "MANEUVER_DEPARTURE_BLOCKED" if any(hits.values()) else None
 
@@ -540,10 +553,10 @@ class ExplorationMission:
         elif event == "FOLLOW_PATH_RESULT":
             if self.capability == "lattice" and native in {
                     "MANEUVER_ROTATION_PRIMITIVE_UNSUPPORTED", "MANEUVER_DEPARTURE_BLOCKED",
-                    "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED"}:
+                    "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED", "SPIN_FAILED", "SPIN_REJECTED", "SPIN_UNAVAILABLE"}:
                 if self.selected is not None:
                     self.route_deferrals.add((self.selected.goal, self.selected.support.support_key))
-                outcome = (Outcome.ROUTE_UNSUPPORTED if native == "MANEUVER_ROTATION_PRIMITIVE_UNSUPPORTED"
+                outcome = (Outcome.ROUTE_UNSUPPORTED if native in {"MANEUVER_ROTATION_PRIMITIVE_UNSUPPORTED", "SPIN_REJECTED", "SPIN_UNAVAILABLE"}
                            else Outcome.DEPARTURE_BLOCKED if native == "MANEUVER_DEPARTURE_BLOCKED"
                            else Outcome.INSUFFICIENT_PROGRESS)
             elif native == "FOLLOW_PATH_SUCCEEDED":
@@ -555,7 +568,7 @@ class ExplorationMission:
                            else Outcome.CONTROLLER_REFUSED_BEFORE_MOTION)
             elif code == FollowPath.Result.FAILED_TO_MAKE_PROGRESS:
                 outcome = Outcome.INSUFFICIENT_PROGRESS
-            elif native == "RECOVERY_LOCALIZATION_UNAVAILABLE_BEFORE_ARM":
+            elif native in {"RECOVERY_LOCALIZATION_UNAVAILABLE_BEFORE_ARM", "MANEUVER_LOCALIZATION_UNAVAILABLE"}:
                 outcome = Outcome.LOCALIZATION_TEMPORARILY_UNAVAILABLE
             else:
                 outcome = Outcome.EXECUTION_INTERRUPTED

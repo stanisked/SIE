@@ -239,6 +239,8 @@ class Nav2UnifiedUart:
         self.controller = controller
         self.odom_topic = node.resolve_topic_name("/odom")
         self.command_topic = node.resolve_topic_name(command_topic)
+        self.velocity_source = (self.command_topic, controller)
+        self.velocity_source_after_ns = None
         if node.get_publishers_info_by_topic(self.odom_topic):
             raise RuntimeError("NAV2_ODOMETRY_ALREADY_OWNED")
         # /tf is shared with SLAM Toolbox. This owner only publishes
@@ -250,6 +252,17 @@ class Nav2UnifiedUart:
                                  max_interval_us=max_interval_us, timing_check=timing.check,
                                  emit=emit, publish=self.publish, supervised_drive=True, now=now, trace=trace)
         self.subscription = node.create_subscription(TwistStamped, command_topic, self.on_command, 1)
+
+    def add_velocity_source(self, topic, publisher):
+        from geometry_msgs.msg import TwistStamped
+
+        resolved = self.node.resolve_topic_name(topic)
+        return self.node.create_subscription(
+            TwistStamped, resolved, lambda message, info: self.receive_velocity(message, info, (resolved, publisher)), 1)
+
+    def select_velocity_source(self, source):
+        self.velocity_source_after_ns = self.ros_now()
+        self.velocity_source = source
 
     def ros_now(self):
         return self.node.get_clock().now().nanoseconds
@@ -266,10 +279,18 @@ class Nav2UnifiedUart:
             for ep in publishers)
 
     def on_command(self, message, info):
+        self.receive_velocity(message, info, (self.command_topic, self.controller))
+
+    def receive_velocity(self, message, info, source):
+        topic, publisher = source
+        if (topic, publisher) != self.velocity_source:
+            return
+        stamp = message.header.stamp
+        if self.velocity_source_after_ns is not None and stamp.sec * NS + stamp.nanosec <= self.velocity_source_after_ns:
+            return
         received_ns = self.owner.now()
         ros_ns = self.ros_now()
         if self.trace:
-            stamp = message.header.stamp
             self.trace("nav2_callback", source_stamp_ns=stamp.sec * NS + stamp.nanosec,
                        callback_ns=received_ns, receipt_ros_ns=ros_ns,
                        dds_source_ns=info.get("source_timestamp"),
@@ -279,13 +300,13 @@ class Nav2UnifiedUart:
         if self.odom_contested():
             self.refuse("NAV2_ODOMETRY_AUTHORITY_CHANGED")
             return
-        endpoints = self.node.get_publishers_info_by_topic(self.command_topic)
+        endpoints = self.node.get_publishers_info_by_topic(topic)
         if (not endpoints or (len(endpoints) == 1 and
                              endpoints[0].node_name in {"", "_NODE_NAME_UNKNOWN_"})):
             # An absent discovery entry cannot authenticate a new command.
             # Preserve the last accepted deadline and let its lease expire.
             return
-        if (len(endpoints) != 1 or endpoint_owner(endpoints[0]) != self.controller
+        if (len(endpoints) != 1 or endpoint_owner(endpoints[0]) != publisher
                 or endpoints[0].topic_type != TWIST_STAMPED):
             self.refuse("NAV2_VELOCITY_AUTHORITY_MISMATCH")
             return
