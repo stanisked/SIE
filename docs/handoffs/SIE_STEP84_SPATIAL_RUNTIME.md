@@ -137,3 +137,49 @@ bash tools/diagnostics/step75_5a_tf_audit/verify-goal-recovery-jazzy.sh --laptop
 ```
 
 Preserve the printed evidence directory and SHA-256 manifest. The local Step 83 REPORT.md and dependency.svg are referenced by the previous handoff; their bytes were not independently inspected in this documentation session. The published timing artifact and Graphify provenance remain unchanged; no new extraction or tests were run for this checkpoint.
+
+### Recovery journal continuation · 2026-12-05 / 2026-12-06
+
+This is a journal-ready recovery record, not a backup of Pi data. The local
+engineering audit and original evidence are not embedded in this repository.
+
+- Step 81.2 native Jazzy acceptance: evidence
+  `/tmp/sie-jazzy-goal-recovery.9IL0Hv`, laptop copy
+  `$HOME/SIEE_evidence/sie-jazzy-goal-recovery.9IL0Hv`. 53/53
+  manifest entries, 117 PASS / 4 SKIP, 2/2 teardown tests, both exit 0.
+  Manifest SHA-256 `40b934ab75ff17ba02628fcfc4c37c1284769cc485334488ce7e114657b46cad`.
+  Source `a0ac2443ea5255ec76737973ea04a4d18914a500`. Mock UART only.
+- Mission 7: `sie_exploration.r4F1gY`; mission 8:
+  `sie_exploration.uUWRW5` (source `7d99c9a5260b6848ea80edbfe5ea6a5965399823`);
+  mission 9: `sie_exploration.VKT8WG` (source
+  `fc9bb440b51e483970ad982b20641fef19ddeb5a`). All are under
+  `/home/elwis/.local/state/sie/evidence/` on Pi and reported copied to
+  `$HOME/SIEE_evidence/` on laptop. Codex Step 83 verified 119/119
+  total manifest entries and reproduced the three deployment digests.
+  Physical outcomes remain operator cancellation, not completed exploration.
+  Max odometry displacement 3.277 / 0.246 / 0.285 m; free-space gain
+  12.485 / 0 / 0 m². Mission 9 had one accepted route; 53 map-TF and
+  54 relevant-evidence wait transitions. The Step 83 audit is at
+  `../step83-navigation-consistency-audit/{REPORT.md,dependency.svg}`.
+- Step 82 executable `392b335420d9636fc1c4c134fb398bced7300e69`;
+  173 PASS / 4 SKIP. Shared spatial departure semantics, with no occupancy
+  rewriting. Mission 9 exposed a distinct edge-cell refusal [75,73].
+  A dedicated Step 82 native result was not supplied in the conversation.
+- Step 84 executable `aef2341f9ef0a6ba874e2bb0f2cf235856db104a`;
+  185 PASS / 4 SKIP. Separate analysis process, coherent TF join, current
+  decision revalidation; native Pi result OPEN. See timing JSON and
+  Graphify provenance above. No new firmware, camera models, calibration
+  artifacts or SLAM/Nav2 parameters were changed. Approved Step 79.1
+  application file SHA-256
+  `37183f7d1f7d3704b91317b3cb3d319c170d54260a3eeab4263cf4c9d1fff38a`.
+  The installed flash digest was not read back.
+- Pi not independently inspected by ChatGPT during this checkpoint.
+  Preserve raw evidence, CTRACE, runtime/model/calibration files,
+  and local audit/Graphify artifacts independently of Git. Their current
+  external copies are not established by this documentation change.
+- Drive file IDs retained: PROJECT_CONTEXT.md
+  `1mRj9UluoMptShOMPMz4h_MbCFczlVn0o`; SIEE_RECOVERY_JOURNAL.md
+  `1IuuUt70wcKFPQ3M7nKqVU6WYFDm6ERVf`. Read access verified; direct
+  Markdown replacement blocked by the connector's file-reference
+  requirement. Drive synchronization remains OPEN. Do not claim a Drive
+  update until existing file IDs and readback bytes are verified.
