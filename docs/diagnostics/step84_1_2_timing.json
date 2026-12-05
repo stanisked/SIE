@@ -1,0 +1,74 @@
+{
+  "executable_commit": "aef2341f9ef0a6ba874e2bb0f2cf235856db104a",
+  "baseline_physical_commit": "fc9bb440b51e483970ad982b20641fef19ddeb5a",
+  "ninth_mission_manifest_sha256": "174161bf4561ac96097ed4f07767d8e425478e13d62cd158c59ceacd2d2c2548",
+  "runtime": "ROS 2 Lyrical, isolated localhost DDS, mock UART",
+  "baseline_method": "Same recorded state and evaluator run inline before spinning ROS. 650 ms additional CPU work in both runs. Not a timing claim for the old executable on Pi.",
+  "stop_metric": "Timestamp just before enqueueing operator STOP to mock firmware STOPPED observed",
+  "integration_case": "Synthetic observed geometry, scripted DDS action server, production decision and supervisor",
+  "suite": {
+    "passed": 185,
+    "skipped": 4
+  },
+  "cases": [
+    {
+      "baseline_callback_gap_ms": {
+        "map_pair": 1488.834168,
+        "odom": 1373.329898,
+        "scan": 1361.740325,
+        "scan_tf": 1489.379062
+      },
+      "baseline_compute_ms": 1340.052039,
+      "baseline_encoder": {
+        "count": 13,
+        "max_gap_ms": 106.356225
+      },
+      "baseline_no_callback_ms": 1340.667377,
+      "baseline_stop_ack_ms": 1215.367084,
+      "candidate_callback_stats": {
+        "map_pair": {
+          "count": 13,
+          "max_gap_ms": 180.428791
+        },
+        "odom": {
+          "count": 14,
+          "max_gap_ms": 173.647254
+        },
+        "scan": {
+          "count": 13,
+          "max_gap_ms": 180.415737
+        },
+        "scan_tf": {
+          "count": 13,
+          "max_gap_ms": 180.403394
+        }
+      },
+      "candidate_compute_ms": 1379.219378,
+      "candidate_encoder": {
+        "count": 13,
+        "max_gap_ms": 174.262681
+      },
+      "candidate_selected_ms": 1383.244053,
+      "candidate_stop_ack_ms": 120.838666,
+      "case": "recorded_ninth_start_with_650ms_cpu_stress"
+    },
+    {
+      "authorized_costmap_age_ms": 25.409018,
+      "authorized_snapshot_age_ms": 114.930562,
+      "case": "async_strategy_to_dds_followpath",
+      "goal": [
+        -0.3,
+        0.0,
+        0.0
+      ],
+      "selection_ms": 209.265923,
+      "stop_epoch": 4,
+      "stopped_pose": [
+        -0.2966540153525185,
+        -0.0006508318817383561,
+        0.0044793482554420505
+      ],
+      "targets": 49
+    }
+  ]
+}

@@ -1,5 +1,9 @@
 # SIE Project Context
 
+## Step 84.1–84.2 nonblocking spatial runtime · 2026-12-05
+
+The spatial strategy profile evaluates immutable observations in a separate process and rechecks the selected departure against current evidence. Production exploration joins map and odom at a real encoder timestamp. Host DDS and mock UART passed 185 regressions, with four skips. The isolated native Pi Jazzy check is prepared. Ninth-mission results remain historical, and no tenth mission has started. [Handoff and Jazzy command](docs/handoffs/SIE_STEP84_SPATIAL_RUNTIME.md)
+
 ## Step 82 consistent spatial departure · 2026-12-05
 
 The eighth physical mission remains `PASS / OPERATOR_CANCELLED`, exploration incomplete. Its original strict departure refusal at cell `[70,74]` was reproduced for 12/12 recorded plans. Strategy and maneuver execution now use the same spatial check. It requires independently supported local clearance and confines any global UNKNOWN exception to continuous exit from the verified initial footprint. Encoder-time TF gaps remain OPEN. The ninth trial retains the State Lattice, RPP, Spin, Spatial Experience and Step 78 recovery profile. [Replay, acceptance scope and operator commands](docs/handoffs/SIE_STEP81_MANEUVER_EXECUTION.md#step-82-consistent-spatial-departure)
