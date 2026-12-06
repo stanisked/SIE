@@ -6,8 +6,8 @@ from multiprocessing import get_context
 from time import monotonic_ns
 
 from sie.contracts.maneuver import Outcome, StampedPose
-from sie.decision_engine.engine import departure_strategy
-from sie.task_evaluator.evaluator import DepartureValue, evaluate_departures, evaluate_exploration, observed_return_cell
+from sie.decision_engine.engine import departure_strategy, exploration_goal, recovery_goal
+from sie.task_evaluator.evaluator import DepartureValue, evaluate_departures, evaluate_exploration, evaluate_recovery, observed_return_cell, recovery_retreat_cell
 from sie.world_state.updater import SpatialObservation
 from .step75_6b.recorded_grid import Footprint, Grid
 from .step80_experience import departure_context, prefix, probe, relative, spatial_departure, swept_region, transform
@@ -211,6 +211,60 @@ def compute_strategy(snapshot, progress=None):
     proxy = proxies[selected.goal, selected.kind, selected.reverse] if selected else ()
     view = available.get(snapshot.grid.index(*selected.goal[:2])) if selected else None
     return StrategyResult(snapshot.generation, selected, proxy, view, monotonic_ns() - began)
+
+
+def goal_support(grid, goal, radius):
+    """Sample the goal neighborhood at map resolution, including its body envelope."""
+    x, y = goal[:2]
+    low = grid.index(x - radius, y - radius)
+    high = grid.index(x + radius, y + radius)
+    return tuple((tuple(round(value, 6) for value in grid.center(i, j)), grid.cell(i, j))
+                 for j in range(low[1], high[1] + 1) for i in range(low[0], high[0] + 1))
+
+
+@dataclass(frozen=True)
+class FrontierInput:
+    observation: SpatialObservation
+    revision: bytes
+    continuity: str
+    authority: tuple
+    history: tuple
+    attempted: frozenset
+    block: object
+    radius: float
+    travel_reference: float
+    lookahead: float
+
+    def key(self):
+        grid, pose = self.observation.grid, self.observation.pose
+        return (self.revision, grid.index(*pose[:2]), self.continuity, self.authority,
+                len(self.history), self.attempted, self.block)
+
+
+def choose_frontier(work):
+    """Rank observed viewpoints. Native planning is the first route feasibility check."""
+    observation = work.observation
+    grid, pose = observation.grid, observation.pose
+    excluded = set(work.attempted)
+    for fact in work.history:
+        if fact.continuity != work.continuity or fact.outcome != Outcome.PLAN_REFUSED:
+            continue
+        if fact.start is None or grid.index(*fact.start.se2[:2]) != grid.index(*pose[:2]):
+            continue
+        support = next((entry[1] for entry in fact.evidence
+                        if isinstance(entry, tuple) and len(entry) == 2 and entry[0] == "goal_support"), None)
+        if support is not None and support == goal_support(grid, fact.goal, work.radius):
+            excluded.add(grid.center(*grid.index(*fact.goal[:2])))
+
+    progress = evaluate_exploration(observation)
+    settings = dict(travel_reference=work.travel_reference, lookahead=work.lookahead)
+    if work.block is not None:
+        retreat = recovery_retreat_cell(observation, work.block)
+        candidate = recovery_goal(observation, evaluate_recovery(observation, work.block), work.block,
+                                  excluded, retreat_cell=retreat, **settings)
+    else:
+        candidate = exploration_goal(observation, progress, excluded, **settings)
+    return progress, candidate
 
 
 def _strategy_loop(requests, replies, evaluate):

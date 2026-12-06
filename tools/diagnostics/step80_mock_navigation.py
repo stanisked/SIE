@@ -385,7 +385,7 @@ class MockNavigation:
         if self.worker.failure is not None:
             raise self.worker.failure
 
-    def follow(self, action, path, pump, *, start=None, maneuver_config=None, rotation=None, departure=None):
+    def follow(self, action, path, pump, *, start=None, maneuver_config=None, rotation=None, departure=None, start_check=None):
         report = {"submitted_goals": 0}
         report["start_spatial_proof"] = self.spatial_proof(pump, start=start)
         begin = len(self.events)
@@ -401,7 +401,8 @@ class MockNavigation:
 
         try:
             if maneuver_config is None:
-                outcome = execute_follow_path(self.node, self.worker, fixture_pump, report, action, path, self.check)
+                outcome = execute_follow_path(self.node, self.worker, fixture_pump, report, action, path, self.check,
+                                              start_check=start_check)
             else:
                 from .step77_4_motion import execute_maneuver_route
 

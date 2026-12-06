@@ -74,6 +74,13 @@ def swept_region(grid, path, body):
     return touched
 
 
+def sampled_departure_cost(grid, cell, resolution):
+    """Classify a cell on the stable odom raster without changing the map."""
+    x, y = ((index + .5) * resolution for index in cell)
+    cost = grid.cell(*grid.index(x, y))
+    return 1 if cost is not None and 0 < cost < 253 else cost
+
+
 def departure_context(grid, anchor, path, body, continuity):
     """Sample swept support on a fixed odom raster independent of rolling origin."""
     pitch = grid.resolution
@@ -81,16 +88,10 @@ def departure_context(grid, anchor, path, body, continuity):
     lattice.resolution, lattice.origin = pitch, (0., 0.)
     lattice.cell = lambda *_: 0
     touched = swept_region(lattice, path, body)
-    # Use occupancy classes; changing an inflation value is not a new
-    # obstacle observation. Unknown and out-of-bounds remain distinct.
-    def category(cell):
-        cost = grid.cell(*grid.index(*lattice.center(*cell)))
-        return 0 if cost == 0 else 1 if cost is not None and 0 < cost < 253 else cost
-
     end = relative(anchor.se2, path[-1])
     motion = tuple(round(v / pitch) for v in (*end[:2], end[2] * body.radius))
     return DepartureContext(anchor, motion, grid.stamp, pitch,
-                            tuple((cell, category(cell)) for cell in sorted(touched)),
+                            tuple((cell, sampled_departure_cost(grid, cell, pitch)) for cell in sorted(touched)),
                             tuple(map(tuple, body.polygon)), continuity)
 
 

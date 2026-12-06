@@ -77,7 +77,7 @@ def run(args):
         grid = Grid(dict(frame="map", header_stamp_ns=1, resolution_m=resolution,
                          width=width, height=height,
                          origin={"position_m": [-1.75, -1.75, 0.], "orientation_xyzw": [0., 0., 0., 1.]},
-                         data=[(-1 if x >= 115 else 100 if x < 5 or y < 5 or y >= 65 else 0)
+                         data=[(-1 if x >= (49 if args.step86 else 115) else 100 if x < 5 or y < 5 or y >= 65 else 0)
                                for y in range(height) for x in range(width)]))
     if args.step84_boundary:
         # Put a cell edge just inside the nominal synthetic footprint,
@@ -88,7 +88,8 @@ def run(args):
         grid.data[unknown[1] * grid.width + unknown[0]] = -1
     pc, _ = diagnostic.effective_config(args.output, grid, footprint)
     cc, _ = controller.settings(args.output, profile, progress_angle_rad=.50,
-                                ld19_expected_update_s=controller.INPUT_MAX_AGE_S if args.step84_runtime else None)
+                                ld19_expected_update_s=(controller.INPUT_MAX_AGE_S
+                                                        if args.step84_runtime or args.step86 else None))
     if args.primitives:
         pc, cc, primitive_info = configure(pc, cc, args.primitives, grid.resolution, geometry)
         diagnostic.json_file(args.output / "primitives.json", primitive_info)
@@ -110,11 +111,11 @@ def run(args):
         recorder.velocity_topic = controller.VELOCITY
         mount = profile["ld19_mount"]["candidate_static_tf"]
         strategy = None
-        if args.step84_runtime:
+        if args.step84_runtime or args.step86:
             from .step84_space import CoherentSpatialState
-            from .step84_strategy import StrategyProcess
+            from .step84_strategy import StrategyProcess, choose_frontier, compute_strategy
 
-            strategy = StrategyProcess()
+            strategy = StrategyProcess(choose_frontier if args.step86 else compute_strategy)
             stack.callback(strategy.close)
             node.coherent_spatial = CoherentSpatialState(round(controller.INPUT_MAX_AGE_S * 1e9))
             node.spatial_status_journal = lambda row: recorder.write("coherent_spatial.jsonl", row)
@@ -196,7 +197,7 @@ def run(args):
             for name, goal in (("forward", [.75, 0., 0.]), ("arc", [.65, .35, math.pi / 4]),
                                ("reverse", [-.65, 0., 0.]), ("pivot", [0., 0., math.pi / 2]),
                                ("unknown", [4.1, 0., 0.]))])
-        if mock is not None and not args.cases:
+        if mock is not None and not args.cases and not args.step86:
             cases.extend({"name": name, "start": path[0], "goal": path[-1], "explicit_path": path}
                          for name, path in explicit_maneuvers(primitive_info["metadata"]["heading_angles"]).items())
         maneuver_config = None
@@ -215,23 +216,27 @@ def run(args):
                 cases.append({**recorded, "name": "state303_translation_after_heading",
                               "start": recorded["explicit_path"][0],
                               "assumption": "INITIAL_HEADING_ALREADY_ACHIEVED_IN_FIXTURE"})
-        if args.step82_departure or args.step84_runtime:
+        if args.step82_departure or args.step84_runtime or args.step86:
             from .exploration_mission import ExplorationMission, LOCAL_COSTMAP
-            if args.step84_runtime:
-                cases = [dict(name="step84_runtime", start=(0., 0., 0.), goal=None)]
+            if args.step84_runtime or args.step86:
+                cases = [dict(name="step86_frontier" if args.step86 else "step84_runtime",
+                              start=(0., 0., 0.), goal=None)]
             else:
                 cases = [dict(name="step82_departure", start=(0., 0., 0.), goal=(.4, 0., 0.),
                               explicit_path=((0., 0., 0.), (.2, 0., 0.), (.4, 0., 0.)))]
             goal_check = cc[controller.OWNER]["ros__parameters"]["goal_checker"]
-            maneuver_config = (goal_check["xy_goal_tolerance"], goal_check["yaw_goal_tolerance"])
+            if not args.step86:
+                maneuver_config = (goal_check["xy_goal_tolerance"], goal_check["yaw_goal_tolerance"])
             node.grids, node.grid_receipt_s, node.scans = {}, {}, {}
             node.uart_worker = mock.worker
+            node.failure = None
             node.live_map = dict(frame="map", header_stamp_ns=1, width=grid.width, height=grid.height,
                                  resolution_m=grid.resolution, data=grid.data,
                                  origin=dict(position_m=grid.origin, orientation_xyzw=grid.orientation))
             departure_report = {"boot_session_id": mock.boot}
             mission = ExplorationMission(
-                node, departure_report, footprint=footprint, capability="lattice", strategy_process=strategy,
+                node, departure_report, footprint=footprint, capability="navfn" if args.step86 else "lattice",
+                strategy_process=strategy, native_frontiers=args.step86,
                 pose_margin=encoder_pose_margin(geometry, footprint),
                 verified_strategies=frozenset({"FORWARD"}) if args.step84_runtime else None)
 
@@ -244,7 +249,7 @@ def run(args):
                     node.scans = {key: value for key, value in node.scans.items()
                                   if 0 <= current - key <= controller.INPUT_MAX_AGE_S * 1e9}
                     node.scans[lidar_stamp] = dict(receipt_monotonic_ns=round(receipt * 1e9))
-                    if not args.step84_runtime:
+                    if not (args.step84_runtime or args.step86):
                         for key, sample in node.scans.items():
                             sample["input_tf"] = ("AVAILABLE" if node.tf_buffer.can_transform(
                                 "odom", "ld19_sensor", Time(nanoseconds=key)) else None)
@@ -265,7 +270,7 @@ def run(args):
             start, goal = case["start"], case["goal"]
             recorder.phase = case["name"]
             if mock is not None:
-                if args.step84_runtime:
+                if args.step84_runtime or args.step86:
                     node.coherent_spatial.invalidate()
                 mock.place(start, pump)
             else:
@@ -284,7 +289,20 @@ def run(args):
             else:
                 start_proof = None
             strategy_selection = None
-            if args.step84_runtime:
+            if args.step86:
+                # The native NavFn refusal is a synthetic counterpart to
+                # the retained Mission 10 Lattice 206. Nothing is armed.
+                refused_goal = (-1.6, 0., 0.)
+                mission.next_goal()
+                refused = diagnostic.submit(node, plan, start, refused_goal, "step86_occupied_goal",
+                                            pump=pump,
+                                            start_stamp=Time(nanoseconds=start_proof["stamp_ns"]).to_msg(),
+                                            live=True)
+                diagnostic.json_file(args.output / "initial_refusal.json", refused)
+                if refused.get("error_code") != 206:
+                    raise RuntimeError("NATIVE_206_NOT_REPRODUCED")
+                mission.observe_outcome(dict(event="PLAN_RESULT", start_stamp_ns=start_proof["stamp_ns"], **refused))
+            if args.step84_runtime or args.step86:
                 selected_command = None
                 search_started = time.monotonic_ns()
 
@@ -302,7 +320,7 @@ def run(args):
                 goal = tuple(map(float, selected_command.split()[1:]))
                 strategy_selection = dict(
                     goal=goal, elapsed_ns=time.monotonic_ns() - search_started,
-                    strategy=departure_report["strategy_evaluation"],
+                    strategy=departure_report.get("strategy_evaluation"),
                     localization=node.coherent_spatial.last.evidence(),
                     local_costmap_stamp_ns=recorder.grid["stamp_ns"],
                     scan_stamp_ns=recorder.inputs["scan"][1])
@@ -325,6 +343,8 @@ def run(args):
                 row["strategy_selection"] = strategy_selection
             if args.step81_spin and case is recorded:
                 row["recorded_map_sweep"] = case["recorded_sweep"]
+            if args.step86 and paths:
+                mission.orient_path(paths[0])
             poses = [pose_of(p.pose) for p in paths[0].poses] if paths else []
             row["swept_collision"] = footprint.sweep(grid, [start, *poses]) if poses else None
             if args.step82_departure and row["swept_collision"] == {
@@ -339,10 +359,15 @@ def run(args):
             if (mock is not None and follow is not None and poses and executable
                     and (row["swept_collision"] is None or row.get("strict_initial_footprint_hit"))):
                 begun = time.monotonic()
+                def check_native_departure():
+                    observe_costmap()
+                    return mission.native_departure(paths[0])
+
                 try:
                     row["mock_execution"] = mock.follow(follow, paths[0], pump, start=start,
                                                         maneuver_config=maneuver_config,
-                                                        rotation=rotation, departure=departure)
+                                                        rotation=rotation, departure=departure,
+                                                        start_check=check_native_departure if args.step86 else None)
                 except InvalidFixture as exc:
                     row.update(outcome="INVALID_FIXTURE", error=str(exc))
                     results.append(row)
@@ -382,7 +407,9 @@ def run(args):
                         and result.get("follow_path_terminated") and result.get("priority_stop_verified")
                         and result.get("stop_spatial_proof") and result.get("accepted_targets")
                         and not any(row["executed_departure_sweep"].values()))
-                if args.step84_runtime:
+                if args.step86:
+                    row["departure_observation"] = departure_report.get("maneuver_departure")
+                if args.step84_runtime or args.step86:
                     row["runtime_accepted"] = bool(
                         row["outcome"] == "FOLLOW_PATH_SUCCEEDED" and result.get("follow_path_terminated")
                         and result.get("priority_stop_verified") and result.get("accepted_targets")
@@ -451,14 +478,14 @@ def run(args):
         try:
             stack.close()
         finally:
-            finish(node, transitions, processes, args.output, observe_graph=not (args.step81_spin or args.step82_departure or args.step84_runtime))
+            finish(node, transitions, processes, args.output, observe_graph=not (args.step81_spin or args.step82_departure or args.step84_runtime or args.step86))
     if any(row.get("outcome") == "INVALID_FIXTURE" for row in results):
         return 2
     if args.step81_spin and (len(results) != 2 or not all(row.get("route_accepted") for row in results)):
         return 3
     if args.step82_departure and (len(results) != 1 or not results[0].get("departure_accepted")):
         return 3
-    if args.step84_runtime and (len(results) != 1 or not results[0].get("runtime_accepted")):
+    if (args.step84_runtime or args.step86) and (len(results) != 1 or not results[0].get("runtime_accepted")):
         return 3
     return 0
 
@@ -506,6 +533,7 @@ def main():
     parser.add_argument("--step82-departure", action="store_true")
     parser.add_argument("--step84-runtime", action="store_true")
     parser.add_argument("--step84-boundary", action="store_true")
+    parser.add_argument("--step86", action="store_true")
     parser.add_argument("--controller", choices=("rpp", "shim", "mppi"), default="rpp")
     parser.add_argument("--cases", type=Path, help="Common stamped-state XY/yaw start and goal pairs")
     args = parser.parse_args()
@@ -514,7 +542,7 @@ def main():
         parser.error("Use an isolated localhost Jazzy domain")
     if args.recorded and args.cases is None:
         parser.error("Provide recorded start and goal pairs with --cases")
-    if args.mock_uart and (not args.primitives or args.recorded):
+    if args.mock_uart and ((not args.primitives and not args.step86) or args.recorded):
         parser.error("Mock UART requires the lattice profile and the simulated room")
     if args.step81_route and (not args.mock_uart or args.controller != "rpp"):
         parser.error("Step 81 requires the isolated lattice RPP mock fixture")
@@ -526,6 +554,9 @@ def main():
     if args.step84_runtime and (not args.mock_uart or args.controller != "rpp"
                                or args.step81_route or args.cases or args.step82_departure):
         parser.error("Step 84 requires the isolated lattice RPP mock fixture")
+    if args.step86 and (not args.mock_uart or args.controller != "rpp" or args.primitives or args.recorded
+                       or args.step81_route or args.cases or args.step82_departure or args.step84_runtime):
+        parser.error("Step 86 requires the isolated NavFn/RPP mock fixture")
     if args.step84_boundary and not args.step82_departure:
         parser.error("The Step 84 boundary scenario uses the Step 82 departure fixture")
     args.output.mkdir()

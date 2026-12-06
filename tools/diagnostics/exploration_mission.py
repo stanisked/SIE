@@ -22,17 +22,18 @@ from sie.world_state.updater import WorldStateManager
 
 from .step75_6b.recorded_grid import Grid, planar_yaw
 from .step80_experience import (cost_grid, departure_context, departure_model, pose_of, prefix,
-                                relative, spatial_departure, swept_region, transform)
+                                relative, sampled_departure_cost, spatial_departure, swept_region, transform)
 from rclpy.time import Time
 from tf2_ros import TransformException
 from .step77_4_motion import LineCommands, MissionComplete, localization
-from .step84_strategy import FrozenGrid, StrategyInput, compute_strategy, deferred, departure_support
+from .step84_strategy import (FrontierInput, FrozenGrid, StrategyInput, compute_strategy, deferred,
+                              departure_support, goal_support)
 
 
 class ExplorationMission:
     def __init__(self, check, report, *, commands=None, locate=localization, travel_reference=.5,
                  lookahead=.3, approach_distance=.15, journal=None, footprint=None, capability="navfn",
-                 verified_strategies=None, pose_margin=None, strategy_process=None):
+                 verified_strategies=None, pose_margin=None, strategy_process=None, native_frontiers=False):
         self.check = check
         self.commands = commands if commands is not None else LineCommands(0)
         self.locate = locate
@@ -44,6 +45,10 @@ class ExplorationMission:
         self.verified_strategies = verified_strategies
         self.pose_margin = pose_margin
         self.rotation_exit = None
+        self.native_frontiers = native_frontiers
+        self.frontier_cell = None
+        self.frontier_retries = {}
+        self.frontier_local = None
         self.strategy_process = strategy_process
         self.strategy_generation = 0
         self.strategy_inflight = None
@@ -112,6 +117,57 @@ class ExplorationMission:
             return self.recovery_goal_epoch
         return None
 
+    def native_departure(self, path, *, history_only=False):
+        """Check the near portion of the native path before granting traction."""
+        localized = self.locate(self.check)
+        if localized is None:
+            if not history_only:
+                self.record_spatial_refusal("NATIVE_DEPARTURE_OBSERVATION_UNAVAILABLE",
+                                           getattr(self.check, "localization_unavailable_reason", None))
+            return "NATIVE_DEPARTURE_OBSERVATION_UNAVAILABLE"
+        start, stamp = localized
+        stamped = StampedPose("map", stamp, start)
+        current = self.strategic_observation(stamped)
+        if current is None:
+            if not history_only:
+                self.record_spatial_refusal("NATIVE_DEPARTURE_OBSERVATION_UNAVAILABLE", self.observation_predicate)
+            return "NATIVE_DEPARTURE_OBSERVATION_UNAVAILABLE"
+        local, anchor = current
+        if not self.local_costmap_fresh(local) or self.check.live_map is None:
+            if not history_only:
+                self.record_spatial_refusal("NATIVE_DEPARTURE_OBSERVATION_UNAVAILABLE",
+                                           self.obstacle_predicate or "MAP_UNAVAILABLE", local=local)
+            return "NATIVE_DEPARTURE_OBSERVATION_UNAVAILABLE"
+
+        route = [start]
+        for row in path.poses:
+            x, y, _ = pose_of(row.pose)
+            old_x, old_y, _ = route[-1]
+            if (x, y) != (old_x, old_y):
+                heading = math.atan2(y - old_y, x - old_x)
+                if len(route) == 1:
+                    route.append((old_x, old_y, heading))
+                route.append((x, y, heading))
+        route = prefix(route, self.lookahead, self.footprint.radius)
+        odom = [transform(anchor.se2, relative(start, point)) for point in route]
+        self.actual_departure = departure_context(local, anchor, odom, self.footprint, self.continuity())
+        live = Grid(self.check.live_map)
+        live.require_axis_aligned_costmap()
+        self.actual_departure = replace(self.actual_departure, global_support=self.global_support(route, grid=live))
+        if failed_departure(self.actual_departure, self.world.maneuvers):
+            return "APPROACH_REPEATS_FAILED_DEPARTURE"
+        if history_only:
+            return None
+
+        scan_stamp = self.current_obstacle_stamp(local) if self.pose_margin is not None else None
+        verdict = self.evaluate_departure(live, local, stamped, anchor, route, scan_stamp,
+                                          initial_unknown=self.stopped_departure_supported())
+        hits = {key: verdict[key] for key in ("global", "local")}
+        self.report["maneuver_departure"] = dict(
+            stamp_ns=anchor.stamp_ns, map_stamp_ns=live.stamp, local_stamp_ns=local.stamp,
+            scan_stamp_ns=scan_stamp, hits=hits)
+        return "NATIVE_DEPARTURE_BLOCKED" if any(hits.values()) else None
+
     def approach_is_new(self, path, start):
         cost = getattr(self.check, "grids", {}).get(LOCAL_COSTMAP)
         if self.footprint is not None:
@@ -175,7 +231,14 @@ class ExplorationMission:
                                           grid.origin, grid.orientation, grid.data)).encode()).digest()
             if revision != self.revision:
                 self.revision = revision
-                self.attempted.clear()
+                if self.native_frontiers:
+                    for goal, (context, _) in tuple(self.frontier_retries.items()):
+                        if context is not None and any(grid.cell(*grid.index(*point)) != value
+                                                       for point, value in context.global_support):
+                            self.attempted.discard(goal)
+                            del self.frontier_retries[goal]
+                else:
+                    self.attempted.clear()
                 self.failed.clear()
                 self.retry_after_stamp = None
                 self.last_successful_start = None
@@ -188,6 +251,8 @@ class ExplorationMission:
                       getattr(self.check, "localization_unavailable_reason", None) or "LOCALIZATION_UNAVAILABLE")
             self.status(reason)
             return None
+        if self.native_frontiers:
+            return self.next_frontier(observation)
         if self.collision_context != (self.revision, observation.pose):
             self.failed_approaches.clear()
         progress_key = self.revision, self.grid.index(*observation.pose[:2])
@@ -195,18 +260,7 @@ class ExplorationMission:
             self.progress = evaluate_exploration(observation)
             self.progress_key = progress_key
         progress = self.progress
-        self.report["exploration_progress"] = {
-            "map_stamp_ns": observation.grid.stamp,
-            "map_revision_sha256": self.revision.hex(),
-            "robot_pose_map": observation.pose,
-            "robot_map_cell": progress.start_cell,
-            "robot_cell_occupancy": progress.start_occupancy,
-            "pose_stamp_ns": observation.pose_stamp_ns,
-            "connected_free_cells": progress.reachable_free_cells,
-            "frontier_cells": len(progress.frontiers),
-            "unknown_cells": progress.unknown_cells,
-            "reaches_map_boundary": progress.reaches_map_boundary,
-        }
+        self.report_progress(observation, progress)
         block = self.world.stopped_motion_block
         if block is not None:
             # During recovery only current observed-free alternatives are
@@ -269,6 +323,83 @@ class ExplorationMission:
             return None
         return self.select(candidate, observation)
 
+    def report_progress(self, observation, progress):
+        self.report["exploration_progress"] = {
+            "map_stamp_ns": observation.grid.stamp,
+            "map_revision_sha256": self.revision.hex(),
+            "robot_pose_map": observation.pose,
+            "robot_map_cell": progress.start_cell,
+            "robot_cell_occupancy": progress.start_occupancy,
+            "pose_stamp_ns": observation.pose_stamp_ns,
+            "connected_free_cells": progress.reachable_free_cells,
+            "frontier_cells": len(progress.frontiers),
+            "unknown_cells": progress.unknown_cells,
+            "reaches_map_boundary": progress.reaches_map_boundary,
+        }
+
+    def next_frontier(self, observation):
+        cell = observation.grid.index(*observation.pose[:2])
+        if cell != self.frontier_cell:
+            self.frontier_cell = cell
+            self.attempted.clear()
+            self.frontier_retries.clear()
+        authority = self.strategy_authority()
+        if authority is None:
+            self.status("WAITING_FOR_FRONTIER_EXECUTION_AUTHORITY")
+            return None
+        block = self.world.stopped_motion_block
+        if block is not None and observation.pose_stamp_ns < block.minimum_pose_stamp_ns:
+            self.status("WAITING_FOR_FRESH_RECOVERY_POSE")
+            return None
+        raw = getattr(self.check, "grids", {}).get(LOCAL_COSTMAP)
+        if self.frontier_retries and raw is not None and raw is not self.frontier_local:
+            self.frontier_local = raw
+            local = cost_grid(raw)
+            for goal, (context, previous_stamp) in tuple(self.frontier_retries.items()):
+                if local.stamp > previous_stamp and self.local_costmap_fresh(local) and (
+                        context is None or any(sampled_departure_cost(local, cell, context.resolution) != value
+                                               for cell, value in context.cells)):
+                    self.attempted.discard(goal)
+                    del self.frontier_retries[goal]
+        work = FrontierInput(observation, self.revision, self.continuity(), authority, self.world.maneuvers,
+                             frozenset(self.attempted), block, self.footprint.radius,
+                             self.travel_reference, self.lookahead)
+        key = work.key()
+        result = self.strategy_process.poll()
+        if result is None:
+            if self.strategy_inflight is None and self.exhausted_strategy != key:
+                self.strategy_process.submit(work)
+                self.strategy_inflight = key
+            return None
+        submitted, self.strategy_inflight = self.strategy_inflight, None
+        if submitted != key:
+            return None
+        self.progress, candidate = result
+        self.report_progress(observation, self.progress)
+        if candidate is not None:
+            if block is not None:
+                self.recovery_goal_epoch = block.blocked_epoch
+            return self.select(candidate, observation, recovery=block is not None)
+
+        self.exhausted_strategy = key
+        if block is not None:
+            self.status("WAITING_FOR_ADMISSIBLE_RECOVERY_GOAL")
+        elif self.progress.start_occupancy != 0:
+            self.status("NO_FRONTIER_CONFIRMED_FROM_NONFREE_START_CELL")
+        elif self.progress.frontiers:
+            self.status("FRONTIER_CANDIDATES_EXHAUSTED_FOR_CURRENT_OBSERVATIONS")
+        elif self.progress.reaches_map_boundary:
+            self.status("WAITING_FOR_MAP_COVERAGE_AT_OPEN_BOUNDARY")
+        elif self.goal_map_stamp is not None and self.grid.stamp <= self.goal_map_stamp:
+            self.exhausted_strategy = None
+            self.status("WAITING_FOR_POST_GOAL_MAP_OBSERVATION")
+        elif self.progress.reachable_free_cells != self.grid.data.count(0):
+            self.status("WAITING_FOR_ACCESS_TO_DISCONNECTED_OBSERVED_SPACE")
+        else:
+            self.status("NO_FRONTIERS_IN_CONNECTED_OBSERVED_FREE_SPACE")
+            raise MissionComplete()
+        return None
+
     def select(self, candidate, observation, *, recovery=False):
         self.attempt_index += 1
         self.plan = ()
@@ -312,6 +443,22 @@ class ExplorationMission:
         event = row["event"]
         if self.footprint is not None:
             self.record_maneuver(row)
+        if (self.native_frontiers and event == "PLAN_RESULT"
+                and (row.get("status"), row.get("error_code")) != (GoalStatus.STATUS_SUCCEEDED, 0)):
+            # Persistent plan refusals are matched to their observed goal
+            # neighborhood by the selector. A changed neighborhood can retry.
+            self.attempted.discard(self.inflight)
+        if self.native_frontiers and event in {"FOLLOW_PATH_RESULT", "GOAL_DEFERRED"}:
+            raw = getattr(self.check, "grids", {}).get(LOCAL_COSTMAP)
+            stamp = raw["stamp_ns"] if raw else 0
+            native = row.get("outcome") or row.get("reason")
+            action_code = (row.get("action") or {}).get("error_code")
+            if native == "NATIVE_DEPARTURE_OBSERVATION_UNAVAILABLE":
+                self.frontier_retries[self.inflight] = (None, stamp)
+            elif native in {"NATIVE_DEPARTURE_BLOCKED", "APPROACH_REPEATS_FAILED_DEPARTURE", "MOTION_BLOCKED"} or (
+                    native == "FOLLOW_PATH_FAILED" and action_code == FollowPath.Result.NO_VALID_CONTROL):
+                if self.actual_departure is not None:
+                    self.frontier_retries[self.inflight] = (self.actual_departure, stamp)
         if event == "MOTION_BLOCK_STOPPED":
             block, stop = row["block"], row["stop"]
             observation = StoppedMotionBlock(
@@ -332,7 +479,7 @@ class ExplorationMission:
             self.world.observe_stopped_motion_block(None)
             self.blocked_goals.clear()
             self.blocked_routes.clear()
-        if self.world.stopped_motion_block is not None and (
+        if (self.native_frontiers or self.world.stopped_motion_block is not None) and (
             event == "GOAL_DEFERRED" and row.get("reason") in {
                 "LOCALIZATION_UNAVAILABLE", "NAV2_ACTION_UNAVAILABLE", "RECOVERY_PLAN_CONTEXT_UNAVAILABLE"
             } or event == "FOLLOW_PATH_RESULT" and row.get("outcome") in {
@@ -382,9 +529,10 @@ class ExplorationMission:
             self.observation_predicate = "LOCAL_COSTMAP_GEOMETRY_INVALID"
         return None
 
-    def global_support(self, route):
-        return tuple(sorted((tuple(round(value, 6) for value in self.grid.center(*cell)), self.grid.cell(*cell))
-                            for cell in swept_region(self.grid, route, self.footprint)))
+    def global_support(self, route, *, grid=None):
+        grid = self.grid if grid is None else grid
+        return tuple(sorted((tuple(round(value, 6) for value in grid.center(*cell)), grid.cell(*cell))
+                            for cell in swept_region(grid, route, self.footprint)))
 
     def local_costmap_fresh(self, local):
         from .step75_6e.controller import COSTMAP_MAX_AGE_S
@@ -706,6 +854,8 @@ class ExplorationMission:
         elif event == "GOAL_DEFERRED":
             if native == "LOCALIZATION_UNAVAILABLE":
                 outcome = Outcome.LOCALIZATION_TEMPORARILY_UNAVAILABLE
+            elif native == "NATIVE_DEPARTURE_BLOCKED":
+                outcome = Outcome.DEPARTURE_BLOCKED
             elif native in {"APPROACH_REPEATS_NO_VALID_CONTROL", "APPROACH_REPEATS_FAILED_DEPARTURE"} and self.selected is not None:
                 self.deferred.add((self.selected.goal, self.selected.support.support_key, self.revision))
         elif event == "FOLLOW_PATH_INTERRUPTED":
@@ -723,10 +873,13 @@ class ExplorationMission:
                                          "SPIN_REJECTED", "SPIN_UNAVAILABLE"}
                            else Outcome.DEPARTURE_BLOCKED if native == "MANEUVER_DEPARTURE_BLOCKED"
                            else Outcome.INSUFFICIENT_PROGRESS)
-            elif native in {"MANEUVER_INITIAL_FOOTPRINT_SUPPORT_UNVERIFIED", "MANEUVER_OBSERVATION_UNAVAILABLE"}:
+            elif native in {"MANEUVER_INITIAL_FOOTPRINT_SUPPORT_UNVERIFIED", "MANEUVER_OBSERVATION_UNAVAILABLE",
+                            "NATIVE_DEPARTURE_OBSERVATION_UNAVAILABLE", "APPROACH_REPEATS_FAILED_DEPARTURE"}:
                 outcome, code = Outcome.EXECUTION_INTERRUPTED, None
             elif native in {"FOLLOW_PATH_SUCCEEDED", "MANEUVER_ROUTE_COMPLETED_AFTER_STOP"}:
                 outcome = Outcome.SUCCEEDED
+            elif native == "NATIVE_DEPARTURE_BLOCKED":
+                outcome, code = Outcome.DEPARTURE_BLOCKED, None
             elif native == "MOTION_BLOCKED":
                 outcome = Outcome.MOTION_BLOCKED_AFTER_TRACTION
             elif code == FollowPath.Result.NO_VALID_CONTROL:
@@ -742,6 +895,8 @@ class ExplorationMission:
             return
         stop = row.get("stop") or {}
         evidence = (event, self.plan_stamp, self.revision.hex())
+        if self.native_frontiers and outcome == Outcome.PLAN_REFUSED:
+            evidence += (("goal_support", goal_support(self.grid, row["goal"], self.footprint.radius)),)
         departure = row.get("departure_observation")
         if departure:
             evidence += (("departure_observation", departure["stamp_ns"], departure["map_stamp_ns"],

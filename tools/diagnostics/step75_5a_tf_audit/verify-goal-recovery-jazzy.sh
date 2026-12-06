@@ -6,7 +6,7 @@ if [[ "${1:-}" == --laptop ]]; then
     domain="${2:?Specify an unused ROS domain on the Pi}"
     [[ "$domain" =~ ^[0-9]+$ ]]
     suite="${3:-recovery}"
-    [[ "$suite" == recovery || "$suite" == step80 || "$suite" == step80-integrated || "$suite" == step81 || "$suite" == step81-spin || "$suite" == step82 || "$suite" == step84 || "$suite" == step84-maneuvers ]]
+    [[ "$suite" == recovery || "$suite" == step80 || "$suite" == step80-integrated || "$suite" == step81 || "$suite" == step81-spin || "$suite" == step82 || "$suite" == step84 || "$suite" == step84-maneuvers || "$suite" == step86 ]]
     commit=$(git rev-parse HEAD)
     stage=$(mktemp -d)
     trap 'rm -rf -- "$stage"' EXIT
@@ -114,7 +114,7 @@ if [[ "${SIE_JAZZY_SUITE:-recovery}" == step84-maneuvers ]]; then
     )
     exit "$rc"
 fi
-if [[ "${SIE_JAZZY_SUITE:-recovery}" == step82 || "${SIE_JAZZY_SUITE:-recovery}" == step84 ]]; then
+if [[ "${SIE_JAZZY_SUITE:-recovery}" == step86 || "${SIE_JAZZY_SUITE:-recovery}" == step82 || "${SIE_JAZZY_SUITE:-recovery}" == step84 ]]; then
     suite="$SIE_JAZZY_SUITE"
     probe=--step82-departure
     if [[ "$suite" == step84 ]]; then
@@ -126,14 +126,24 @@ if [[ "${SIE_JAZZY_SUITE:-recovery}" == step82 || "${SIE_JAZZY_SUITE:-recovery}"
         fi
         /usr/bin/python3 -m pytest -q -s ros2/sie_ros2/test/test_step84_runtime.py 2>&1 | tee "$out/test.log"
     fi
-    dpkg-query -W ros-jazzy-nav2-{smac-planner,planner,controller,regulated-pure-pursuit-controller} \
-        >> "$out/source-and-environment.txt"
-    primitive="$(ros2 pkg prefix --share nav2_smac_planner)/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
-    printf '%s  %s\n' 105b37351d15e340cc2921fa8878c8ea727a65cd7e89c39c977be0654be3b2a9 "$primitive" \
-        | sha256sum -c --strict | tee "$out/primitive-checksum.txt"
+    options=()
+    if [[ "$suite" == step86 ]]; then
+        probe=--step86
+        tests=(ros2/sie_ros2/test/test_step86_frontier.py)
+        dpkg-query -W ros-jazzy-nav2-{navfn-planner,planner,controller,regulated-pure-pursuit-controller} \
+            >> "$out/source-and-environment.txt"
+        /usr/bin/python3 -m pytest -q -rs -s "${tests[@]}" 2>&1 | tee "$out/test.log"
+    else
+        dpkg-query -W ros-jazzy-nav2-{smac-planner,planner,controller,regulated-pure-pursuit-controller} \
+            >> "$out/source-and-environment.txt"
+        primitive="$(ros2 pkg prefix --share nav2_smac_planner)/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
+        printf '%s  %s\n' 105b37351d15e340cc2921fa8878c8ea727a65cd7e89c39c977be0654be3b2a9 "$primitive" \
+            | sha256sum -c --strict | tee "$out/primitive-checksum.txt"
+        options=(--primitives "$primitive")
+    fi
     rc=0
     /usr/bin/python3 -m tools.diagnostics.step80_native_probe "$out/rpp" \
-        --mock-uart --primitives "$primitive" "$probe" > "$out/rpp.log" 2>&1 || rc=$?
+        --mock-uart "${options[@]}" "$probe" > "$out/rpp.log" 2>&1 || rc=$?
     printf '%s\n' "$rc" > "$out/$suite-native-exit.txt"
     /usr/bin/python3 -m tools.diagnostics.step75_5b_graph_probe \
         > "$out/graph_after_probe_exit.json" 2> "$out/graph_after_probe_exit.log" || rc=3

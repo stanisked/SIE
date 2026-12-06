@@ -18,7 +18,8 @@ def future(value, *, done=lambda: True):
 
 
 @pytest.mark.parametrize("exit_reason", ["goal", "nav2_abort", "operator_cancel", "input_loss", "feedback_stale",
-                                         "costmap_timeout_before_arm", "costmap_timeout_armed", "lease_stop_inflight"])
+                                         "costmap_timeout_before_arm", "costmap_timeout_armed", "lease_stop_inflight",
+                                         "unsupported_departure"])
 def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reason):
     fx = Fixture(monkeypatch)
     owner = fx.owner
@@ -53,7 +54,7 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
         result = future(outcome, done=lambda: (exit_reason == "costmap_timeout_before_arm"
                                           or "CVEL_V1" in fx.device.operations
                                           and exit_reason in {"goal", "nav2_abort", "costmap_timeout_armed"}
-                                          or bool(canceled) and exit_reason in {"feedback_stale", "lease_stop_inflight"}))
+                                          or bool(canceled) and exit_reason in {"feedback_stale", "lease_stop_inflight", "unsupported_departure"}))
         return future(SimpleNamespace(accepted=True, get_result_async=lambda: result, cancel_goal_async=cancel))
 
     def pump(seconds, ready):
@@ -99,6 +100,11 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
         motion.execute_follow_path(check, owner, pump, report, action, path, guard)
         assert report["follow_path"]["status"] == GoalStatus.STATUS_SUCCEEDED
         assert not canceled
+    elif exit_reason == "unsupported_departure":
+        assert motion.execute_follow_path(
+            check, owner, pump, report, action, path, guard,
+            start_check=lambda: "NATIVE_DEPARTURE_BLOCKED") == "NATIVE_DEPARTURE_BLOCKED"
+        assert canceled and report["follow_path_terminated"]
     elif exit_reason == "nav2_abort":
         assert motion.execute_follow_path(check, owner, pump, report, action, path, guard) == "FOLLOW_PATH_FAILED"
         assert not canceled
@@ -120,7 +126,7 @@ def test_real_follow_path_goal_through_stamped_mock_wire(monkeypatch, exit_reaso
         assert canceled and report["follow_path_cancel_acknowledged"]
     assert report["priority_stop_verified"] and report["submitted_goals"] == 1
     assert not owner.armed and owner.pending is None and fx.device.targets == (0, 0)
-    if exit_reason == "costmap_timeout_before_arm":
+    if exit_reason in {"costmap_timeout_before_arm", "unsupported_departure"}:
         assert "CARM_V1" not in fx.device.operations and "CVEL_V1" not in fx.device.operations
     else:
         assert fx.device.operations.index("CENTRY_V1") < fx.device.operations.index("CARM_V1")

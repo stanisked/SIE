@@ -181,7 +181,7 @@ def settle(owner, pump, *, recovery=False):
     return owner.last_status
 
 
-def execute_follow_path(check, owner, pump, report, action, path, guard, *, recovery_epoch=None, spin_goal=None, spin_check=None, continuation_direction=None, completion_check=None):
+def execute_follow_path(check, owner, pump, report, action, path, guard, *, recovery_epoch=None, spin_goal=None, spin_check=None, continuation_direction=None, completion_check=None, start_check=None):
     """Keep stepping the existing owner while waiting on Nav2 actions."""
     handle = result = request = None
     worker_stopped = False
@@ -242,8 +242,9 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
                     stop_reason = "ENCODER_QUIET_FEEDBACK_UNAVAILABLE_BEFORE_ARM"
             elif not result.done():
                 guard()
-                if spin_check is not None:
-                    refusal = spin_check()
+                prearm = spin_check or start_check
+                if prearm is not None:
+                    refusal = prearm()
                     if refusal:
                         stop_reason = refusal
                         ready = False
@@ -442,7 +443,7 @@ def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, sta
 
 def exercise(check, owner, pump, report, *, read_command=None, poll_command=None, journal=None,
              on_outcome=None, orient_path=None, recovery_epoch=None, recovery_path_is_new=None,
-             approach_is_new=None, maneuver_config=None, maneuver_departure=None, rotation=None):
+             approach_is_new=None, maneuver_config=None, maneuver_departure=None, rotation=None, native_departure=None):
     """Run an explicitly authorized session using the supplied command source."""
     if read_command is None or poll_command is None:
         commands = LineCommands(sys.stdin.fileno())
@@ -539,6 +540,9 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
                           else "APPROACH_REPEATS_NO_VALID_CONTROL")
                 log({"event": "GOAL_DEFERRED", "goal": goal, "reason": reason})
                 continue
+            if native_departure is not None and native_departure(paths[0], history_only=True) == "APPROACH_REPEATS_FAILED_DEPARTURE":
+                log({"event": "GOAL_DEFERRED", "goal": goal, "reason": "APPROACH_REPEATS_FAILED_DEPARTURE"})
+                continue
             if orient_path is not None:
                 arrival_yaw = orient_path(paths[0])
                 if arrival_yaw is not None:
@@ -559,7 +563,10 @@ def exercise(check, owner, pump, report, *, read_command=None, poll_command=None
             try:
                 recovery = {"recovery_epoch": planned_recovery_epoch} if block_pending else {}
                 if maneuver_config is None:
-                    outcome = execute_follow_path(check, owner, active_pump, attempt, action, paths[0], guard, **recovery)
+                    if native_departure is not None:
+                        recovery["start_check"] = lambda: native_departure(paths[0])
+                    outcome = execute_follow_path(check, owner, active_pump, attempt, action, paths[0], guard,
+                                                  **recovery)
                 else:
                     outcome = execute_maneuver_route(
                         check, owner, active_pump, attempt, action, paths[0], guard, start,

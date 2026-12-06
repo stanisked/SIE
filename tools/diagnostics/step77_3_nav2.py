@@ -35,7 +35,7 @@ from .step75_6b import diagnostic as planner
 from .step75_6c.self_body_scan import json_number, scan_record
 from .step75_6d import local_costmap as costmap
 from .step75_6e import controller
-from .step76.fixture import ODOMETRY_CONFIG
+from .step76.fixture import ODOMETRY_CONFIG, geometry_from_checkout
 from .step76.motor_off_v16 import PORT, STATE_DIR, Session, record, require, sha256
 from .step76.nav2 import CommandTrace, Nav2UnifiedUart, TWIST_STAMPED, UartWorker, message_gid
 from .step76.tf_authority import NativeTfStream, TfAuthority
@@ -440,7 +440,6 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
     spin_profile = maneuver_profile and os.environ.get("SIE_ROTATION_PRIMITIVES") == "1"
     if maneuver_profile:
         from .step80_lattice import configure
-        from .step76.fixture import geometry_from_checkout
 
         primitives = (Path(get_package_prefix("nav2_smac_planner")) / "share/nav2_smac_planner"
                       / "sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json")
@@ -494,12 +493,13 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
         from .exploration_mission import ExplorationMission
         from .step80_experience import encoder_pose_margin
         from .step84_space import CoherentSpatialState
-        from .step84_strategy import StrategyProcess
+        from .step84_strategy import StrategyProcess, choose_frontier, compute_strategy
 
         footprint_strategy = maneuver_profile or os.environ.get("SIE_SPATIAL_EXPERIENCE") == "1"
-        strategy_process = StrategyProcess() if footprint_strategy else None
-        if strategy_process is not None:
-            stack.callback(strategy_process.close)
+        strategy_process = StrategyProcess(compute_strategy if footprint_strategy else choose_frontier)
+        stack.callback(strategy_process.close)
+        report["exploration_profile"] = "SE2_MANEUVER" if maneuver_profile else (
+            "SPATIAL_EXPERIENCE" if footprint_strategy else "NATIVE_FRONTIER")
         check.coherent_spatial = CoherentSpatialState(round(controller.INPUT_MAX_AGE_S * 1e9))
         check.spatial_status_journal = write_goal
         rpp = controller_config[controller.OWNER]["ros__parameters"]["FollowPath"]
@@ -515,11 +515,12 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
             check, report, travel_reference=mapper_parameters["minimum_travel_distance"],
             lookahead=rpp["lookahead_dist"], approach_distance=rpp["approach_velocity_scaling_dist"],
             journal=write_goal,
-            footprint=footprint if footprint_strategy else None,
+            footprint=footprint,
+            native_frontiers=not footprint_strategy,
             strategy_process=strategy_process,
             capability="lattice" if maneuver_profile else "navfn",
             pose_margin=(encoder_pose_margin(geometry_from_checkout(source), footprint)
-                         if maneuver_profile and independent_ld19 else None),
+                         if independent_ld19 else None),
             verified_strategies=({"FORWARD", "REVERSE", "ARC_LEFT", "FRONTIER_DEPARTURE", "RETURN"}
                                  if maneuver_profile else None))
 
@@ -770,7 +771,9 @@ def setup_and_run(check, processes, stack, started, report, mapper_yaml, tf_time
             exercise(check, owner, pump, report, read_command=mission.read,
                      poll_command=mission.poll, journal=write_goal, on_outcome=mission.observe_outcome,
                      orient_path=mission.orient_path, recovery_epoch=mission.recovery_epoch,
-                     recovery_path_is_new=mission.recovery_path_is_new, approach_is_new=mission.approach_is_new,
+                     recovery_path_is_new=mission.recovery_path_is_new,
+                     approach_is_new=None if mission.native_frontiers else mission.approach_is_new,
+                     native_departure=mission.native_departure if mission.native_frontiers else None,
                      maneuver_config=((goal_check["xy_goal_tolerance"], goal_check["yaw_goal_tolerance"])
                                       if maneuver_profile else None),
                      maneuver_departure=mission.maneuver_departure if maneuver_profile else None, rotation=rotation)
