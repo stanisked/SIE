@@ -1,0 +1,589 @@
+{
+  "source": "8042ab6e1aceef27b3ae17c7ffe86965ef0e2fca",
+  "executable": "9b190d6ad8a05a23f86e8435d4709e6bb1aad1f6",
+  "evidence": "sie-jazzy-goal-recovery.807HXz",
+  "scope": "Pi Jazzy Nav2 1.3.14 native actions, mock UART",
+  "manifest_sha256": "e74cd296fc56d1af8b1dd66fd685a5f629e0ab0c68162a5eb48295d9f0a76317",
+  "manifest_entries": 59,
+  "tests_passed": 75,
+  "test_seconds": 23.87,
+  "step84_closed": false,
+  "continuation": {
+    "exit_code": 3,
+    "independent_graph": "EMPTY",
+    "shutdown": {
+      "processes": {
+        "rotation": {
+          "signals": [
+            "SIGINT"
+          ],
+          "exit_code": 0
+        },
+        "controller": {
+          "signals": [
+            "SIGINT"
+          ],
+          "exit_code": 0
+        },
+        "planner": {
+          "signals": [
+            "SIGINT"
+          ],
+          "exit_code": 0
+        }
+      },
+      "lifecycle": {
+        "planner_server": [
+          {
+            "transition_id": 1,
+            "success": true,
+            "state": 2
+          },
+          {
+            "transition_id": 3,
+            "success": true,
+            "state": 3
+          },
+          {
+            "transition_id": 4,
+            "success": true,
+            "state": 2
+          },
+          {
+            "transition_id": 2,
+            "success": true,
+            "state": 1
+          },
+          {
+            "transition_id": 5,
+            "success": true,
+            "state": 4
+          }
+        ],
+        "controller_server": [
+          {
+            "transition_id": 1,
+            "success": true,
+            "state": 2
+          },
+          {
+            "transition_id": 3,
+            "success": true,
+            "state": 3
+          },
+          {
+            "transition_id": 4,
+            "success": true,
+            "state": 2
+          },
+          {
+            "transition_id": 2,
+            "success": true,
+            "state": 1
+          },
+          {
+            "transition_id": 5,
+            "success": true,
+            "state": 4
+          }
+        ],
+        "behavior_server": [
+          {
+            "transition_id": 1,
+            "success": true,
+            "state": 2
+          },
+          {
+            "transition_id": 3,
+            "success": true,
+            "state": 3
+          },
+          {
+            "transition_id": 4,
+            "success": true,
+            "state": 2
+          },
+          {
+            "transition_id": 2,
+            "success": true,
+            "state": 1
+          },
+          {
+            "transition_id": 5,
+            "success": true,
+            "state": 4
+          }
+        ]
+      },
+      "lifecycle_error": null,
+      "servers_exited_cleanly": true
+    },
+    "cases": [
+      {
+        "kind": "cusp",
+        "goal": [
+          -0.15,
+          0.0,
+          0.0
+        ],
+        "follow": {
+          "status": 4,
+          "error_code": 0,
+          "error_msg": ""
+        },
+        "outcome": "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED",
+        "xy_error_m": 0.029580876795291457,
+        "yaw_error_rad": 0.0027115787098160385,
+        "route_accepted": false,
+        "executed_sweep_first_nonfree": null,
+        "accepted_cvel": 60,
+        "nonzero_cvel": 59,
+        "accepted_cvel_by_epoch": {
+          "3": 26,
+          "5": 34
+        },
+        "stop_spatial_proof": {
+          "stamp_ns": 1796543487632978273,
+          "map_pose": [
+            -0.17958081869843018,
+            5.862686087286413e-05,
+            0.0027115787098160385
+          ],
+          "odom_pose": [
+            -0.17958081869843018,
+            5.862686087286413e-05,
+            0.0027115787098160385
+          ],
+          "requested_start": null,
+          "tf_map_pose": [
+            -0.17958081869843018,
+            5.862686087286413e-05,
+            0.0027115787098160385
+          ],
+          "independent_tf_map_pose": [
+            -0.17958081869843018,
+            5.862686087286413e-05,
+            0.0027115787098160385
+          ],
+          "latest_tf_map_pose": [
+            -0.17958081869843018,
+            5.862686087286413e-05,
+            0.0027115787098160385
+          ]
+        },
+        "segments": [
+          {
+            "direction": "FORWARD",
+            "armed_epoch": 3,
+            "follow_path": {
+              "status": 4,
+              "error_code": 0,
+              "error_msg": ""
+            },
+            "translation_encoder_m": 0.4613508634882505,
+            "stopped_pose": [
+              0.46135019641915964,
+              1.0489857047148464e-05,
+              -0.0001237479726039979
+            ],
+            "stopped_stamp_ns": 1796543483963954780,
+            "completion_verified": true,
+            "stop_request_reason": "FOLLOW_PATH_SUCCEEDED",
+            "stop_epoch": 4
+          },
+          {
+            "direction": "REVERSE",
+            "armed_epoch": 5,
+            "follow_path": {
+              "status": 4,
+              "error_code": 0,
+              "error_msg": ""
+            },
+            "translation_encoder_m": -0.6409312924566081,
+            "stopped_pose": [
+              -0.17958081869843018,
+              5.862686087286413e-05,
+              0.0027115787098160385
+            ],
+            "stopped_stamp_ns": 1796543487632978273,
+            "completion_verified": false,
+            "stop_request_reason": "FOLLOW_PATH_SUCCEEDED",
+            "stop_epoch": 6
+          }
+        ]
+      },
+      {
+        "kind": "state303_original_rigid_placement",
+        "goal": [
+          0.06928643713170507,
+          -0.021549248527058643,
+          -0.21824424071468507
+        ],
+        "follow": {
+          "status": 4,
+          "error_code": 0,
+          "error_msg": ""
+        },
+        "outcome": "FOLLOW_PATH_SUCCEEDED",
+        "xy_error_m": 0.00869575175843187,
+        "yaw_error_rad": -0.0050721099627516475,
+        "route_accepted": true,
+        "executed_sweep_first_nonfree": null,
+        "recorded_map_sweep": {
+          "global_hit": null,
+          "local_hit": null
+        },
+        "accepted_cvel": 29,
+        "nonzero_cvel": 28,
+        "accepted_cvel_by_epoch": {
+          "7": 5,
+          "9": 11,
+          "11": 13
+        },
+        "stop_spatial_proof": {
+          "stamp_ns": 1796543492684259474,
+          "map_pose": [
+            0.06104836018652865,
+            -0.018765332779478686,
+            -0.22331635067743671
+          ],
+          "odom_pose": [
+            -0.1184817993311621,
+            -0.01854109970020636,
+            -0.22060477196762068
+          ],
+          "requested_start": null,
+          "tf_map_pose": [
+            0.06104836018652865,
+            -0.01876533277947869,
+            -0.22331635067743671
+          ],
+          "independent_tf_map_pose": [
+            0.06104836018652865,
+            -0.01876533277947869,
+            -0.22331635067743671
+          ],
+          "latest_tf_map_pose": [
+            0.06104836018652865,
+            -0.01876533277947869,
+            -0.22331635067743671
+          ]
+        },
+        "segments": [
+          {
+            "direction": "ROTATION",
+            "armed_epoch": 7,
+            "follow_path": {
+              "status": 4,
+              "error_code": 0,
+              "error_msg": ""
+            },
+            "rotation_proof": {
+              "requested_rad": 0.10350640015445553,
+              "signed_progress_rad": 0.12657806616338935,
+              "heading_error_rad": 0.023071666008933817,
+              "translation_drift_m": 0.0004558868921875656,
+              "encoder_delta_ticks": [
+                19,
+                -18
+              ],
+              "encoder_displacement_m": [
+                0.018809711331785915,
+                -0.017897927855596994
+              ],
+              "encoder_yaw_rad": 0.12657806616338935,
+              "encoder_yaw_quantum_rad": 0.006842462524989811,
+              "measurement_valid": true
+            },
+            "stopped_pose": [
+              0.00045421673361770165,
+              3.898740014514552e-05,
+              0.12657806616338935
+            ],
+            "stopped_stamp_ns": 1796543489154777700,
+            "completion_verified": true,
+            "stop_request_reason": "SPIN_SUCCEEDED",
+            "stop_epoch": 8
+          },
+          {
+            "direction": "REVERSE",
+            "armed_epoch": 9,
+            "follow_path": {
+              "status": 4,
+              "error_code": 0,
+              "error_msg": ""
+            },
+            "translation_encoder_m": -0.06446196992859247,
+            "stopped_pose": [
+              -0.06380436575076506,
+              -0.004709840230385671,
+              0.03859982469840053
+            ],
+            "stopped_stamp_ns": 1796543490791355541,
+            "completion_verified": true,
+            "stop_request_reason": "FOLLOW_PATH_SUCCEEDED",
+            "stop_epoch": 10
+          },
+          {
+            "direction": "FORWARD",
+            "armed_epoch": 11,
+            "follow_path": {
+              "status": 4,
+              "error_code": 0,
+              "error_msg": ""
+            },
+            "translation_encoder_m": 0.12608649324680937,
+            "stopped_pose": [
+              0.06104836018652865,
+              -0.01876533277947869,
+              -0.22331635067743671
+            ],
+            "stopped_stamp_ns": 1796543492684259474,
+            "completion_verified": true,
+            "stop_request_reason": "FOLLOW_PATH_SUCCEEDED",
+            "stop_epoch": 12
+          }
+        ]
+      }
+    ]
+  },
+  "boundary": {
+    "exit_code": 0,
+    "independent_graph": "EMPTY",
+    "shutdown": {
+      "processes": {
+        "controller": {
+          "signals": [
+            "SIGINT"
+          ],
+          "exit_code": 0
+        },
+        "planner": {
+          "signals": [
+            "SIGINT"
+          ],
+          "exit_code": 0
+        }
+      },
+      "lifecycle": {
+        "planner_server": [
+          {
+            "transition_id": 1,
+            "success": true,
+            "state": 2
+          },
+          {
+            "transition_id": 3,
+            "success": true,
+            "state": 3
+          },
+          {
+            "transition_id": 4,
+            "success": true,
+            "state": 2
+          },
+          {
+            "transition_id": 2,
+            "success": true,
+            "state": 1
+          },
+          {
+            "transition_id": 5,
+            "success": true,
+            "state": 4
+          }
+        ],
+        "controller_server": [
+          {
+            "transition_id": 1,
+            "success": true,
+            "state": 2
+          },
+          {
+            "transition_id": 3,
+            "success": true,
+            "state": 3
+          },
+          {
+            "transition_id": 4,
+            "success": true,
+            "state": 2
+          },
+          {
+            "transition_id": 2,
+            "success": true,
+            "state": 1
+          },
+          {
+            "transition_id": 5,
+            "success": true,
+            "state": 4
+          }
+        ]
+      },
+      "lifecycle_error": null,
+      "servers_exited_cleanly": true
+    },
+    "cases": [
+      {
+        "kind": "step82_departure",
+        "goal": [
+          0.4,
+          0.0,
+          0.0
+        ],
+        "follow": {
+          "status": 4,
+          "error_code": 0,
+          "error_msg": ""
+        },
+        "outcome": "FOLLOW_PATH_SUCCEEDED",
+        "xy_error_m": 0.011742986262107676,
+        "yaw_error_rad": 0.0006253069196103954,
+        "departure_accepted": true,
+        "departure_observation": {
+          "stamp_ns": 1796543507959440721,
+          "map_pose": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "odom_pose": [
+            0.0,
+            0.0,
+            0.0
+          ],
+          "map_stamp_ns": 1,
+          "local_stamp_ns": 1796543508022940344,
+          "scan_stamp_ns": 1796543507959440721,
+          "footprint_margin_m": 0.003107355256055188,
+          "motion_margin_m": 0.0,
+          "initial_unknown": [
+            [
+              30,
+              35
+            ]
+          ],
+          "initial_boundary": [
+            [
+              30,
+              35
+            ]
+          ],
+          "hits": {
+            "global": null,
+            "local": null
+          }
+        },
+        "executed_departure_sweep": {
+          "global": null,
+          "local": null
+        },
+        "executed_sweep_first_nonfree": {
+          "interval": 0,
+          "cell": [
+            30,
+            35
+          ],
+          "occupancy": -1
+        },
+        "accepted_cvel": 23,
+        "nonzero_cvel": 22,
+        "accepted_cvel_by_epoch": {
+          "3": 23
+        },
+        "stop_spatial_proof": {
+          "stamp_ns": 1796543511234711667,
+          "map_pose": [
+            0.4117427054405322,
+            8.121138433385213e-05,
+            0.0006253069196103954
+          ],
+          "odom_pose": [
+            0.4117427054405322,
+            8.121138433385213e-05,
+            0.0006253069196103954
+          ],
+          "requested_start": null,
+          "tf_map_pose": [
+            0.4117427054405322,
+            8.121138433385213e-05,
+            0.0006253069196103953
+          ],
+          "independent_tf_map_pose": [
+            0.4117427054405322,
+            8.121138433385213e-05,
+            0.0006253069196103953
+          ],
+          "latest_tf_map_pose": [
+            0.4117427054405322,
+            8.121138433385213e-05,
+            0.0006253069196103953
+          ]
+        },
+        "segments": [
+          {
+            "direction": "FORWARD",
+            "armed_epoch": 3,
+            "follow_path": {
+              "status": 4,
+              "error_code": 0,
+              "error_msg": ""
+            },
+            "translation_encoder_m": 0.4117430101820744,
+            "stopped_pose": [
+              0.4117427054405322,
+              8.121138433385213e-05,
+              0.0006253069196103953
+            ],
+            "stopped_stamp_ns": 1796543511234711667,
+            "completion_verified": true,
+            "stop_request_reason": "FOLLOW_PATH_SUCCEEDED",
+            "stop_epoch": 4
+          }
+        ]
+      }
+    ]
+  },
+  "pi_recorded_replay": {
+    "baseline_callback_gap_ms": {
+      "map_pair": 1459.715511,
+      "odom": 1332.600039,
+      "scan": 1318.023756,
+      "scan_tf": 1453.164643
+    },
+    "baseline_compute_ms": 1301.886646,
+    "baseline_encoder": {
+      "count": 12,
+      "max_gap_ms": 108.476813
+    },
+    "baseline_no_callback_ms": 1302.406119,
+    "baseline_stop_ack_ms": 1185.400029,
+    "candidate_callback_stats": {
+      "map_pair": {
+        "count": 13,
+        "max_gap_ms": 179.860256
+      },
+      "odom": {
+        "count": 14,
+        "max_gap_ms": 172.856676
+      },
+      "scan": {
+        "count": 13,
+        "max_gap_ms": 179.829033
+      },
+      "scan_tf": {
+        "count": 13,
+        "max_gap_ms": 179.833311
+      }
+    },
+    "candidate_compute_ms": 1486.352232,
+    "candidate_encoder": {
+      "count": 14,
+      "max_gap_ms": 172.354926
+    },
+    "candidate_selected_ms": 1490.505479,
+    "candidate_stop_ack_ms": 116.584508,
+    "case": "recorded_ninth_start_with_650ms_cpu_stress"
+  }
+}

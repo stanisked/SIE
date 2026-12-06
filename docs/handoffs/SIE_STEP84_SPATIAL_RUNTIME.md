@@ -287,3 +287,83 @@ Local graph relative to the checkout:
 `../graphify-step84-maneuvers-9b190d6ad8a0/source/graphify-out/graph.json`.
 Extraction reported 21 historical partial parses. The route anchoring,
 visited-pose lookup and shared departure checks were checked in source.
+
+## Step 84 final native review
+
+**Step 84 remains OPEN.** Baseline `8042ab6e1aceef27b3ae17c7ffe86965ef0e2fca`
+was the verified staged source on Pi 5/aarch64, ROS 2 Jazzy, isolated
+domain 198, with Nav2 1.3.14 and verified differential-drive primitives.
+The executable was `9b190d6ad8a05a23f86e8435d4709e6bb1aad1f6`. All 59 entries
+of `sie-jazzy-goal-recovery.807HXz` verified. Manifest SHA-256
+`e74cd296fc56d1af8b1dd66fd685a5f629e0ab0c68162a5eb48295d9f0a76317`.
+The suite recorded 75 passes in 23.87 s. Native `continuation` exited 3
+and `boundary` exited 0. Both independent DDS inventories were EMPTY.
+All lifecycle transitions completed through FINALIZED. Planner,
+Controller and Behavior Server, where used, exited 0 on SIGINT.
+[Verified records and exact poses](../diagnostics/step84_final_jazzy_review.json)
+
+| Scenario | Native execution and mock transport | Settled result |
+| --- | --- | --- |
+| Original cusp | Two FollowPath successes. +461.351 mm then −640.931 mm by encoders, 60 CVEL ACKs. Armed epochs 3 and 5, STOP epochs 4 and 6. | x −179.581 mm at goal x −150 mm. XY error 29.581 mm, yaw error 0.155°. No swept collision. **Terminal completion failed.** |
+| Complete State 303 | Native Spin succeeded. Requested +5.930°, achieved +7.252°, overshoot +1.322°, center drift 0.456 mm. Then −64.462 mm and +126.086 mm by encoders, with successful FollowPath actions. 29 CVEL ACKs. Armed epochs 7, 9 and 11, STOP epochs 8, 10 and 12. | XY error 8.696 mm and yaw error −0.291°. Recorded global and local sweeps clear. **Accepted in native mock-UART scope.** |
+| Boundary UNKNOWN departure | Strict sweep reproduced initial UNKNOWN at [30,35]. The observed departure and executed sweep cleared both global and local checks under the initial-body rule. FollowPath succeeded, 23 CVEL ACKs, armed epoch 3, STOP epoch 4. | x +411.743 mm at goal x +400 mm. XY error 11.743 mm. **Accepted in native mock-UART scope.** |
+
+Each accepted CVEL was matched to the UART request and mock 202 reply by
+scenario, epoch and paired wheel targets. Every executed segment reached
+confirmed terminal action and STOP with valid stationary encoder feedback
+and zero applied PWM. The final poses agreed with an independent TF
+consumer at the recorded encoder timestamps.
+
+The cusp terminal guard evaluates XY and yaw together. Its
+`terminal_orientation_met=false` field here reflects the failed XY
+predicate. Nav2 logged goal reached at ROS time 1796543486.977551 s.
+The preceding encoder-stamped x was −149.319 mm at 1796543486.937489 s.
+The next published encoder-stamped x after STOP ACK was −179.581 mm at
+1796543487.138092 s. The last reverse CVEL ACK preceded STOP ACK by
+82.944 ms. These measurements establish the settled error and its timing.
+The exact division of that travel around the action and STOP events is
+unresolved at the recorded encoder sample granularity. The previously
+accepted cusp evidence remains historical. This run's 20 mm check and
+its failure are retained.
+
+The nonblocking runtime remains accepted from FCaJn9. The 807HXz
+recorded replay reproduced the comparison under CPU load. Maximum
+callback gaps in ms, inline → separate process: odometry 1332.600 →
+172.857, scan 1318.024 → 179.829, coherent map pair 1459.716 → 179.860,
+scan-time TF 1453.165 → 179.833. STOP input to mock ACK improved from
+1185.400 to 116.585 ms. These are mock timing results.
+
+### Step 85 profile prepared, launch pending Step 84 closure
+
+The production laptop wrapper generated a 63-file committed archive in
+a local check with SCP and SSH intercepted. The extracted archive's
+production module imports and spawned strategy IPC round trip passed
+on the laptop ROS environment. Shell syntax passed for all three
+launcher scripts. Source and native readback establish State Lattice,
+RPP with reversing and collision detection, native Spin, stamped velocity,
+20 mm XY / 0.15 rad yaw and a 0.15 m approach scaling distance. The
+production process binds coherent map/odom poses to real encoder stamps,
+preserves World State ownership, and routes motion through the same
+leased UnifiedUart owner. The deployed production stack and live encoder
+localization for mission 10 remain unverified.
+
+When acceptance is complete, use the existing
+[traction-disconnected preflight](SIE_STEP81_MANEUVER_EXECUTION.md#step-812-native-acceptance-and-eighth-mission)
+and this laptop command from the reviewed checkout. It sends the
+committed source to the Pi and waits at the existing START flow.
+
+```bash
+SIE_PI_SSH_TARGET=elwis@100.70.100.29 \
+SIE_MANEUVER_EXECUTION=1 SIE_ROTATION_PRIMITIVES=1 SIE_SPATIAL_EXPERIENCE=1 \
+bash tools/diagnostics/step75_5a_tf_audit/launch-live-from-laptop.sh explore-apartment
+```
+
+Keep the independent traction cutoff accessible and inspect obstacles
+below the LD19 plane. One supervised START authorizes the session.
+The mission selects goals and recovery maneuvers autonomously and aims
+to explore all accessible rooms and export one unified occupancy grid.
+The profile adds no artificial mission limits. Prior physical outcomes
+are unchanged. No operational source, firmware, traction, calibration
+or SLAM/Nav2 configuration changed in this review. The Step 84.3–84.5
+Graphify artifact remains current for the executable. No Pi production
+deployment or powered movement was performed.

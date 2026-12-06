@@ -1,12 +1,10 @@
 # SIE Project Context
 
-## Step 84 checkpoint · 2026-12-06
+## Step 84 native review · 2026-12-06
 
-**Step 84.1–84.2 accepted on Pi 5 Jazzy with mock UART.** FCaJn9 verified 28/28 checksums, native FollowPath succeeded, 23 CVEL commands were acknowledged, and STOP was confirmed at epoch 4. Planner and controller finalized and exited cleanly. An independent DDS inventory was empty. The paired replay reduced the maximum odometry receipt gap from 1308.500 to 178.958 ms and mock STOP acknowledgement latency from 1186.555 to 116.309 ms.
+**Step 84 remains OPEN.** Step 84.1–84.2 nonblocking runtime is accepted on Pi Jazzy with mock UART. Evidence `807HXz` verified 59/59 checksums and 75 passing tests on the Step 84.3–84.5 candidate `9b190d6ad8a05a23f86e8435d4709e6bb1aad1f6`. The complete State 303 rotation, reverse and forward route passed, as did the boundary UNKNOWN departure. The original cusp executed in order with confirmed STOP and rearm. Its settled XY error was 29.581 mm against 20 mm, so `continuation` exited 3. `boundary` exited 0. Both independent DDS inventories were EMPTY.
 
-**Step 84.3–84.5 software candidate.** Executable `9b190d6ad8a05a23f86e8435d4709e6bb1aad1f6`. Host regressions recorded 195 PASS / 4 SKIP, including the eighth- and ninth-mission replays. Intermediate maneuvers continue from the verified stopped pose after confirmation of signed motion, STOP and spatial support. RETURN uses observed SE(2) poses, including verified intermediate stops. Independently supported exit may include an UNKNOWN cell overlapping the original body. Newly swept unsupported UNKNOWN, re-entry and occupied cells remain blocking.
-
-**Next verification.** Run the isolated Jazzy `step84-maneuvers` profile documented in the handoff. Its native result is OPEN. Original physical mission verdicts remain in the evidence record. Mission 10 has not started. Preserve ARCH-014, single execution authority, physical safety, Step 79.1 firmware, traction, calibration and applied SLAM/Nav2 parameters. [Step 84 handoff and verification command](docs/handoffs/SIE_STEP84_SPATIAL_RUNTIME.md#step-843845-software-candidate)
+The production profile and laptop archive were checked locally. Step 85 launch has not been authorized by this review. Retain the single START apartment exploration objective, Step 78 recovery, existing collision/STOP protections and the independent cutoff. The physical mission records, original checksums, firmware, traction, calibration and applied SLAM/Nav2 parameters are preserved. [Native evidence and mission profile](docs/handoffs/SIE_STEP84_SPATIAL_RUNTIME.md#step-84-final-native-review)
 
 ## Step 82 consistent spatial departure · 2026-12-05
 
