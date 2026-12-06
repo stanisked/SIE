@@ -326,7 +326,7 @@ class ExplorationMission:
                 and (row.get("action") or {}).get("error_code") == FollowPath.Result.NO_VALID_CONTROL
                 and self.planned_approach is not None):
             self.failed_approaches.add(self.planned_approach)
-        if event == "FOLLOW_PATH_RESULT" and row.get("outcome") == "FOLLOW_PATH_SUCCEEDED":
+        if event == "FOLLOW_PATH_RESULT" and row.get("outcome") in {"FOLLOW_PATH_SUCCEEDED", "MANEUVER_ROUTE_COMPLETED_AFTER_STOP"}:
             self.failed_approaches.clear()
             self.last_successful_start = self.inflight_start
             self.world.observe_stopped_motion_block(None)
@@ -343,7 +343,7 @@ class ExplorationMission:
             self.attempted.discard(self.inflight)
         if event == "GOAL_DEFERRED" or (
             event == "PLAN_RESULT" and (row.get("status"), row.get("error_code")) != (GoalStatus.STATUS_SUCCEEDED, 0)
-        ) or (event == "FOLLOW_PATH_RESULT" and row.get("outcome") != "FOLLOW_PATH_SUCCEEDED"):
+        ) or (event == "FOLLOW_PATH_RESULT" and row.get("outcome") not in {"FOLLOW_PATH_SUCCEEDED", "MANEUVER_ROUTE_COMPLETED_AFTER_STOP"}):
             self.failed.add(self.inflight)
             self.status(str(row.get("reason") or row.get("outcome") or f"PLAN_ERROR_{row.get('error_code')}"))
 
@@ -470,12 +470,13 @@ class ExplorationMission:
                 and not owner.armed and not owner.transition and owner.quiet_feedback())
 
     def evaluate_departure(self, grid, local, start, anchor, route, scan_stamp, *,
-                           initial_unknown=None, initial_origin=None, motion_margin=0.):
+                           initial_unknown=None, initial_origin=None, initial_boundary=(), boundary_vacated=(), motion_margin=0.):
         odom = [transform(anchor.se2, relative(start.se2, point)) for point in route]
         return spatial_departure(self.footprint, grid, local, route, odom,
                                  margin=self.pose_margin or 0., carried_motion=motion_margin,
                                  initial_unknown=initial_unknown if scan_stamp is not None else None,
-                                 initial_origin=initial_origin)
+                                 initial_origin=initial_origin, initial_boundary=initial_boundary,
+                                 boundary_vacated=boundary_vacated)
 
     def maneuver_departure(self, part, expected, stopped_stamp, tolerances):
         from .step75_6e.controller import COSTMAP_MAX_AGE_S
@@ -528,6 +529,7 @@ class ExplorationMission:
             if (worker.armed or worker.transition) and selection.pair.encoder != selection.latest:
                 motion_margin = motion_envelope(selection, self.footprint, worker.engine.geometry, time.monotonic_ns())
         origin = None
+        boundary = vacated = ()
         if rotating:
             frame = (live.origin, live.orientation, live.resolution, self.continuity())
             if expected is not None:
@@ -535,7 +537,7 @@ class ExplorationMission:
             else:
                 initial = None
                 if self.rotation_exit is not None:
-                    old_frame, origin_map, origin_odom, old_map, old_odom, remaining, origin = self.rotation_exit
+                    old_frame, origin_map, origin_odom, old_map, old_odom, remaining, origin, boundary, vacated = self.rotation_exit
                     # A map correction can change which global cells belong to
                     # the original body. Keep the exception only if continuous
                     # odometry and the current map pose still agree.
@@ -545,16 +547,19 @@ class ExplorationMission:
                     if frame == old_frame and correction <= (self.pose_margin or 0.):
                         progress = self.evaluate_departure(live, local, old_map, old_odom,
                                                            (old_map.se2, stamped.se2), scan_stamp,
-                                                           initial_unknown=remaining, initial_origin=origin)
+                                                           initial_unknown=remaining, initial_origin=origin, initial_boundary=boundary,
+                                                           boundary_vacated=vacated)
                         if progress["global"] is None and progress["local"] is None:
                             initial = progress["remaining"]
+                            vacated = progress["boundary_vacated"]
             route = (stamped.se2, rotation_target(stamped.se2, part))
         else:
             self.rotation_exit = None
             route = prefix([stamped.se2, *points], self.lookahead, self.footprint.radius)
 
         verdict = self.evaluate_departure(live, local, stamped, anchor, route, scan_stamp,
-                                          initial_unknown=initial, initial_origin=origin, motion_margin=motion_margin)
+                                          initial_unknown=initial, initial_origin=origin, initial_boundary=boundary,
+                                          boundary_vacated=vacated, motion_margin=motion_margin)
         hits = {key: verdict[key] for key in ("global", "local")}
         if rotating and not any(hits.values()):
             # Only actual movement may retire an eligible cell. Do not retire
@@ -562,12 +567,14 @@ class ExplorationMission:
             origin = frozenset(verdict["initial_unknown"])
             remaining = origin if initial is True else initial or frozenset()
             origin_map, origin_odom = self.rotation_exit[1:3] if self.rotation_exit else (stamped, anchor)
-            self.rotation_exit = (frame, origin_map, origin_odom, stamped, anchor, remaining, origin)
+            self.rotation_exit = (frame, origin_map, origin_odom, stamped, anchor, remaining, origin,
+                                  frozenset(verdict["initial_boundary"]), frozenset(vacated))
         self.report["maneuver_departure"] = dict(
             stamp_ns=stamped.stamp_ns, map_pose=stamped.se2, odom_pose=anchor.se2,
             map_stamp_ns=live.stamp, local_stamp_ns=local.stamp, scan_stamp_ns=scan_stamp,
             footprint_margin_m=self.pose_margin, motion_margin_m=motion_margin,
-            initial_unknown=verdict.get("initial_unknown", []), hits=hits)
+            initial_unknown=verdict.get("initial_unknown", []),
+            initial_boundary=verdict.get("initial_boundary", []), hits=hits)
         local_hit = hits["local"] or {}
         if ((hits["global"] and hits["global"]["reason"] == "INITIAL_FOOTPRINT_SUPPORT")
                 or local_hit.get("reason") == "INITIAL_FOOTPRINT_SUPPORT"):
@@ -718,7 +725,7 @@ class ExplorationMission:
                            else Outcome.INSUFFICIENT_PROGRESS)
             elif native in {"MANEUVER_INITIAL_FOOTPRINT_SUPPORT_UNVERIFIED", "MANEUVER_OBSERVATION_UNAVAILABLE"}:
                 outcome, code = Outcome.EXECUTION_INTERRUPTED, None
-            elif native == "FOLLOW_PATH_SUCCEEDED":
+            elif native in {"FOLLOW_PATH_SUCCEEDED", "MANEUVER_ROUTE_COMPLETED_AFTER_STOP"}:
                 outcome = Outcome.SUCCEEDED
             elif native == "MOTION_BLOCKED":
                 outcome = Outcome.MOTION_BLOCKED_AFTER_TRACTION
@@ -741,6 +748,15 @@ class ExplorationMission:
                           departure["local_stamp_ns"], departure["scan_stamp_ns"]),)
         poses = tuple(StampedPose(frame, p["stamp_ns"], (*p["position_m"][:2], planar_yaw(p["orientation_xyzw"])))
                       for frame, p in (row.get("stopped_poses") or {}).items() if "stamp_ns" in p)
+        for part in row.get("maneuvers") or ():
+            state = part.get("post_stop_controller") or {}
+            if (part.get("visited_stop_verified", part.get("completion_verified")) and part.get("priority_stop_verified")
+                    and part.get("follow_path_terminated") and state.get("mode") == "STOPPED"
+                    and "stopped_odom_pose" in part):
+                stamp = part["stopped_stamp_ns"]
+                poses += (StampedPose("odom", stamp, tuple(part["stopped_odom_pose"])),
+                          StampedPose("map", stamp, tuple(part["stopped_pose"])))
+                evidence += (("verified_maneuver_stop", stamp, state["epoch"]),)
         fact = ManeuverOutcome(self.attempt_index, self.capability, outcome, self.maneuver_start,
                                tuple(row.get("goal") or row.get("requested_goal") or self.inflight or ()),
                                self.plan, self.actual_departure, poses,

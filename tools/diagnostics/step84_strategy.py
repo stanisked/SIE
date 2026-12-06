@@ -99,6 +99,30 @@ def departure_support(snapshot, body, proxy, *, route=None):
     return support
 
 
+def visited_anchors(history, continuity):
+    """Retain independently certified intermediate stops on unfinished routes."""
+    seen = set()
+    for fact in history:
+        if fact.continuity != continuity:
+            continue
+        intermediate = {entry[1] for entry in fact.evidence
+                        if isinstance(entry, tuple) and len(entry) == 3 and entry[0] == "verified_maneuver_stop"}
+        for stopped in fact.stopped:
+            if (stopped.frame == "odom" and stopped.se2 not in seen
+                    and (fact.outcome == Outcome.SUCCEEDED or stopped.stamp_ns in intermediate)):
+                seen.add(stopped.se2)
+                yield stopped
+
+
+def return_proxies(anchor, visited, lookahead, body_radius):
+    target = relative(anchor, visited)
+    bearing = math.atan2(target[1], target[0])
+    for reverse in (False, True):
+        travel_yaw = math.remainder(bearing + (math.pi if reverse else 0.), math.tau)
+        yield prefix(((0., 0., 0.), (0., 0., travel_yaw), (*target[:2], travel_yaw), target),
+                     lookahead, body_radius), reverse
+
+
 def compute_strategy(snapshot, progress=None):
     began = monotonic_ns()
     body = Footprint(snapshot.polygon)
@@ -109,8 +133,7 @@ def compute_strategy(snapshot, progress=None):
     proposals, proxies = [], {}
     refused_goals = snapshot.refused_goals
     available = {view.cell: view for view in progress.viewpoints}
-    visited = [p for fact in snapshot.history if fact.outcome == Outcome.SUCCEEDED and fact.continuity == continuity
-               for p in fact.stopped if p.frame == "odom"]
+    visited = tuple(visited_anchors(snapshot.history, continuity))
 
     def option(kind, pose, proxy, usefulness, reverse=False):
         if snapshot.strategies is not None and kind not in snapshot.strategies:
@@ -128,7 +151,7 @@ def compute_strategy(snapshot, progress=None):
         if revisits and kind != "RETURN":
             usefulness /= 2
         proposals.append(DepartureValue(kind, pose, support, usefulness, abs(yaw), reverse))
-        proxies[pose, kind] = proxy
+        proxies[pose, kind, reverse] = proxy
 
     # Expensive swept models operate on distinct grid-scale departure
     # directions. Remote viewpoints behind the same exit compete by
@@ -175,28 +198,17 @@ def compute_strategy(snapshot, progress=None):
             option(kind, goal, proxy, math.sqrt(view.information_cells) / (1 + view.frontier_distance),
                    reverse)
 
-    for fact in snapshot.history:
-        if fact.outcome != Outcome.SUCCEEDED or fact.continuity != continuity:
-            continue
-        stopped = next((p for p in fact.stopped if p.frame == "odom"), None)
-        if stopped is None:
-            continue
+    for stopped in visited:
         offset = relative(anchor.se2, stopped.se2)
         length = math.hypot(*offset[:2])
-        if length < observation.grid.resolution:
-            continue
-        # This is a new projection of the retained waypoint from continuous
-        # odometry. Its present usefulness depends on current map support.
-        yaw = math.atan2(offset[1], offset[0])
-        next_pose = (offset[0], offset[1], yaw)
-        route = prefix(((0., 0., 0.), (0., 0., yaw), next_pose),
-                       snapshot.lookahead, body.radius)
-        goal = transform(start.se2, next_pose)
+        goal = transform(start.se2, offset)
         if observed_return_cell(observation, goal[:2]) is not None:
-            option("RETURN", goal, route, min(1., length / snapshot.lookahead))
+            for route, reverse in return_proxies(anchor.se2, stopped.se2, snapshot.lookahead, body.radius):
+                if not reverse or snapshot.capability == "lattice":
+                    option("RETURN", goal, route, min(1., length / snapshot.lookahead), reverse)
 
     selected = departure_strategy(evaluate_departures(proposals, snapshot.history))
-    proxy = proxies[selected.goal, selected.kind] if selected else ()
+    proxy = proxies[selected.goal, selected.kind, selected.reverse] if selected else ()
     view = available.get(snapshot.grid.index(*selected.goal[:2])) if selected else None
     return StrategyResult(snapshot.generation, selected, proxy, view, monotonic_ns() - began)
 

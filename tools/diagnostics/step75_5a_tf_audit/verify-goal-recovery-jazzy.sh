@@ -6,7 +6,7 @@ if [[ "${1:-}" == --laptop ]]; then
     domain="${2:?Specify an unused ROS domain on the Pi}"
     [[ "$domain" =~ ^[0-9]+$ ]]
     suite="${3:-recovery}"
-    [[ "$suite" == recovery || "$suite" == step80 || "$suite" == step80-integrated || "$suite" == step81 || "$suite" == step81-spin || "$suite" == step82 || "$suite" == step84 ]]
+    [[ "$suite" == recovery || "$suite" == step80 || "$suite" == step80-integrated || "$suite" == step81 || "$suite" == step81-spin || "$suite" == step82 || "$suite" == step84 || "$suite" == step84-maneuvers ]]
     commit=$(git rev-parse HEAD)
     stage=$(mktemp -d)
     trap 'rm -rf -- "$stage"' EXIT
@@ -23,7 +23,7 @@ if [[ "${1:-}" == --laptop ]]; then
             "${SIE_STEP80_EVIDENCE:-$HOME/SIEE_evidence/sie_exploration.r4F1gY}" "$stage/$recorded"
         read -r recorded_digest _ < <(sha256sum "$stage/$recorded")
         scp "$stage/$recorded" "$host:$recorded"
-    elif [[ "$suite" == step81* ]]; then
+    elif [[ "$suite" == step81* || "$suite" == step84-maneuvers ]]; then
         recorded="${bundle%.tar.gz}-state303.json"
         PYTHONPATH="$PWD${PYTHONPATH:+:$PYTHONPATH}" python3 -m tools.diagnostics.step81_recorded \
             "${SIE_STEP81_EVIDENCE:-$HOME/SIEE_evidence/sie-jazzy-goal-recovery.Ke9vNP}" "$stage/$recorded"
@@ -38,7 +38,7 @@ checkout=$(mktemp -d "$HOME/sie-jazzy-fixture.XXXXXX")
 tar -xzf "$1" -C "$checkout"
 if [[ "$6" != - ]]; then
     printf '%s  %s\n' "$7" "$6" | sha256sum -c --strict
-    if [[ "$5" == step81* ]]; then
+    if [[ "$5" == step81* || "$5" == step84-maneuvers ]]; then
         mv -- "$6" "$checkout/state303-route.json"
     else
         mv -- "$6" "$checkout/recorded-states.json"
@@ -72,6 +72,48 @@ export SIE_TF_RECEIVER="$out/build/sie_tf_receipts"
     printf 'ROS_DISTRO=%s ROS_DOMAIN_ID=%s\n' "$ROS_DISTRO" "$ROS_DOMAIN_ID"
     dpkg-query -W ros-jazzy-rclcpp ros-jazzy-rclpy ros-jazzy-nav2-msgs
 } > "$out/source-and-environment.txt"
+if [[ "${SIE_JAZZY_SUITE:-recovery}" == step84-maneuvers ]]; then
+    export SIE_STEP80_DDS=1 SIE_STEP81_ROUTE="$PWD/state303-route.json"
+    cp -- "$SIE_STEP81_ROUTE" "$out/"
+    for step in 82 84; do
+        mission=sie_exploration.uUWRW5
+        [[ "$step" == 82 ]] || mission=sie_exploration.VKT8WG
+        mission="$HOME/.local/state/sie/evidence/$mission"
+        if [[ -d "$mission" ]]; then
+            export "SIE_STEP${step}_EVIDENCE=$mission"
+        fi
+    done
+    dpkg-query -W ros-jazzy-nav2-{smac-planner,planner,controller,regulated-pure-pursuit-controller,behaviors} \
+        >> "$out/source-and-environment.txt"
+    primitive="$(ros2 pkg prefix --share nav2_smac_planner)/sample_primitives/5cm_resolution/0.5m_turning_radius/diff/output.json"
+    printf '%s  %s\n' 105b37351d15e340cc2921fa8878c8ea727a65cd7e89c39c977be0654be3b2a9 "$primitive" \
+        | sha256sum -c --strict | tee "$out/primitive-checksum.txt"
+    rc=0
+    /usr/bin/python3 -m pytest -q -s ros2/sie_ros2/test/test_step{81_route,82_departure,84_runtime,84_maneuvers}.py \
+        2>&1 | tee "$out/test.log" || rc=1
+
+    verify_probe() {
+        local name="$1" code=0
+        shift
+        /usr/bin/python3 -m tools.diagnostics.step80_native_probe "$out/$name" \
+            --mock-uart --primitives "$primitive" "$@" > "$out/$name.log" 2>&1 || code=$?
+        printf '%s\n' "$code" > "$out/$name-exit.txt"
+        if (( code != 0 )); then rc="$code"; fi
+        /usr/bin/python3 -m tools.diagnostics.step75_5b_graph_probe \
+            > "$out/$name-graph.json" 2> "$out/$name-graph.log" || rc=3
+        /usr/bin/python3 -c 'import json, sys; record = json.load(open(sys.argv[1])); sys.exit(record.get("servers_exited_cleanly") is not True or record["lifecycle_error"] is not None)' \
+            "$out/$name/shutdown.json" || rc=3
+    }
+
+    verify_probe continuation --step81-route "$out/state303-route.json" --step81-spin
+    verify_probe boundary --step82-departure --step84-boundary
+    (
+        cd "$out"
+        find . -type f ! -name SHA256SUMS.txt -print0 | sort -z | xargs -0 sha256sum > SHA256SUMS.txt
+        sha256sum -c --strict SHA256SUMS.txt
+    )
+    exit "$rc"
+fi
 if [[ "${SIE_JAZZY_SUITE:-recovery}" == step82 || "${SIE_JAZZY_SUITE:-recovery}" == step84 ]]; then
     suite="$SIE_JAZZY_SUITE"
     probe=--step82-departure

@@ -200,7 +200,9 @@ def test_state303_overshoot_checks_actual_departure_before_submitting_next_actio
             return "SPIN_SUCCEEDED", dict(proof, rotation_encoder=(current, ticks, yaw))
         if part.direction == "REVERSE":
             assert continuation["from_pose"] == stopped and continuation["departure_supported"]
-            assert part.path.poses == source.poses[:2]
+            assert pose_of(part.path.poses[0].pose) == pytest.approx(stopped)
+            assert part.path.poses[0].header.stamp.nanosec == 23
+            assert part.path.poses[1:] == source.poses[1:2]
         return "FOLLOW_PATH_SUCCEEDED", proof
 
     outcome, proof = run_segments(parts, start, move, lambda: next(states), xy_tolerance=.02, yaw_tolerance=.15,

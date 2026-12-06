@@ -166,7 +166,7 @@ def _loss_only(grid, cell, body, mid, translation, yaw, margin):
 
 
 def spatial_departure(body, global_grid, local, route_map, route_odom, *, margin=0., initial_unknown=None, initial_origin=None,
-                      carried_motion=0.):
+                      carried_motion=0., initial_boundary=(), boundary_vacated=()):
     """Check current local evidence and a single continuous exit from global UNKNOWN.
 
     None grants no exception. An explicit set carries an already verified
@@ -200,9 +200,14 @@ def spatial_departure(body, global_grid, local, route_map, route_odom, *, margin
     start = route_map[0]
     initial_cells = cells(start, margin)
     if initial_unknown is True:
-        eligible = {cell for cell, value in cells(start, -erosion).items() if value == -1}
+        interior = {cell for cell, value in cells(start, -erosion).items() if value == -1}
+        # Only nominal body contacts can qualify. The independent local
+        # sweep above has established clearance over the padded envelope.
+        eligible = {cell for cell, value in cells(start, -1e-9).items() if value == -1}
+        boundary = eligible - interior
     else:
         eligible = initial_cells.keys() & (initial_unknown or set())
+        boundary = set(initial_boundary)
     origin = frozenset(eligible if initial_origin is None else initial_origin)
 
     def refusal(covered, active, interval, *, unverified=()):
@@ -217,6 +222,7 @@ def spatial_departure(body, global_grid, local, route_map, route_odom, *, margin
             return dict(cell=list(cell), occupancy=value, interval=interval, reason=reason)
         return None
 
+    vacated = set(boundary_vacated)
     hit = refusal(initial_cells, eligible, 0)
     for index, (a, b) in enumerate(zip(route_map, route_map[1:]), 1):
         if hit:
@@ -226,9 +232,9 @@ def spatial_departure(body, global_grid, local, route_map, route_odom, *, margin
         span = math.hypot(dx, dy) + body.radius * abs(yaw)
         count = max(1, math.ceil(span / (global_grid.resolution / 4)))
         deltas = (yaw, -yaw) if math.isclose(abs(yaw), math.pi, abs_tol=1e-10) else (yaw,)
-        remaining = []
+        remaining, exited = [], []
         for delta in deltas:
-            active = eligible.copy()
+            active, left = eligible.copy(), vacated.copy()
             for step in range(count):
                 t = (step + .5) / count
                 mid = (a[0] + t * dx, a[1] + t * dy, a[2] + t * delta)
@@ -236,8 +242,22 @@ def spatial_departure(body, global_grid, local, route_map, route_odom, *, margin
                 covered = cells(mid, drift + margin)
                 active.intersection_update(covered)
                 certain = cells(mid, -drift-margin)
-                uncertain = {cell for cell in active - certain.keys()
-                             if not _loss_only(global_grid, cell, body, mid, (dx/count, dy/count), delta/count, margin)}
+                nominal_certain = {}
+                if active & boundary:
+                    nominal = cells(mid, drift + carried_motion)
+                    left.update((active & boundary) - nominal.keys())
+                    reentry = {cell for cell in left & active & nominal.keys() if nominal[cell] == -1}
+                    if reentry:
+                        cell = min(reentry)
+                        hit = dict(cell=list(cell), occupancy=-1, interval=index, reason="VACATED_UNKNOWN_REENTRY")
+                        break
+                    nominal_certain = cells(mid, -drift - carried_motion)
+                uncertain = {
+                    cell for cell in active - certain.keys()
+                    if not (cell in boundary and cell in nominal_certain)
+                    and not _loss_only(global_grid, cell, body, mid, (dx/count, dy/count), delta/count,
+                                       carried_motion if cell in boundary else margin)
+                }
                 hit = refusal(covered, active, index, unverified=uncertain)
                 if hit:
                     break
@@ -246,6 +266,10 @@ def spatial_departure(body, global_grid, local, route_map, route_odom, *, margin
             # At the boundary retain possible contacts only. They are never
             # granted again after a following interval proves separation.
             remaining.append(active & cells(b, margin).keys())
+            left.update((active & boundary) - cells(b, carried_motion).keys())
+            exited.append(left)
         if not hit:
             eligible = set.intersection(*remaining)
-    return {"global": hit, "local": None, "remaining": eligible, "initial_unknown": sorted(origin)}
+            vacated = set.union(*exited)
+    return {"global": hit, "local": None, "remaining": eligible, "initial_unknown": sorted(origin),
+            "initial_boundary": sorted(boundary), "boundary_vacated": sorted(vacated)}

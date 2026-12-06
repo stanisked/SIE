@@ -181,7 +181,7 @@ def settle(owner, pump, *, recovery=False):
     return owner.last_status
 
 
-def execute_follow_path(check, owner, pump, report, action, path, guard, *, recovery_epoch=None, spin_goal=None, spin_check=None, continuation_direction=None):
+def execute_follow_path(check, owner, pump, report, action, path, guard, *, recovery_epoch=None, spin_goal=None, spin_check=None, continuation_direction=None, completion_check=None):
     """Keep stepping the existing owner while waiting on Nav2 actions."""
     handle = result = request = None
     worker_stopped = False
@@ -280,6 +280,9 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
                     worker_stopped = True
                     stop_reason = reason
                     break
+                if completion_check is not None and completion_check():
+                    stop_reason = "MANEUVER_TRANSITION_REACHED"
+                    break
                 pump(.05, result.done)
             if result.done():
                 response = result.result()
@@ -349,7 +352,7 @@ def execute_follow_path(check, owner, pump, report, action, path, guard, *, reco
 
 def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, start,
                            tolerances, departure, recovery, *, rotation=None, terminal_goal=None):
-    from .step81_route import UnsupportedRoute, run_segments, segments
+    from .step81_route import UnsupportedRoute, reached_transition, run_segments, segments
 
     try:
         parts = segments(path, start, allow_rotation=rotation is not None)
@@ -362,26 +365,38 @@ def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, sta
         # Clear the preceding segment's completion proof before new ownership.
         attempt.clear()
         attempt.update(step)
+        totals_before = getattr(owner, "totals", None)
         try:
             if part.direction == "ROTATION":
                 outcome = rotation.execute(check, owner, pump, step, part, guard, departure, tolerances,
                                            recovery if index == 0 else {})
             else:
                 direction = part.direction if continuation is not None else None
-                if direction is not None:
-                    rotation.binding.continuation_sign = 1 if direction == "FORWARD" else -1
+                binding = rotation.binding if rotation is not None else getattr(check, "binding", None)
+                if direction is not None and binding is not None:
+                    binding.continuation_sign = 1 if direction == "FORWARD" else -1
+
+                def crossing():
+                    observed = localization(check)
+                    return observed is not None and reached_transition(part, current, observed[0])
+
+                completion = ({"completion_check": crossing} if index < len(parts) - 1 and departure is not None
+                              else {})
                 try:
                     outcome = execute_follow_path(check, owner, pump, step, action, part.path, guard,
                                                   continuation_direction=direction,
-                                                  **(recovery if index == 0 else {}))
+                                                  **completion, **(recovery if index == 0 else {}))
                 finally:
-                    if direction is not None:
-                        rotation.binding.continuation_sign = None
+                    if direction is not None and binding is not None:
+                        binding.continuation_sign = None
         finally:
             attempt.update(step)
             if step.get("priority_stop_verified"):
                 stopped = settle(owner, pump, recovery=bool(step.get("motion_block")))
                 step["post_stop_controller"] = attempt["post_stop_controller"] = stopped
+                if totals_before is not None and owner.totals is not None and part.direction != "ROTATION":
+                    ticks = tuple(b - a for a, b in zip(totals_before, owner.totals))
+                    step["translation_encoder_m"] = sum(owner.engine.geometry.wheel_displacements(*ticks)) / 2
                 if "rotation_start" in step:
                     initial, totals, requested = step["rotation_start"]
                     if owner.totals is not None:
@@ -398,7 +413,13 @@ def execute_maneuver_route(check, owner, pump, attempt, action, path, guard, sta
             current = localization(check)
             return current is not None and current[1] > stopped_after
 
-        return current if pump(controller.INPUT_MAX_AGE_S, fresh) else None
+        if not pump(controller.INPUT_MAX_AGE_S, fresh):
+            return None
+        pose, stamp = current
+        spatial = getattr(check, "coherent_spatial", None)
+        if spatial is not None and spatial.last.pair and spatial.last.pair.encoder.stamp_ns == stamp:
+            return pose, stamp, spatial.last.pair.odom
+        return current
 
     def recheck(part, expected, stopped_stamp):
         reason = None

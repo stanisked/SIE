@@ -79,8 +79,12 @@ def run(args):
                          origin={"position_m": [-1.75, -1.75, 0.], "orientation_xyzw": [0., 0., 0., 1.]},
                          data=[(-1 if x >= 115 else 100 if x < 5 or y < 5 or y >= 65 else 0)
                                for y in range(height) for x in range(width)]))
+    if args.step84_boundary:
+        # Put a cell edge just inside the nominal synthetic footprint,
+        # outside its encoder-resolution erosion.
+        grid.origin = (-1.8125, *grid.origin[1:])
     if args.step82_departure:
-        unknown = grid.index(-.12, .02)
+        unknown = grid.index(footprint.xmin if args.step84_boundary else -.12, .02)
         grid.data[unknown[1] * grid.width + unknown[0]] = -1
     pc, _ = diagnostic.effective_config(args.output, grid, footprint)
     cc, _ = controller.settings(args.output, profile, progress_angle_rad=.50,
@@ -371,7 +375,8 @@ def run(args):
                     row["executed_departure_sweep"] = {key: actual[key] for key in ("global", "local")}
                     observation = row["departure_observation"] or {}
                     row["departure_accepted"] = bool(
-                        row.get("strict_initial_footprint_hit")
+                        (not args.step84_boundary or tuple(unknown) in observation.get("initial_boundary", ()))
+                        and row.get("strict_initial_footprint_hit")
                         and tuple(unknown) in observation.get("initial_unknown", ())
                         and row["outcome"] == "FOLLOW_PATH_SUCCEEDED"
                         and result.get("follow_path_terminated") and result.get("priority_stop_verified")
@@ -500,6 +505,7 @@ def main():
     parser.add_argument("--step81-spin", action="store_true")
     parser.add_argument("--step82-departure", action="store_true")
     parser.add_argument("--step84-runtime", action="store_true")
+    parser.add_argument("--step84-boundary", action="store_true")
     parser.add_argument("--controller", choices=("rpp", "shim", "mppi"), default="rpp")
     parser.add_argument("--cases", type=Path, help="Common stamped-state XY/yaw start and goal pairs")
     args = parser.parse_args()
@@ -520,6 +526,8 @@ def main():
     if args.step84_runtime and (not args.mock_uart or args.controller != "rpp"
                                or args.step81_route or args.cases or args.step82_departure):
         parser.error("Step 84 requires the isolated lattice RPP mock fixture")
+    if args.step84_boundary and not args.step82_departure:
+        parser.error("The Step 84 boundary scenario uses the Step 82 departure fixture")
     args.output.mkdir()
     raise SystemExit(run(args))
 
