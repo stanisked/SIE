@@ -357,7 +357,7 @@ class ExplorationMission:
             local = cost_grid(raw)
             for goal, (context, previous_stamp) in tuple(self.frontier_retries.items()):
                 if local.stamp > previous_stamp and self.local_costmap_fresh(local) and (
-                        context is None or any(sampled_departure_cost(local, cell, context.resolution) != value
+                        context is None or any(sampled_departure_cost(local, cell, context.resolution_m) != value
                                                for cell, value in context.cells)):
                     self.attempted.discard(goal)
                     del self.frontier_retries[goal]

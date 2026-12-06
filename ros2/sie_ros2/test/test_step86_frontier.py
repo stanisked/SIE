@@ -172,3 +172,39 @@ def test_native_plan_support_is_separate_from_goal_selection(mission_factory):
     mission.check.grids[LOCAL_COSTMAP] = {**local, "data": changed}
     assert mission.native_departure(issued) == "NATIVE_DEPARTURE_BLOCKED"
     assert mission.report["maneuver_departure"]["hits"]["local"]["occupancy"] == 255
+
+
+@pytest.mark.parametrize("support_changed", [False, True])
+def test_frontier_retry_checks_relevant_cells_at_departure_resolution(support_changed):
+    import time
+
+    from sie.contracts.maneuver import DepartureContext, StampedPose
+    from sie.world_state.updater import SpatialObservation
+    from tools.diagnostics.step75_6b.recorded_grid import Grid
+    from test_exploration_mission import grid
+
+    pose = (1.25, 1.25, 0.)
+    previous_stamp = 100
+    stamp = previous_stamp + 1
+    cells = [0] * 25
+    cells[12 if support_changed else 24] = 254
+    local = dict(frame="odom", stamp_ns=stamp, resolution_m=.5, origin_m=[0., 0., 0.],
+                 orientation_xyzw=[0., 0., 0., 1.], width=5, height=5, data=cells)
+    check = SimpleNamespace(grids={LOCAL_COSTMAP: local}, grid_receipt_s={LOCAL_COSTMAP: time.monotonic()},
+                            get_clock=lambda: SimpleNamespace(now=lambda: SimpleNamespace(nanoseconds=stamp)))
+    footprint = Footprint(((-.2, -.15), (.2, -.15), (.2, .15), (-.2, .15)))
+    mission = ExplorationMission(check, {"boot_session_id": "boot"}, commands=object(), footprint=footprint,
+                                 native_frontiers=True, strategy_process=CompletedWork())
+    mission.strategy_authority = lambda: ("boot", "STOPPED")
+    observed = Grid(grid(1, "#####", "#...#", "#...#", "#...#", "#####"))
+    mission.frontier_cell = observed.index(*pose[:2])
+    goal = (1.75, 1.25)
+    context = DepartureContext(StampedPose("odom", previous_stamp, pose), (1, 0, 0), previous_stamp,
+                               .5, (((2, 2), 0),), footprint.polygon, "boot:0")
+    mission.attempted.add(goal)
+    mission.frontier_retries[goal] = (context, previous_stamp)
+
+    mission.next_frontier(SpatialObservation(observed, pose, stamp))
+
+    assert (goal in mission.attempted) is not support_changed
+    assert (goal in mission.frontier_retries) is not support_changed
