@@ -1,5 +1,10 @@
 # SIE — Spatial Intelligence Engine
 
+## Step 87 · Multi-Sensor Active Spatial Exploration · 2026-12-06
+
+**Current continuation:** owner-selected multi-sensor exploration direction, direct ChatGPT + operator workflow without Codex. Autonomous navigation remains an essential SIEE MVP capability. Step 86.1 executable `93d1bbc6a62d1b31c293b75dfe497fbd9015a30b` is the frozen comparison baseline. Mission 12 `sie_exploration.aJfa94` ended FAIL after repeated departure refusals and operator SIGINT; STOP and device release were reported, full evidence audit is OPEN. Mission 11 retains historical FAIL but +14.08 m² free raster gain. Candidate: existing three-sensor Vision Core, SLAM, Frontier + NBV, NavFn + DWB first / MPPI comparison, consistent obstacle representations, existing UnifiedUart. Step 87.1 is traction-disconnected inventory, not implementation or physical motion. New stage repository/workspaces are named `SIEE-Multi-Sensor-Active-Spatial-Exploration`; migration must be verified separately. Read [Step 87 handoff](docs/handoffs/SIE_STEP87_MULTI_SENSOR_ACTIVE_SPATIAL_EXPLORATION.md) for scope and recovery. No firmware, calibration, source or approved contracts changed by the transition.
+
+
 ## Step 86.1 frontier retry hotfix · 2026-12-06
 
 Mission 11 `h84Ov8` remains **FAIL** after an incorrect `DepartureContext` attribute lookup. Before the exception, the robot completed two routes, reached 3.138 m from the start by odometry and added 14.08 m² of free raster area. The controller confirmed STOPPED and both device leases were released. Step 86.1 uses canonical `resolution_m` for frontier retry sampling. Both focused retry cases and the existing regression suite passed. The same NavFn + RPP profile is prepared for the next supervised mission. [Evidence, limits and operator command](docs/handoffs/SIE_STEP86_MINIMAL_EXPLORATION.md#step-861-frontier-retry-hotfix)
