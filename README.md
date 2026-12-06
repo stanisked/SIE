@@ -1,5 +1,11 @@
 # SIE — Spatial Intelligence Engine
 
+## Step 86 minimal exploration candidate · 2026-12-06
+
+The default `explore-apartment` profile uses NavFn, RPP and a nonblocking frontier selector. It requests native plans before considering support for an actual departure. Coherent localization, LD19, wheel odometry, UnifiedUart and Step 78 recovery remain in use. State Lattice, Spin, speculative Spatial Experience strategy selection and mandatory route decomposition are opt-in. Verified maneuver history is retained in World State.
+
+Mission 10 remains `PASS / OPERATOR_CANCELLED`, exploration incomplete after 83.3 mm with no map growth. The Step 86 host replay reproduced the 206 followed by a distinct planner request. Mission 7 replay classified 183 of 184 stationary refusals as repeated after the first observed failure. The original cusp FAIL and all physical records remain preserved. Native Pi verification of Step 86 and physical apartment coverage are OPEN. [Preflight, evidence and exact commands](docs/handoffs/SIE_STEP86_MINIMAL_EXPLORATION.md)
+
 ## Step 84 mission acceptance · 2026-12-06
 
 **Accepted for one supervised Step 85 apartment exploration.** State 303, boundary UNKNOWN departure and the nonblocking runtime passed native Jazzy verification with mock UART. The original cusp in `807HXz` remains **FAIL for terminal precision**. Confirmed STOP left a 29.581 mm XY error against the unchanged 20 mm goal tolerance. The motion evidence remains valid. The mission marks the goal unsuccessful and uses fresh localization at the actual stopped pose to reconsider admissible alternatives.
