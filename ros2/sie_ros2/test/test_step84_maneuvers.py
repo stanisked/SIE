@@ -2,6 +2,7 @@
 
 from hashlib import sha256
 import json
+import math
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,7 +10,7 @@ from types import SimpleNamespace
 import pytest
 
 from sie.contracts.maneuver import Outcome, StampedPose
-from tools.diagnostics.exploration_mission import ExplorationMission
+from tools.diagnostics.exploration_mission import LOCAL_COSTMAP, ExplorationMission
 from tools.diagnostics.step75_6b.recorded_grid import Footprint, Grid, planar_yaw
 from tools.diagnostics.step80_experience import cost_grid, pose_of, prefix, probe, spatial_departure, transform
 from tools.diagnostics.step81_route import reached_transition, run_segments, segments
@@ -217,3 +218,74 @@ def test_native_route_stop_can_remain_visited_without_fulfilling_the_task_goal()
     assert outcome == "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED"
     assert proof[0]["visited_stop_verified"]
     assert not proof[0]["completion_verified"]
+
+
+def test_cusp_terminal_miss_preserves_pose_and_allows_new_autonomous_goal():
+    from test_exploration_mission import grid
+
+    # 807HXz cusp positions and signed encoder travel, translated into
+    # a synthetic room with a supported alternative frontier.
+    start = (.9, 1.25, 0.)
+    target = (.75, 1.25, 0.)
+    turn = (1.3613501964191596, 1.2500104898570472, -.0001237479726039979)
+    stopped = (.7204191813015698, 1.2500586268608729, .0027115787098160385)
+    parts = segments(path((start, (1.35, 1.25, 0.), target)), start)
+    observations = iter(((turn, 11, turn), (stopped, 12, stopped)))
+    controller = {"mode": "STOPPED", "boot_session_id": "boot", "epoch": 6}
+
+    def move(_part, index, _start, _continuation):
+        armed = 3 + index * 2
+        return "FOLLOW_PATH_SUCCEEDED", dict(
+            priority_stop_verified=True, follow_path_terminated=True, armed_epoch=armed,
+            translation_encoder_m=(.4613508634882505, -.6409312924566081)[index],
+            post_stop_controller={**controller, "epoch": armed + 1})
+
+    outcome, proof = run_segments(
+        parts, start, move, lambda: next(observations), xy_tolerance=.02, yaw_tolerance=.15,
+        observe_departure=lambda *_: None, terminal_goal=target)
+    assert outcome == "MANEUVER_SPATIAL_COMPLETION_UNVERIFIED"
+    assert proof[0]["completion_verified"] and not proof[1]["completion_verified"]
+
+    source = grid(10, "#########", "#.....??#", "#.....??#", "#.....??#", "#########")
+    local = dict(frame="odom", stamp_ns=12, resolution_m=.5, origin_m=[0., 0., 0.],
+                 orientation_xyzw=[0., 0., 0., 1.], width=9, height=5, data=[0] * 45)
+    pair = SimpleNamespace(encoder=SimpleNamespace(stamp_ns=12), odom=stopped)
+    check = SimpleNamespace(live_map=source, grids={LOCAL_COSTMAP: local},
+                            coherent_spatial=SimpleNamespace(last=SimpleNamespace(pair=pair)))
+    current = (stopped, 12)
+    mission = ExplorationMission(
+        check, {"boot_session_id": "boot"}, commands=SimpleNamespace(poll=lambda: None),
+        locate=lambda _: current, footprint=Footprint(((-.2, -.15), (.2, -.15), (.2, .15), (-.2, .15))),
+        capability="lattice")
+    mission.authorized = True
+    mission.source, mission.grid, mission.revision = source, Grid(source), b"map"
+    mission.inflight = target[:2]
+    mission.attempted.add(target[:2])
+    mission.maneuver_start = StampedPose("map", 10, start)
+    stopped_msg = {"stamp_ns": 12, "position_m": [*stopped[:2], 0.],
+                   "orientation_xyzw": [0., 0., math.sin(stopped[2] / 2), math.cos(stopped[2] / 2)]}
+    mission.observe_outcome(dict(
+        event="FOLLOW_PATH_RESULT", goal=target, outcome=outcome, action={"status": 4, "error_code": 0},
+        stop=controller, armed_epoch=5, action_terminated=True, maneuvers=proof,
+        stopped_poses={"map": stopped_msg}, accepted_nonzero_commands=59))
+    fact, = mission.world.maneuvers
+    assert fact.outcome == Outcome.INSUFFICIENT_PROGRESS
+    assert fact.stop_epoch == 6 and fact.action_terminated and fact.accepted_velocity_commands == 59
+    assert fact.stopped[0].stamp_ns == 12 and fact.stopped[0].se2 == pytest.approx(stopped)
+    assert StampedPose("odom", 11, turn) in tuple(visited_anchors(mission.world.maneuvers, fact.continuity))
+    assert target[:2] in mission.failed and mission.last_successful_start is None
+
+    current = None
+    assert mission.next_goal() is None
+    current = (stopped, 12)
+
+    def pump(_, ready):
+        assert ready(), "The supported frontier should be selected from the stopped pose"
+        return True
+
+    command = mission.read(pump, "unused")
+    assert command.startswith("GOAL ")
+    assert tuple(map(float, command.split()[1:])) != target
+    assert mission.world.navigation.pose == stopped
+    assert mission.report["exploration_progress"]["robot_pose_map"] == stopped
+    assert mission.maneuver_start == StampedPose("map", 12, stopped)

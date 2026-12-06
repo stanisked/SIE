@@ -288,9 +288,9 @@ Local graph relative to the checkout:
 Extraction reported 21 historical partial parses. The route anchoring,
 visited-pose lookup and shared departure checks were checked in source.
 
-## Step 84 final native review
+## Step 84 native evidence review
 
-**Step 84 remains OPEN.** Baseline `8042ab6e1aceef27b3ae17c7ffe86965ef0e2fca`
+**Native continuation returned FAIL.** Baseline `8042ab6e1aceef27b3ae17c7ffe86965ef0e2fca`
 was the verified staged source on Pi 5/aarch64, ROS 2 Jazzy, isolated
 domain 198, with Nav2 1.3.14 and verified differential-drive primitives.
 The executable was `9b190d6ad8a05a23f86e8435d4709e6bb1aad1f6`. All 59 entries
@@ -333,7 +333,53 @@ callback gaps in ms, inline → separate process: odometry 1332.600 →
 scan-time TF 1453.165 → 179.833. STOP input to mock ACK improved from
 1185.400 to 116.585 ms. These are mock timing results.
 
-### Step 85 profile prepared, launch pending Step 84 closure
+## Mission acceptance scope
+
+**Step 84 is accepted for supervised apartment exploration using the
+existing runtime. Precision positioning remains OPEN.** The 20 mm
+tolerance governs completion of a requested goal. Exploration measures
+observed coverage and reachable frontiers from the robot's actual pose.
+A stopped pose outside the goal tolerance can serve as the origin of a
+fresh plan when localization and obstacle evidence support it. Under
+ARCH-014, reproducing 20 mm point accuracy in every maneuver is outside
+the exploration acceptance scope. Applicable terminal accuracy remains
+in force.
+
+The original 807HXz cusp retains `MANEUVER_SPATIAL_COMPLETION_UNVERIFIED`,
+its recorded error of 29.581 mm and continuation exit 3. Native action
+success, the signed forward/reverse motion and the verified STOP remain
+in evidence. The mission does not credit the original goal as reached.
+Step 78 recovery and terminal handling for actual actuator or authority
+faults are unchanged.
+
+The production route verifier requires terminal action, STOP and a
+stamped stopped pose. The supervisor journals the unsuccessful result,
+including signed segment progress, STOP epoch and measured pose or its
+availability. World State Manager retains the observation as an
+unsuccessful maneuver and preserves verified intermediate anchors.
+The next autonomous decision uses fresh localization. Connectivity
+and frontier coverage are reevaluated when the robot's map cell or map
+content changes. Current obstacle evidence and departure support are
+rechecked before authorization. The supervisor requests a new native
+plan and uses the existing single execution owner and fresh epoch.
+Unavailable localization causes a wait. An unsupported departure
+remains blocked. A target miss by itself neither ends the mission nor
+authorizes movement.
+
+The focused software regression joins the measured cusp displacement
+and stopped SE(2) replay to the existing maneuver verifier and mission
+selection logic on a synthetic room map. It asserts an unsuccessful
+original goal, retained pose/epoch and intermediate anchor, no goal
+when localization is unavailable, and a distinct goal selected from
+the measured stopped pose when a supported departure exists. It
+adds coverage only. The focused host ROS suite passed all 137 tests,
+including the recorded State 303 route, eighth and ninth mission
+replays, and isolated DDS/STOP regressions. Existing
+native 807HXz results cover signed commands, action termination,
+STOP epochs and independent TF/DDS. Physical stop accuracy and
+apartment-wide coverage remain to be measured during supervised use.
+
+### Step 85 operator procedure
 
 The production laptop wrapper generated a 63-file committed archive in
 a local check with SCP and SSH intercepted. The extracted archive's
@@ -347,7 +393,7 @@ preserves World State ownership, and routes motion through the same
 leased UnifiedUart owner. The deployed production stack and live encoder
 localization for mission 10 remain unverified.
 
-When acceptance is complete, use the existing
+Use the existing
 [traction-disconnected preflight](SIE_STEP81_MANEUVER_EXECUTION.md#step-812-native-acceptance-and-eighth-mission)
 and this laptop command from the reviewed checkout. It sends the
 committed source to the Pi and waits at the existing START flow.

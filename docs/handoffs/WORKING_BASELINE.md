@@ -1,10 +1,10 @@
 # SIE cart + Shadow: verified working baseline
 
-## Step 84 native review · 2026-12-06
+## Step 84 mission acceptance · 2026-12-06
 
-**Step 84 remains OPEN.** Step 84.1–84.2 nonblocking runtime is accepted on Pi Jazzy with mock UART. Evidence `807HXz` verified 59/59 checksums and 75 passing tests on the Step 84.3–84.5 candidate `9b190d6ad8a05a23f86e8435d4709e6bb1aad1f6`. The complete State 303 rotation, reverse and forward route passed, as did the boundary UNKNOWN departure. The original cusp executed in order with confirmed STOP and rearm. Its settled XY error was 29.581 mm against 20 mm, so `continuation` exited 3. `boundary` exited 0. Both independent DDS inventories were EMPTY.
+**Accepted for one supervised Step 85 apartment exploration.** State 303, boundary UNKNOWN departure and the nonblocking runtime passed native Jazzy verification with mock UART. The original cusp in `807HXz` remains **FAIL for terminal precision**. Confirmed STOP left a 29.581 mm XY error against the unchanged 20 mm goal tolerance. The motion evidence remains valid. The mission marks the goal unsuccessful and uses fresh localization at the actual stopped pose to reconsider admissible alternatives.
 
-The production profile and laptop archive were checked locally. Step 85 launch has not been authorized by this review. Retain the single START apartment exploration objective, Step 78 recovery, existing collision/STOP protections and the independent cutoff. The physical mission records, original checksums, firmware, traction, calibration and applied SLAM/Nav2 parameters are preserved. [Native evidence and mission profile](SIE_STEP84_SPATIAL_RUNTIME.md#step-84-final-native-review)
+Mission 10 is prepared for separate operator authorization. Use one START, autonomous goal selection and recovery, existing collision/STOP protections and the independent cutoff. The objective remains all accessible rooms and one unified occupancy grid. Physical exploration capability and precision positioning remain open. No firmware, traction, calibration or SLAM/Nav2 settings changed. [Acceptance scope, evidence and operator command](SIE_STEP84_SPATIAL_RUNTIME.md#mission-acceptance-scope)
 
 ## Step 82 consistent spatial departure · 2026-12-05
 
