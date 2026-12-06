@@ -1,5 +1,9 @@
 # AI_CONTEXT.md
 
+## Step 86.1 frontier retry hotfix · 2026-12-06
+
+Mission 11 `h84Ov8` remains **FAIL** after an incorrect `DepartureContext` attribute lookup. Before the exception, the robot completed two routes, reached 3.138 m from the start by odometry and added 14.08 m² of free raster area. The controller confirmed STOPPED and both device leases were released. Step 86.1 uses canonical `resolution_m` for frontier retry sampling. Both focused retry cases and the existing regression suite passed. The same NavFn + RPP profile is prepared for the next supervised mission. [Evidence, limits and operator command](docs/handoffs/SIE_STEP86_MINIMAL_EXPLORATION.md#step-861-frontier-retry-hotfix)
+
 ## Step 86 minimal exploration candidate · 2026-12-06
 
 The default `explore-apartment` profile uses NavFn, RPP and a nonblocking frontier selector. It requests native plans before considering support for an actual departure. Coherent localization, LD19, wheel odometry, UnifiedUart and Step 78 recovery remain in use. State Lattice, Spin, speculative Spatial Experience strategy selection and mandatory route decomposition are opt-in. Verified maneuver history is retained in World State.
