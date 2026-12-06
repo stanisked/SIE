@@ -121,13 +121,13 @@ orientation. Those belong to Steps 84.3–84.5. Physical coverage and
 physical stopping remain unverified for this candidate. No tenth
 physical mission was initiated.
 
-## Continuation checkpoint · 2026-12-06
+## Archived checkpoint before FCaJn9 review · 2026-12-06
 
 **FACT — software candidate published; native acceptance OPEN.** Step 84.1–84.2 executable `aef2341f9ef0a6ba874e2bb0f2cf235856db104a`; preceding documentation HEAD `becdcc2d0ea3b98a2a05a9cf9e058272383bd314`. Host Lyrical: 185 PASS / 4 SKIP, mock UART. Strategy process separation reduced the measured maximum odom receipt gap from 1373.3 to 173.6 ms and mock STOP acknowledgement from 1215.4 to 120.8 ms. These are host fixture results, not physical stopping measurements. The original seventh, eighth and ninth missions remain PASS / OPERATOR_CANCELLED, EXPLORATION_INCOMPLETE. Step 83 audit identified ROS callback starvation during strategy calculation and separate geometric/continuation failures. No tenth mission has started.
 
 **NEXT — resume here.** Reconcile the laptop checkout with the published branch without overwriting local work. With traction power disconnected, run the focused Step 84 native Jazzy verification on Pi using the previously working SSH target `elwis@100.70.100.29` (mDNS `piecake.local` failed previously). Review the checksummed evidence and independent DDS teardown before acceptance. Then address Step 84.3 intermediate maneuver continuation from measured SE(2), Step 84.4 return to actual visited SE(2), and Step 84.5 boundary UNKNOWN [75,73] with independent local evidence, without rewriting the map or weakening collision/STOP protection. Do not start mission 10 before these evidenced defects are resolved and native validation reviewed. Preserve firmware Step 79.1, traction, calibration, existing SLAM/Nav2 parameters, ARCH-014 and single execution authority. No powered movement is authorized by this documentation checkpoint.
 
-### Operator resume command
+### Historical Step 84.1–84.2 command
 
 From the repository on the laptop, first reconcile Git HEAD with the published checkpoint (documentation-only commits may follow the executable). Use isolated ROS domain 198 and disconnected traction power.
 
@@ -183,3 +183,107 @@ engineering audit and original evidence are not embedded in this repository.
   Markdown replacement blocked by the connector's file-reference
   requirement. Drive synchronization remains OPEN. Do not claim a Drive
   update until existing file IDs and readback bytes are verified.
+
+## Step 84.1–84.2 Pi Jazzy acceptance · 2026-12-06
+
+**ACCEPTED, native Nav2 with mock UART.** The preserved laptop evidence is
+`$HOME/SIEE_evidence/sie-jazzy-goal-recovery.FCaJn9`. All 28 manifest entries
+verified. The staged source was `93c1fb9187969cb7809ab9a0cc6efafe0be0ea4e`,
+with executable `aef2341f9ef0a6ba874e2bb0f2cf235856db104a`. The Pi ran
+aarch64 Jazzy packages and Nav2 1.3.14. The probe exited 0 with
+11 regressions passing. Native FollowPath returned status 4, error code 0.
+The transport journal confirmed 23 mock `CVEL_V1` ACKs at epoch 3, 22
+with nonzero velocity. STOP at epoch 4 confirmed valid encoder feedback,
+zero applied PWM and stationary output. At encoder stamp
+`1796542273788441645` the stopped map, odom and independent TF poses
+agreed at (0.2946682 m, 0.0000233 m, 0.0023931 rad). The XY goal error
+was 5.332 mm. Both servers finalized and exited 0 on SIGINT, followed by
+independent DDS inventory `EMPTY`.
+
+| Replay measurement on Pi | Inline (ms) | Separate process (ms) |
+| --- | ---: | ---: |
+| Strategy compute | 1281.005 | 1472.309 |
+| Max odometry callback gap | 1308.500 | 178.958 |
+| Max scan callback gap | 1296.428 | 180.069 |
+| Max coherent map pair gap | 1459.982 | 180.088 |
+| Max scan-time TF callback gap | 1448.805 | 180.069 |
+| STOP input to mock ACK | 1186.555 | 116.309 |
+
+The separate native action exercise authorized the candidate after
+236.835 ms with pose age 55.899 ms and local costmap age 143.920 ms.
+This acceptance covers native execution with simulated actuator feedback.
+[Checksums, provenance and extracted measurements](../diagnostics/step84_1_2_jazzy_acceptance.json)
+
+## Step 84.3–84.5 software candidate
+
+Executable `9b190d6ad8a05a23f86e8435d4709e6bb1aad1f6`.
+The original eighth- and ninth-mission files and verdicts are preserved.
+
+- **84.3** The ninth mission's goal 5 reached the original task envelope
+  after STOP with measured forward travel. The planner endpoint yaw
+  differed from the requested task yaw and the next proposed twist took
+  the wrong-direction guard. The same guard still stops the action.
+  The supervisor then checks signed progress, terminal action, STOP and the
+  actual stamped pose against the original task requirements. At an
+  intermediate transition, it checks that the robot reached the outgoing
+  boundary of the current segment and validates the next original
+  maneuver from the stopped pose. The rest of the path and its
+  mandatory transitions are preserved. Terminal accuracy is unchanged.
+- **84.4** For goal 6 the archived synthetic return heading reproduced
+  an UNKNOWN footprint cell `[82,74]`, while the footprint at the
+  genuine visited orientation was clear. RETURN now projects verified
+  visited SE(2) poses through the existing continuity check, including
+  verified intermediate stops from routes that later fail. Forward and
+  reverse departures can compete for the same visited target pose.
+- **84.5** For goal 7, cell `[75,73]` overlapped the nominal body and
+  was rejected after footprint erosion. The departure test now uses
+  positive overlap with the actual initial body and requires fresh
+  scan-time TF and independently free local observations across the
+  uncertainty-padded sweep. It continues tracking when the footprint
+  exits each cell. Re-entry, padding-only overlap, occupied and
+  out-of-bounds cells, and newly swept global UNKNOWN remain blocking.
+  Strategy and execution share this evaluation. Occupancy values are
+  preserved. In replay the straight reverse departure had conditional
+  support using the retained startup local grid as a proxy. The original
+  curved route still hit newly swept global UNKNOWN at `[82,74]`.
+  A contemporaneous full stopped local grid was unavailable in the
+  archived ninth mission, so replay establishes conditional geometry.
+
+The host suite recorded **195 passed, 4 skipped**. It includes the three
+ninth-mission failure reproductions, eighth-mission path replay, ordered
+handoff from a measured stop, visited orientation and anchor retention,
+UNKNOWN re-entry, lost or stale support, occupied space, and the
+nonblocking strategy and execution regressions. The existing terminal
+goal limits, native RPP and Spin collision protection, single execution
+authority, signed-motion checks and STOP are preserved. ARCH-014 applies.
+Firmware, traction, calibration, canonical Data Contracts and SLAM/Nav2
+configuration were untouched.
+
+### Targeted native verification
+
+From the repository on the laptop, use the isolated mock-UART profile.
+It exercises the accepted cusp, the original State 303 route and a native
+departure with synthetic independently supported boundary UNKNOWN. It
+collects action, transport and stopped-pose evidence, then inventories DDS
+after process exit. Recorded replay is included when the preserved datasets
+are available on the target.
+
+```bash
+SIE_PI_SSH_TARGET=elwis@100.70.100.29 \
+bash tools/diagnostics/step75_5a_tf_audit/verify-goal-recovery-jazzy.sh --laptop 198 step84-maneuvers
+```
+
+**OPEN.** Native Jazzy acceptance of 84.3–84.5 awaits this run.
+Noninteractive Pi SSH was rejected at authentication. No physical
+movement or tenth mission was started.
+
+### Step 84.3–84.5 Graphify
+
+The code AST graph was rebuilt with `graphify update --no-cluster` from
+a clean Git archive of `9b190d6ad8a05a23f86e8435d4709e6bb1aad1f6`.
+It contains 10,075 nodes and 27,564 edges. SHA-256
+`48ffa0343d73523ca818b8b5fd148e5fc979e2a80cbb3bd73efc4e83eb8512dd`.
+Local graph relative to the checkout:
+`../graphify-step84-maneuvers-9b190d6ad8a0/source/graphify-out/graph.json`.
+Extraction reported 21 historical partial parses. The route anchoring,
+visited-pose lookup and shared departure checks were checked in source.

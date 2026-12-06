@@ -1,16 +1,12 @@
 # SIE cart + Shadow: verified working baseline
 
-## Continuation checkpoint · 2026-12-06
+## Step 84 checkpoint · 2026-12-06
 
-**FACT — software candidate published; native acceptance OPEN.** Step 84.1–84.2 executable `aef2341f9ef0a6ba874e2bb0f2cf235856db104a`; preceding documentation HEAD `becdcc2d0ea3b98a2a05a9cf9e058272383bd314`. Host Lyrical: 185 PASS / 4 SKIP, mock UART. Strategy process separation reduced the measured maximum odom receipt gap from 1373.3 to 173.6 ms and mock STOP acknowledgement from 1215.4 to 120.8 ms. These are host fixture results, not physical stopping measurements. The original seventh, eighth and ninth missions remain PASS / OPERATOR_CANCELLED, EXPLORATION_INCOMPLETE. Step 83 audit identified ROS callback starvation during strategy calculation and separate geometric/continuation failures. No tenth mission has started.
+**Step 84.1–84.2 accepted on Pi 5 Jazzy with mock UART.** FCaJn9 verified 28/28 checksums, native FollowPath succeeded, 23 CVEL commands were acknowledged, and STOP was confirmed at epoch 4. Planner and controller finalized and exited cleanly. An independent DDS inventory was empty. The paired replay reduced the maximum odometry receipt gap from 1308.500 to 178.958 ms and mock STOP acknowledgement latency from 1186.555 to 116.309 ms.
 
-**NEXT — resume here.** Reconcile the laptop checkout with the published branch without overwriting local work. With traction power disconnected, run the focused Step 84 native Jazzy verification on Pi using the previously working SSH target `elwis@100.70.100.29` (mDNS `piecake.local` failed previously). Review the checksummed evidence and independent DDS teardown before acceptance. Then address Step 84.3 intermediate maneuver continuation from measured SE(2), Step 84.4 return to actual visited SE(2), and Step 84.5 boundary UNKNOWN [75,73] with independent local evidence, without rewriting the map or weakening collision/STOP protection. Do not start mission 10 before these evidenced defects are resolved and native validation reviewed. Preserve firmware Step 79.1, traction, calibration, existing SLAM/Nav2 parameters, ARCH-014 and single execution authority. No powered movement is authorized by this documentation checkpoint.
+**Step 84.3–84.5 software candidate.** Executable `9b190d6ad8a05a23f86e8435d4709e6bb1aad1f6`. Host regressions recorded 195 PASS / 4 SKIP, including the eighth- and ninth-mission replays. Intermediate maneuvers continue from the verified stopped pose after confirmation of signed motion, STOP and spatial support. RETURN uses observed SE(2) poses, including verified intermediate stops. Independently supported exit may include an UNKNOWN cell overlapping the original body. Newly swept unsupported UNKNOWN, re-entry and occupied cells remain blocking.
 
-See [Step 84 handoff](SIE_STEP84_SPATIAL_RUNTIME.md).
-
-## Step 84.1–84.2 nonblocking spatial runtime · 2026-12-05
-
-The spatial strategy profile evaluates immutable observations in a separate process and rechecks the selected departure against current evidence. Production exploration joins map and odom at a real encoder timestamp. Host DDS and mock UART passed 185 regressions, with four skips. The isolated native Pi Jazzy check is prepared. Ninth-mission results remain historical, and no tenth mission has started. [Handoff and Jazzy command](SIE_STEP84_SPATIAL_RUNTIME.md)
+**Next verification.** Run the isolated Jazzy `step84-maneuvers` profile documented in the handoff. Its native result is OPEN. Original physical mission verdicts remain in the evidence record. Mission 10 has not started. Preserve ARCH-014, single execution authority, physical safety, Step 79.1 firmware, traction, calibration and applied SLAM/Nav2 parameters. [Step 84 handoff and verification command](SIE_STEP84_SPATIAL_RUNTIME.md#step-843845-software-candidate)
 
 ## Step 82 consistent spatial departure · 2026-12-05
 
